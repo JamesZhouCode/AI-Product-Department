@@ -1,6 +1,7 @@
 import { useCallback } from 'react';
 import { normalize } from '../../shared/text';
 import { BANK_RELATION_LABELS, bankRelationFor } from '../company/bankRelations';
+import { marketingProfileFor, normalizeMarketingDraft } from '../marketing/marketingModel';
 import { isListedCompany } from './mapTags';
 
 export function useWorkspaceCompanyActions({
@@ -9,6 +10,7 @@ export function useWorkspaceCompanyActions({
   data,
   filters,
   mapRef,
+  marketing,
   mappedNames,
   marketingRecords,
   setActiveOverlap,
@@ -117,6 +119,17 @@ export function useWorkspaceCompanyActions({
     [setImportNotice],
   );
 
+  // 新增营销事件：字段校验 → 落库（useMarketingData 持久化）→ 状态/地图/统计自动联动。
+  const submitMarketingEvent = useCallback(
+    (companyId, draft) => {
+      if (!marketing?.marketingEnabled) return { ok: false, error: '当前行业未启用营销点亮' };
+      const normalized = normalizeMarketingDraft(draft);
+      if (!normalized.ok) return normalized;
+      return marketing.addMarketingEvent(companyId, normalized.event);
+    },
+    [marketing],
+  );
+
   const companyDetailPropsFor = useCallback(
     (entity, relationList = []) => ({
       entity,
@@ -128,6 +141,12 @@ export function useWorkspaceCompanyActions({
           ? marketingRecords[normalize(entity.name)]
           : []
         : [],
+      // 客户营销点亮：结构化营销档案（状态/首末次时间/机构/经理/产品/事件时间轴）。
+      marketingEnabled: Boolean(marketing?.marketingEnabled),
+      marketingProfile: entity
+        ? marketingProfileFor(marketing?.marketingEventsById?.get(entity.id) || [])
+        : null,
+      onSubmitMarketingEvent: submitMarketingEvent,
       onBankRelationChange: (relation) => updateBankRelation(entity?.name, relation),
       onAddMarketingRecord: addMarketingRecord,
       onDeleteMarketingRecord: deleteMarketingRecord,
@@ -144,8 +163,10 @@ export function useWorkspaceCompanyActions({
       data.counts.totalCompanies,
       deleteMarketingRecord,
       mappedNames,
+      marketing,
       marketingRecords,
       selectRelation,
+      submitMarketingEvent,
       updateBankRelation,
       updateCompanyTags,
     ],

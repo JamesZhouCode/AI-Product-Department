@@ -537,7 +537,7 @@ export const TIER_META = {
   },
 };
 
-// 节点（三级环节）→ 企业类型。来源：全量客户清单.xlsx · 节点关系表。
+// 节点（二级环节）→ 企业类型。来源：全量客户清单.xlsx · 节点关系表。
 // 末尾 19 项为算力产业环节，类型复用同一套企业画像（芯片/器件→device、制造辅材→materials、
 // 整机与网络设备→equipment、温控→thermal、IDC 与运营→operator、工程→epc、云与运维→service）。
 export const SECTOR_TYPE = {

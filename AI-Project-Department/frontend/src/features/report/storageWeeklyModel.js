@@ -257,7 +257,7 @@ export function buildStorageWeeklyModel(chain, weekRange = '', industry = '') {
   const industryShort = industryLabel.replace(/产业$/, '');
   const accent = ACCENT_BY_INDUSTRY[industryLabel] || STORAGE_ACCENT;
   // 上市口径判定：集成电路链（ic-chain.json）带 listStatus（上市 / 非上市）；
-  // 算力链的 companies 含非上市企业（3475 = 452 上市 + 3023 非上市），按 companyType 统计，
+  // 算力链的 companies 含非上市企业（2108 = 386 上市 + 1722 非上市，已去除算力需求环节），按 companyType 统计，
   // 上市公司子公司不计入上市家数（证券代码是母公司的）；
   // 储能链的 companies 没有 companyType 字段，用股票代码（code / stockCode）判定上市。
   // 注意储能 / 算力链也有 listStatus 字段，但取值是「in-list」（清单内标记），不是上市口径。

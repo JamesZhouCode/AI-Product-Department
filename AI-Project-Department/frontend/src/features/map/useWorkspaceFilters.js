@@ -8,11 +8,25 @@ const INITIAL_FILTERS = {
   city: '',
   district: '',
   mode: 'all',
+  // 营销状态多选（客户营销点亮）：空数组 = 全部状态。
+  marketing: [],
 };
 
-export function useWorkspaceFilters({ activeIndustry, data, onClearSelection, shanghaiDistricts }) {
+export function useWorkspaceFilters({
+  activeIndustry,
+  data,
+  marketingStatusById,
+  onClearSelection,
+  shanghaiDistricts,
+}) {
   const [filters, setFilters] = useState(INITIAL_FILTERS);
-  const filterData = useMapFilterData({ activeIndustry, data, filters, shanghaiDistricts });
+  const filterData = useMapFilterData({
+    activeIndustry,
+    data,
+    filters,
+    marketingStatusById,
+    shanghaiDistricts,
+  });
 
   const onSearchChange = useCallback((search) => {
     setFilters((current) => ({ ...current, search }));
@@ -36,6 +50,23 @@ export function useWorkspaceFilters({ activeIndustry, data, onClearSelection, sh
     },
     [onClearSelection],
   );
+  // 营销状态多选切换；空数组代表「全部状态」。切换时清空选中避免详情与筛选错位。
+  const onMarketingChange = useCallback(
+    (status) => {
+      setFilters((current) => ({
+        ...current,
+        marketing: current.marketing.includes(status)
+          ? current.marketing.filter((item) => item !== status)
+          : [...current.marketing, status],
+      }));
+      onClearSelection();
+    },
+    [onClearSelection],
+  );
+  const onMarketingReset = useCallback(() => {
+    setFilters((current) => ({ ...current, marketing: [] }));
+    onClearSelection();
+  }, [onClearSelection]);
   const onProvinceChange = useCallback((province) => {
     setFilters((current) => ({
       ...current,
@@ -61,6 +92,7 @@ export function useWorkspaceFilters({ activeIndustry, data, onClearSelection, sh
       province: '',
       city: '',
       district: '',
+      marketing: [],
     }));
   }, []);
   const resetChainFilters = useCallback(() => {
@@ -69,7 +101,8 @@ export function useWorkspaceFilters({ activeIndustry, data, onClearSelection, sh
 
   const activeFilterCount =
     [filters.search, filters.province, filters.city, filters.district].filter(Boolean).length +
-    filters.tag.length;
+    filters.tag.length +
+    filters.marketing.length;
 
   return {
     ...filterData,
@@ -78,6 +111,8 @@ export function useWorkspaceFilters({ activeIndustry, data, onClearSelection, sh
     filters,
     onCityChange,
     onDistrictChange,
+    onMarketingChange,
+    onMarketingReset,
     onModeChange,
     onProvinceChange,
     onSearchChange,

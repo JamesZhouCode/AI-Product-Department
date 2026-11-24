@@ -15,6 +15,11 @@ function regionLabelFor(company) {
 
 function AtlasTertiaryNode({ node, index, active, showCompanies, onOpen, onOpenCompany }) {
   const pending = node.listedPending;
+  // 每个二级环节默认只展示 20 家企业；超过 20 家时通过「更多 / 收起」局部展开。
+  const [expanded, setExpanded] = useState(false);
+  const companyLimit = 20;
+  const hasMore = node.companies.length > companyLimit;
+  const visibleCompanies = expanded ? node.companies : node.companies.slice(0, companyLimit);
   return (
     <div
       className={`ic-atlas-node-wrap ${active ? 'is-active' : ''} ${pending ? 'is-pending' : ''}`}
@@ -36,24 +41,39 @@ function AtlasTertiaryNode({ node, index, active, showCompanies, onOpen, onOpenC
         <span className="ic-atlas-node-count">
           <b>{node.count}</b>
           <small>家</small>
-          <em>{pending ? '暂无上市样本' : `${node.relationCount} 关系`}</em>
+          {pending && <em>暂无上市样本</em>}
         </span>
       </button>
       {showCompanies && node.companies.length > 0 && (
         <div className="ic-atlas-company-list">
-          {node.companies.map((company) => (
+          <div className="ic-atlas-company-chips">
+            {visibleCompanies.map((company) => (
+              <button
+                type="button"
+                className="ic-atlas-company-chip"
+                key={company.id}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenCompany(node, company);
+                }}
+              >
+                {company.name}
+              </button>
+            ))}
+          </div>
+          {hasMore && (
             <button
               type="button"
-              className="ic-atlas-company-chip"
-              key={company.id}
+              className="ic-atlas-company-more"
+              aria-expanded={expanded}
               onClick={(event) => {
                 event.stopPropagation();
-                onOpenCompany(node, company);
+                setExpanded((value) => !value);
               }}
             >
-              {company.name}
+              {expanded ? '收起' : '更多'}
             </button>
-          ))}
+          )}
         </div>
       )}
     </div>
@@ -75,8 +95,7 @@ function AtlasStageCard({ group, selectedNodeId, showCompanies, onOpen, onOpenCo
         </div>
       </header>
       <div className="ic-atlas-stage-meta">
-        <span>{group.tertiary.length} 个三级环节</span>
-        <span>{group.relationCount} 条关系</span>
+        <span>{group.tertiary.length} 个二级环节</span>
       </div>
       <div className="ic-atlas-node-list">
         {group.tertiary.map((node, index) => (
@@ -134,7 +153,7 @@ function AtlasDetailDrawer({
     >
       <div className="ic-atlas-drawer-top detail-header">
         <div className="ic-atlas-drawer-context">
-          <span className="eyebrow">TERTIARY / 三级环节</span>
+          <span className="eyebrow">SECONDARY / 二级环节</span>
           <small>{node.secondaryLabel}</small>
         </div>
         <div className="ic-atlas-drawer-actions">
@@ -154,7 +173,7 @@ function AtlasDetailDrawer({
         <p>
           {node.listedPending
             ? `暂无上市企业样本 · ${node.customerCount} 家客户池企业（非上市）`
-            : `${node.count} 家上市企业 · ${node.mappedCount} 家已落图 · ${node.relationCount} 条企业内关系`}
+            : `${node.count} 家上市企业 · ${node.mappedCount} 家已落图`}
         </p>
       </div>
       <div className="ic-atlas-node-detail">
@@ -166,10 +185,6 @@ function AtlasDetailDrawer({
           <div>
             <b>{node.mappedCount}</b>
             <span>已落图</span>
-          </div>
-          <div>
-            <b>{node.relationCount}</b>
-            <span>企业内关系</span>
           </div>
         </div>
         <p className="ic-atlas-drawer-note">
@@ -250,7 +265,7 @@ export default function IndustryAtlasPage({
     setSelectedCompanyId('');
   }, [selectedIndustry]);
 
-  // 从「分析」页跳转过来时，定位到对应二级环节的三级节点。
+  // 从「分析」页跳转过来时，定位到对应的二级环节节点。
   useEffect(() => {
     if (!focusLevel2) return;
     const target = model.tertiary.find((node) => node.label === focusLevel2);
@@ -288,13 +303,24 @@ export default function IndustryAtlasPage({
   return (
     <main className="ic-atlas-page">
       <header className="ic-atlas-toolbar">
-        <div className="ic-atlas-title-lockup">
-          <span>产业链图谱</span>
-          <strong>{model.label}</strong>
-        </div>
         <div className="ic-atlas-toolbar-summary">
-          <b>{model.companies.length}</b> 家上市企业 <i>·</i> <b>{model.secondary.length}</b>{' '}
-          条二级链路 <i>·</i> <b>{model.tertiary.length}</b> 个三级环节
+          <b>{model.totalCompanies}</b> 家企业：
+          {model.positionCounts.upstream + model.positionCounts.midstream + model.positionCounts.downstream >
+          0 ? (
+            <>
+              上游 <b>{model.positionCounts.upstream}</b>，中游{' '}
+              <b>{model.positionCounts.midstream}</b>，下游 <b>{model.positionCounts.downstream}</b>
+            </>
+          ) : (
+            <>
+              头部 <b>{model.tierCounts.leader}</b>，中部 <b>{model.tierCounts.core}</b>，尾部{' '}
+              <b>{model.tierCounts.tail}</b>
+            </>
+          )}
+          <span className="ic-atlas-summary-levels">
+            <b>{model.secondary.length}</b> 个一级环节，
+            <b>{model.tertiary.length}</b> 个二级环节
+          </span>
         </div>
         <button
           type="button"

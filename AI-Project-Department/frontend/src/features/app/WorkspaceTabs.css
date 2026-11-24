@@ -130,6 +130,23 @@
   font-size: 12px;
   font-weight: 800;
 }
+/* 变更说明独立入口：文字与感叹号同色、垂直居中平齐。 */
+.subbar-goal.is-changelog {
+  align-items: center;
+  gap: 3px;
+}
+.subbar-goal.is-changelog .changelog-label {
+  color: var(--muted, #7d93a5);
+  font-size: 12px;
+  font-weight: 800;
+}
+.subbar-goal.is-changelog .changelog-trigger {
+  margin-left: 0;
+  color: var(--muted, #7d93a5);
+}
+.subbar-goal.is-changelog .changelog-trigger:hover {
+  background: rgba(125, 147, 165, 0.12);
+}
 .subbar-tabs {
   display: flex;
   flex: 0 0 auto;
@@ -222,4 +239,115 @@
   .tab-button span {
     font-size: 11px;
   }
+}
+
+/* ---------- v1.1：变更说明入口与弹窗、置灰页签 ---------- */
+.changelog-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 4px;
+  padding: 0;
+  color: #c2410c;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.changelog-trigger:hover {
+  background: rgba(194, 65, 12, 0.1);
+}
+.changelog-trigger svg {
+  width: 17px;
+  height: 17px;
+}
+.tab-button.is-disabled {
+  color: #9db0bd;
+  cursor: not-allowed;
+  background: transparent;
+}
+.tab-button.is-disabled:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+.tab-coming {
+  margin-left: 5px;
+  padding: 1px 6px;
+  color: #8a9aa8;
+  background: #eef2f6;
+  border-radius: 8px;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+}
+.changelog-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(15, 34, 52, 0.45);
+}
+.changelog-modal {
+  width: min(680px, calc(100vw - 48px));
+  max-height: min(70vh, 560px);
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(15, 34, 52, 0.28);
+  overflow: hidden;
+}
+.changelog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid #e6edf3;
+}
+.changelog-head h3 {
+  margin: 0;
+  color: var(--blue-deep, #17354c);
+  font-size: 16px;
+  font-weight: 800;
+}
+.changelog-date {
+  margin-left: 10px;
+  color: var(--muted, #64748b);
+  font-size: 12px;
+  font-weight: 500;
+}
+.changelog-close {
+  width: 28px;
+  height: 28px;
+  color: #64748b;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.changelog-close:hover {
+  background: #f1f5f9;
+}
+.changelog-body {
+  padding: 6px 20px 18px;
+  overflow: auto;
+}
+.changelog-body h4 {
+  margin: 14px 0 8px;
+  color: var(--blue-deep, #17354c);
+  font-size: 13px;
+  font-weight: 800;
+}
+.changelog-body ul {
+  margin: 0;
+  padding-left: 18px;
+  color: #334155;
+  font-size: 13px;
+  line-height: 1.7;
 }

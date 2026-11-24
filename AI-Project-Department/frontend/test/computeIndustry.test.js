@@ -37,20 +37,18 @@ test('算力链已注册为独立一级链，可被顶部切换器选中', () =>
   assert.equal(catalog.file, 'industries/companies-compute.json');
 });
 
-test('算力链为 5 个一级环节 / 18 个二级环节，供给侧与知识库一一对应', () => {
+test('算力链为 4 个一级环节 / 17 个二级环节，与知识库一一对应', () => {
   assert.equal(chain.industry, '算力产业');
-  assert.equal(chain.levels.length, 5);
+  assert.equal(chain.levels.length, 4);
   const children = chain.levels.flatMap((level) =>
     (level.children || []).map((child) => ({
       key: `${level.label}|${child.label}`,
       position: level.position,
     })),
   );
-  assert.equal(children.length, 18);
-  // 需求侧（算力需求方）是终端用户，不进分析与授信知识库，其余 17 个环节必须一一对应。
-  const supplySide = children.filter((item) => item.position !== '需求侧');
-  assert.equal(supplySide.length, 17);
-  for (const { key } of supplySide) {
+  assert.equal(children.length, 17);
+  // 「算力需求方」环节已于 2026-11-23 去除，其余 17 个环节必须一一对应。
+  for (const { key } of children) {
     assert.ok(SEGMENT_FACTS[key], `算力环节缺少分析知识库：${key}`);
     assert.ok(SEGMENT_TYPE[key], `算力环节缺少授信类型映射：${key}`);
   }
@@ -63,18 +61,18 @@ const SEGMENT_TYPE = Object.fromEntries(
     .map((key) => [key, SECTOR_TYPE[key.split('|')[1]]]),
 );
 
-test('算力链统计与调色板一致：3475 家入链、5 个一级环节各有一组配色', () => {
-  assert.equal(chain.stats.level1, 5);
-  assert.equal(chain.stats.level2, 18);
-  assert.equal(chain.companies.length, 3475);
-  assert.equal(chain.stats.otherCustomers, 1021);
+test('算力链统计与调色板一致：2108 家在链（已去除算力需求环节）、4 个一级环节各有一组配色', () => {
+  assert.equal(chain.stats.level1, 4);
+  assert.equal(chain.stats.level2, 17);
+  assert.equal(chain.companies.length, 2108);
+  assert.equal(chain.stats.otherCustomers, 1695);
   assert.ok(chain.relations.length > 0, '股权 / 客户供应商关系应已入链');
 
   const palette = chainPaletteFor('算力产业');
   const groups = palette.filter((group) =>
     chain.levels.some((level) => level.label === group.label),
   );
-  assert.equal(groups.length, 5, '调色板的一级环节应与链数据一致');
+  assert.equal(groups.length, 4, '调色板的一级环节应与链数据一致');
   const sectors = palette.flatMap((group) => group.atlas?.sectors || []).filter(Boolean);
   for (const level of chain.levels) {
     for (const child of level.children || []) {
@@ -83,13 +81,13 @@ test('算力链统计与调色板一致：3475 家入链、5 个一级环节各�
   }
 });
 
-test('企业分片只保留在链企业：3475 家 = 452 上市 + 3023 非上市，不含未入链客户池', () => {
+test('企业分片只保留在链企业：2108 家 = 386 上市 + 1722 非上市（已去除算力需求环节），不含移出客户', () => {
   assert.equal(shard.industry, '算力产业');
   assert.equal(shard.scope, 'in-chain', '分片应标注为「只在链企业」口径');
   const shardIds = new Set(shard.companies.map((item) => item.id));
   const chainIds = new Set(chain.companies.map((item) => item.id));
   assert.equal(shard.companies.length, chain.companies.length, '分片应恰好等于在链企业数');
-  assert.equal(shard.companies.length, 3475);
+  assert.equal(shard.companies.length, 2108);
   assert.deepEqual(
     [...shardIds].filter((id) => !chainIds.has(id)),
     [],
@@ -99,10 +97,10 @@ test('企业分片只保留在链企业：3475 家 = 452 上市 + 3023 非上市
   assert.deepEqual(missing.map((item) => item.name).slice(0, 5), [], '分片遗漏在链企业');
   const listed = shard.companies.filter((item) => item.companyType === 'listed').length;
   assert.equal(listed, chain.stats.listed);
-  assert.equal(shard.counts.totalCompanies, 3475, '顶栏「当前链样本」应显示在链企业数');
-  assert.equal(shard.counts.nonListed, 3023);
-  // 客户池仍保留在链文件里作为归档，只是不再进入地图 / 图谱 / 授信。
-  assert.equal(chain.otherCustomers.length, 1021);
+  assert.equal(shard.counts.totalCompanies, 2108, '顶栏「当前链样本」应显示在链企业数');
+  assert.equal(shard.counts.nonListed, 1722);
+  // 客户池 v2.7 口径移出与「算力需求方」环节去除的企业保留在链文件里作为归档，不再进入地图 / 图谱 / 授信。
+  assert.equal(chain.otherCustomers.length, 1695);
 });
 
 test('统一社会信用代码是唯一主键：同码不重复、缺码不伪造', () => {
@@ -110,10 +108,10 @@ test('统一社会信用代码是唯一主键：同码不重复、缺码不伪�
     .map((item) => item.creditCode)
     .filter((code) => code && code.length === 18);
   assert.equal(new Set(codes).size, codes.length, '统一社会信用代码出现重复，主键失效');
-  assert.equal(codes.length, 2822, '合规信用代码应为 2822 个');
+  assert.equal(codes.length, 2036, '合规信用代码应为 2036 个');
 
   const pending = shard.companies.filter((item) => item.keyStatus === 'pending_credit_code');
-  assert.equal(pending.length, 653, '缺码主体应进待补桶');
+  assert.equal(pending.length, 72, '缺码主体应进待补桶（客户池 v2.7 信用代码补全后大幅减少）');
   for (const item of pending) {
     assert.equal(item.creditCode, '', '缺码主体不得伪造信用代码');
     assert.ok(item.keyValue.startsWith('pending:CP:'), '待补主键应带 pending 前缀');
@@ -124,19 +122,15 @@ test('统一社会信用代码是唯一主键：同码不重复、缺码不伪�
   }
 });
 
-test('图谱页三级环节覆盖链内全部 18 个环节，需求侧单列成组', () => {
+test('图谱页三级环节覆盖链内全部 17 个环节', () => {
   const model = buildIndustryAtlasModel(shard, '算力产业');
-  assert.equal(model.secondary.length, 5, '图谱二级链路应与 5 个一级环节一致');
-  assert.equal(model.tertiary.length, 18, '图谱三级环节数应与链数据的 18 个二级环节一致');
+  assert.equal(model.secondary.length, 4, '图谱二级链路应与 4 个一级环节一致');
+  assert.equal(model.tertiary.length, 17, '图谱三级环节数应与链数据的 17 个二级环节一致');
   assert.equal(model.companies.length, chain.stats.listed, '图谱只承载上市样本');
   assert.ok(
     model.tertiary.every((node) => node.count > 0 || node.listedPending),
     '数量为 0 且非待补的环节会让清单环节在图上消失',
   );
-
-  const demand = model.tertiary.find((node) => node.label === '算力需求方/应用');
-  assert.ok(demand, '需求侧应作为独立三级环节出现');
-  assert.equal(demand.secondaryLabel, '算力需求方');
 });
 
 // ---------------------------------------------------------------- 授信
@@ -144,7 +138,8 @@ test('图谱页三级环节覆盖链内全部 18 个环节，需求侧单列成�
 test('授信数据切到算力口径：企业数与已评价数来自算力链', () => {
   assert.equal(credit.industry, 'compute');
   assert.equal(credit.industryLabel, '算力产业');
-  assert.equal(credit.companies.length, 3475, '授信只评价在链企业');
+  // 授信覆盖在链企业中已有档案的 1792 家；2108 家中尚无授信档案的 316 家含判归入链的 258 家。
+  assert.equal(credit.companies.length, 1792, '授信只评价在链企业');
   assert.ok(credit.evaluatedCount > 0);
   assert.ok(credit.evaluatedCount < credit.companies.length, '应保留部分未评价企业');
   const hookSource = readText('src/features/credit/useCreditData.js');
@@ -224,11 +219,11 @@ test('行业页按产业链切换数据集，算力口径的契约与储能完�
   assert.deepEqual(missing, [], `算力数据集缺少导出：${missing.join('、')}`);
 });
 
-test('行业页环节样本按算力链实时取数（5 个一级环节全部命中）', () => {
+test('行业页环节样本按算力链实时取数（4 个一级环节全部命中）', () => {
   const compute = macroDataFor('算力产业');
   const positions = compute.buildChainPositions(chain.levels);
   const rows = positions.flatMap((position) => position.levels);
-  assert.equal(rows.length, 5);
+  assert.equal(rows.length, 4);
   for (const row of rows) {
     assert.equal(row.live, true, `${row.label} 未取到链数据`);
     assert.ok(row.sample.companies > 0, `${row.label} 缺少企业样本`);
@@ -301,13 +296,13 @@ test('周报走链驱动分支：算力链生成算力口径的周报模型', ()
   const model = buildStorageWeeklyModel(chain, '2026.10.12 — 2026.10.18', '算力产业');
   assert.ok(model, '算力周报模型不应为空');
   assert.equal(model.masthead.industry, '算力产业');
-  assert.ok(model.masthead.subtitle.includes('5 大一级环节'));
+  assert.ok(model.masthead.subtitle.includes('4 大一级环节'));
   assert.equal(model.accent, '#a1381f', '算力周报应使用算力主色');
   const stats = Object.fromEntries(model.masthead.stats.map((row) => [row.key, row.value]));
   assert.equal(stats.listed, chain.stats.listed);
-  assert.equal(stats.level2, 18);
-  // 周报只讲在链企业：非上市口径应为链内 3023 家，而不是链外的 1021 家客户池。
-  assert.equal(stats.pool, 3023);
+  assert.equal(stats.level2, 17);
+  // 周报只讲在链企业：非上市口径应为链内 1722 家（已去除算力需求环节），而不是链外的 1695 家归档。
+  assert.equal(stats.pool, 1722);
   const poolStat = model.masthead.stats.find((row) => row.key === 'pool');
   assert.equal(poolStat.label, '非上市在链');
   assert.ok(model.readout.headline.startsWith('算力链'));

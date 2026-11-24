@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { chainColorFor, chainLabelFor } from '../../chainPalette';
+import MarketingPanel from '../marketing/MarketingPanel';
 import { relationDirection, relationPeer } from '../map/mapFeatures';
 import { isListedCompany, tagLabelFor } from '../map/mapTags';
 import { BANK_RELATION_OPTIONS } from './bankRelations';
@@ -134,6 +135,9 @@ export default function CompanyDetail({
   relationList,
   mappedNames,
   bankRelation,
+  marketingEnabled,
+  marketingProfile,
+  onSubmitMarketingEvent,
   marketingRecords,
   onBankRelationChange,
   onAddMarketingRecord,
@@ -302,6 +306,13 @@ export default function CompanyDetail({
           </select>
         </div>
       </div>
+      {marketingEnabled && (
+        <MarketingPanel
+          companyId={entity.id}
+          profile={marketingProfile}
+          onSubmit={(draft) => onSubmitMarketingEvent?.(entity.id, draft)}
+        />
+      )}
       <MarketingLogPanel
         entity={entity}
         records={marketingRecords}

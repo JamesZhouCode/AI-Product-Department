@@ -25,6 +25,10 @@ function FilterSelect({ label, value, onChange, options, disabled = false, inclu
 export default function MapFilterRail({
   data,
   filters,
+  marketingEnabled,
+  marketingStatusColors,
+  onMarketingChange,
+  onMarketingReset,
   onSearchChange,
   activeFilterCount,
   onClearFilters,
@@ -40,6 +44,16 @@ export default function MapFilterRail({
   onBankImport,
 }) {
   const listedCompanyCount = data.companies.filter(isListedCompany).length;
+  // 快捷筛选：全部企业 / 已营销 / 未营销 / 商机跟进 / 已合作。
+  const quickMarketingFilters = marketingEnabled
+    ? [
+        { key: 'all', label: '全部企业', statuses: [] },
+        { key: 'marketed', label: '已营销', statuses: ['touched', 'engaged', 'opportunity', 'partner'] },
+        { key: 'unmarketed', label: '未营销', statuses: ['none'] },
+        { key: 'opportunity', label: '商机跟进', statuses: ['opportunity'] },
+        { key: 'partner', label: '已合作', statuses: ['partner'] },
+      ]
+    : [];
 
   return (
     <aside className="left-rail">
@@ -104,6 +118,57 @@ export default function MapFilterRail({
           disabled={!filters.province || (!isDirectMunicipality && !filters.city)}
         />
       </div>
+      {marketingEnabled && marketingStatusColors && (
+        <div className="filter-section filter-marketing">
+          <div className="filter-section-title">
+            <b>营销状态</b>
+            {filters.marketing.length ? (
+              <button className="filter-reset" onClick={onMarketingReset}>
+                全部状态
+              </button>
+            ) : (
+              <span>全部状态</span>
+            )}
+          </div>
+          <div className="marketing-quick-row" role="group" aria-label="营销状态快捷筛选">
+            {quickMarketingFilters.map((quick) => {
+              const active =
+                quick.statuses.length === filters.marketing.length &&
+                quick.statuses.every((status) => filters.marketing.includes(status));
+              return (
+                <button
+                  key={quick.key}
+                  className={active ? 'active' : ''}
+                  onClick={() => {
+                    // 快捷筛选：先清空再按需逐个加入（复用多选切换逻辑）。
+                    onMarketingReset();
+                    quick.statuses.forEach((status) => onMarketingChange(status));
+                  }}
+                >
+                  {quick.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className="marketing-status-row" role="group" aria-label="营销状态多选">
+            {marketingStatusColors.map((status) => {
+              const active = filters.marketing.includes(status.key);
+              return (
+                <button
+                  key={status.key}
+                  className={`marketing-chip ${active ? 'active' : ''}`}
+                  style={{ '--chip-color': status.color }}
+                  aria-pressed={active}
+                  onClick={() => onMarketingChange(status.key)}
+                >
+                  <i aria-hidden="true" />
+                  {status.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="import-card">
         <div>
           <b>导入银行内部数据</b>

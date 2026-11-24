@@ -17,7 +17,7 @@
   display: flex;
   align-items: center;
   flex: 1 1 0;
-  gap: 22px;
+  gap: 10px;
 }
 .brand-block {
   display: flex;
@@ -68,6 +68,12 @@
   color: var(--muted);
   font-size: 10px;
   letter-spacing: 0.04em;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.5;
+}
+.brand-subtitle span + span {
+  margin-top: 1px;
 }
 .top-actions {
   display: flex;
@@ -113,51 +119,17 @@
   opacity: 0.66;
 }
 
-.dataset-summary {
+.chain-name {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  justify-content: center;
-  gap: 1px;
-  padding-left: 14px;
+  align-items: center;
+  padding-left: 10px;
   border-left: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 9px;
-  white-space: nowrap;
-}
-.dataset-summary > span {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 0;
-  border-left: 0;
-  line-height: 13px;
-}
-.dataset-summary b {
-  min-width: 34px;
   color: var(--ink);
-  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
-  font-size: 14px;
-  line-height: 13px;
+  font-size: 17px;
   font-weight: 800;
-  letter-spacing: -0.03em;
-  text-align: center;
-}
-.summary-status {
-  align-items: center !important;
-  gap: 7px !important;
-  color: #477167 !important;
-  font-size: 10px;
-}
-.summary-status i {
-  width: 7px;
-  height: 7px;
-  display: inline-block;
-  flex: 0 0 7px;
-  border-radius: 50%;
-  background: var(--teal);
-  box-shadow: 0 0 0 4px rgba(11, 155, 144, 0.1);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
 }
 
 @media (max-width: 1380px) {
@@ -186,7 +158,7 @@
 }
 
 @media (max-width: 860px) {
-  .dataset-summary {
+  .chain-name {
     display: none;
   }
 }

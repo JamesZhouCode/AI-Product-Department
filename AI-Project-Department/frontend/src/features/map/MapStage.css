@@ -30,6 +30,52 @@
   right: 17px;
   bottom: 4px;
 }
+.map-attrib-toggle {
+  position: relative;
+  display: flex;
+  align-items: center;
+  /* 保险：即使容器类丢失也保证可点击（四角容器默认 pointer-events:none） */
+  pointer-events: auto;
+}
+.map-attrib-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  color: #5b7a90;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid rgba(102, 130, 152, 0.32);
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(38, 71, 94, 0.16);
+  cursor: pointer;
+}
+.map-attrib-button:hover,
+.map-attrib-toggle.is-open .map-attrib-button {
+  color: #22384a;
+  border-color: rgba(102, 130, 152, 0.52);
+}
+.map-attrib-panel {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  padding: 5px 9px;
+  color: #4d6a80;
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid rgba(102, 130, 152, 0.24);
+  border-radius: var(--radius-control);
+  box-shadow: 0 6px 18px rgba(38, 71, 94, 0.16);
+}
+.map-attrib-panel[hidden] {
+  display: none;
+}
 .map-zoom-toolbar {
   display: flex;
   align-items: stretch;

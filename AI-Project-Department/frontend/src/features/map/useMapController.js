@@ -113,6 +113,45 @@ class ZoomToolbarControl {
   }
 }
 
+// 底图署名控件：感叹号常显，点击展开/收起署名文案。
+// 不用 MapLibre 自带 attributionControl 的 compact 模式——它会在地图交互/尺寸变化时
+// 自行切换收起展开（表现为放大后署名突然冒出），这里用自绘控件保证行为完全可控。
+const MAP_ATTRIBUTION_TEXT = '© OpenMapTiles © OpenStreetMap contributors';
+
+class AttributionToggleControl {
+  onAdd() {
+    const container = document.createElement('div');
+    // 必须带 maplibregl-ctrl 类：四角容器为 pointer-events:none，仅该类元素可接收点击
+    // （缩放工具栏同样依赖它）。
+    container.className = 'maplibregl-ctrl map-attrib-toggle';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'map-attrib-button';
+    button.setAttribute('aria-label', '底图署名');
+    button.setAttribute('aria-expanded', 'false');
+    button.textContent = '!';
+    const panel = document.createElement('div');
+    panel.className = 'map-attrib-panel';
+    panel.hidden = true;
+    panel.textContent = MAP_ATTRIBUTION_TEXT;
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const open = panel.hidden;
+      panel.hidden = !open;
+      button.setAttribute('aria-expanded', String(open));
+      container.classList.toggle('is-open', open);
+    });
+    container.append(button, panel);
+    this._container = container;
+    return container;
+  }
+
+  onRemove() {
+    this._container?.remove();
+    this._container = undefined;
+  }
+}
+
 // 底图数据：Natural Earth GeoJSON（公有领域）+ OSM 全国 pmtiles（ODbL，须署名）。
 // 限制可视范围，避免用户把地图拖到没有底图的区域。
 const MAP_BOUNDS = [
@@ -163,15 +202,14 @@ export function useMapController({
       minZoom: 3.1,
       maxZoom: 18,
       maxBounds: MAP_BOUNDS,
-      // NE 部分无署名义务；OSM 街道底图走 ODbL，须在地图角落署名。
-      attributionControl: {
-        compact: true,
-        custom: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>',
-      },
+      // 署名改用自绘控件（见 AttributionToggleControl），关闭 MapLibre 内置署名控件，
+      // 避免其 compact 模式随交互自动展开。
+      attributionControl: false,
       dragRotate: false,
       cooperativeGestures: false,
     });
     map.addControl(new ZoomToolbarControl(), 'bottom-right');
+    map.addControl(new AttributionToggleControl(), 'bottom-right');
     map.on('styleimagemissing', (event) => {
       if (['contacted-check', 'bank-badge', 'credit-shield'].includes(event.id))
         registerBankMarkerImages(map);

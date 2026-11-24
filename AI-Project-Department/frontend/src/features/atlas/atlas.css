@@ -405,20 +405,19 @@
 }
 .ic-atlas-stage-title small {
   display: block;
-  overflow: hidden;
   color: #94a4ae;
   font-size: 7px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ic-atlas-stage-title h3 {
   margin: 4px 0 0;
-  overflow: hidden;
   color: #29495f;
   font-size: 11px;
-  line-height: 1.2;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.3;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .ic-atlas-stage-total {
   display: flex;
@@ -495,7 +494,7 @@
   color: #9dacb5;
   font-size: 7px;
 }
-/* 清单已声明、但当前只有非上市客户池企业的三级环节：保留节点并弱化，避免环节数缺失。 */
+/* 清单已声明、但当前只有非上市客户池企业的二级环节：保留节点并弱化，避免环节数缺失。 */
 .ic-atlas-node-wrap.is-pending .ic-atlas-node {
   color: #8b9aa4;
   border-bottom-style: dashed;
@@ -507,12 +506,14 @@
   color: #a9b6be;
 }
 .ic-atlas-company-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
   padding: 4px 3px 5px 28px;
   background: #f7fafb;
   border-bottom: 1px solid #e1e9ee;
+}
+.ic-atlas-company-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
 }
 .ic-atlas-company-chip {
   min-width: 0;
@@ -530,6 +531,21 @@
 .ic-atlas-company-chip:hover {
   color: var(--atlas-blue);
   border-color: #a8c6e3;
+}
+.ic-atlas-company-more {
+  display: block;
+  margin: 2px 0 0 auto;
+  padding: 2px 7px;
+  color: var(--atlas-blue);
+  background: #ffffff;
+  border: 1px dashed #a8c6e3;
+  border-radius: 5px;
+  font-size: 7px;
+  cursor: pointer;
+}
+.ic-atlas-company-more:hover {
+  background: var(--surface-blue, #f1f6fd);
+  border-style: solid;
 }
 .ic-atlas-spine-row {
   position: relative;
@@ -1022,41 +1038,36 @@
   padding: 0 2px 12px;
   border-bottom: 1px solid #d9e4eb;
 }
-.ic-atlas-title-lockup {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 11px;
-  white-space: nowrap;
-}
-.ic-atlas-title-lockup span {
-  color: #7c91a0;
-  font-size: 9px;
-  font-weight: 800;
-  letter-spacing: 0.12em;
-}
-.ic-atlas-title-lockup strong {
-  color: #12334c;
-  font-size: 22px;
-  letter-spacing: -0.055em;
-}
 .ic-atlas-toolbar-summary {
-  margin-left: auto;
-  color: #8b9da8;
-  font-size: 8px;
+  margin-left: 0;
+  color: #64798a;
+  font-size: 12px;
+  font-weight: 400;
   white-space: nowrap;
 }
 .ic-atlas-toolbar-summary b {
-  color: #35637d;
+  margin: 0 2px;
+  color: #12334c;
   font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
-  font-size: 12px;
+  font-size: 14px;
+  font-weight: 400;
 }
 .ic-atlas-toolbar-summary i {
   margin: 0 5px;
   color: #c1ccd3;
   font-style: normal;
 }
+.ic-atlas-summary-levels {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+}
+.ic-atlas-summary-levels b {
+  font-size: 13px;
+}
 .ic-atlas-toolbar .ic-atlas-toggle {
   flex: 0 0 auto;
+  margin-left: auto;
 }
 .ic-atlas-graph-shell {
   position: relative;
@@ -1113,17 +1124,8 @@
     min-height: 0;
     padding-bottom: 10px;
   }
-  .ic-atlas-title-lockup {
-    flex: 1 0 100%;
-  }
-  .ic-atlas-title-lockup strong {
-    font-size: 20px;
-  }
-  .ic-atlas-toolbar-summary {
-    display: none;
-  }
-  .ic-atlas-toolbar .ic-atlas-toggle {
-    margin-left: 0;
+.ic-atlas-toolbar-summary {
+    font-size: 12px;
   }
   .ic-atlas-graph-shell {
     margin-top: 10px;

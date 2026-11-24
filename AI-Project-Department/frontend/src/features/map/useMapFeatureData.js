@@ -5,6 +5,7 @@ import { companyToFeature, pointKey } from './mapFeatures';
 
 export function useMapFeatureData({
   bankRelationOverrides,
+  marketingStatusById,
   relatedCompanies,
   selectedEntity,
   selectedName,
@@ -27,11 +28,12 @@ export function useMapFeatureData({
         .map((company) => {
           const point = company.location;
           const bankRelation = bankRelationFor(company, bankRelationOverrides);
-          const feature = companyToFeature(company, point, bankRelation);
+          const marketingStatus = marketingStatusById?.get(company.id) || 'none';
+          const feature = companyToFeature(company, point, bankRelation, marketingStatus);
           return feature ? { company, feature, key: pointKey(point) } : null;
         })
         .filter(Boolean),
-    [bankRelationOverrides, mapCompanies],
+    [bankRelationOverrides, mapCompanies, marketingStatusById],
   );
   const overlapGroups = useMemo(() => {
     const groups = new Map();

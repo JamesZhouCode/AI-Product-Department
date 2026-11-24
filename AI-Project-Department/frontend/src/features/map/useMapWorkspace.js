@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useMapController } from './useMapController';
 import { useMapFeatureData } from './useMapFeatureData';
 import { useMapSelectionData } from './useMapSelectionData';
@@ -6,6 +6,19 @@ import { useSelectionGuards, useWorkspaceSelection } from './useWorkspaceSelecti
 import { useWorkspaceCompanyActions } from './useWorkspaceCompanyActions';
 import { useWorkspaceFilters } from './useWorkspaceFilters';
 import { useWorkspaceFullscreen } from './useWorkspaceFullscreen';
+import { useMarketingData } from '../marketing/useMarketingData';
+import {
+  MARKETING_STATUSES,
+  MARKETING_STATUS_ORDER,
+  marketingSummary,
+} from '../marketing/marketingModel';
+
+// 筛选栏「营销状态」模块的选项（含配色）。
+const marketingStatusColors = MARKETING_STATUS_ORDER.map((key) => ({
+  key,
+  label: MARKETING_STATUSES[key].label,
+  color: MARKETING_STATUSES[key].color,
+}));
 
 export function useMapWorkspace({
   activeTab,
@@ -23,9 +36,12 @@ export function useMapWorkspace({
   const selection = useWorkspaceSelection();
   const clearSelection = selection.clearSelection;
   const fullscreen = useWorkspaceFullscreen(clearSelection);
+  // 客户营销点亮（本期仅算力产业启用）：状态由营销事件驱动计算。
+  const marketing = useMarketingData({ activeIndustry });
   const filters = useWorkspaceFilters({
     activeIndustry,
     data,
+    marketingStatusById: marketing.marketingStatusById,
     onClearSelection: clearSelection,
     shanghaiDistricts,
   });
@@ -41,11 +57,18 @@ export function useMapWorkspace({
   });
   const featureData = useMapFeatureData({
     bankRelationOverrides,
+    marketingStatusById: marketing.marketingStatusById,
     relatedCompanies: selectionData.relatedCompanies,
     selectedEntity: selectionData.selectedEntity,
     selectedName: selection.selectedName,
     visibleCompanies: filters.visibleCompanies,
   });
+
+  // 顶部营销统计（随当前筛选联动，按企业 ID 去重）。
+  const marketingStats = useMemo(
+    () => marketingSummary(filters.visibleCompanies, marketing.marketingStatusById),
+    [filters.visibleCompanies, marketing.marketingStatusById],
+  );
 
   useSelectionGuards({
     activeRelation: selection.activeRelation,
@@ -77,6 +100,7 @@ export function useMapWorkspace({
     data,
     filters: filters.filters,
     mapRef: mapController.mapRef,
+    marketing,
     mappedNames: selectionData.mappedNames,
     marketingRecords,
     setActiveOverlap: selection.setActiveOverlap,
@@ -141,6 +165,10 @@ export function useMapWorkspace({
       filterRailProps: {
         data,
         filters: filters.filters,
+        marketingEnabled: marketing.marketingEnabled,
+        marketingStatusColors: marketing.marketingEnabled ? marketingStatusColors : null,
+        onMarketingChange: filters.onMarketingChange,
+        onMarketingReset: filters.onMarketingReset,
         onSearchChange: filters.onSearchChange,
         activeFilterCount: filters.activeFilterCount,
         onClearFilters: filters.clearFilters,
@@ -160,6 +188,8 @@ export function useMapWorkspace({
         activeIndustry,
         activeTag: filters.filters.tag,
         onTagChange: filters.onTagChange,
+        marketingEnabled: marketing.marketingEnabled,
+        marketingStats,
         isMapFullscreen: fullscreen.isMapFullscreen,
         onToggleFullscreen: fullscreen.toggleFullscreen,
         selectedEntity: selectionData.selectedEntity,

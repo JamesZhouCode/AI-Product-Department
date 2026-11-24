@@ -397,7 +397,7 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
           );
       const tertiary = groupSectors
         .map((sector, index) => {
-          // 二级链缺三级环节时，sector 为空的企业回落到「细分环节待补齐」节点；
+          // 一级环节缺二级环节时，sector 为空的企业回落到「细分环节待补齐」节点；
           // 此时需按「无 sector」匹配，否则这些企业会被 `=== sector` 过滤掉而消失。
           const sectorCompanies = groupCompanies.filter((company) =>
             sectorValuesForGroup(company, group, selectedIndustry, usePalette).some(
@@ -472,9 +472,59 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
     });
   });
 
+  // 全量口径统计（含非上市）：供图谱页头部展示企业总数、上中下游分布与头中尾分档。
+  // 上中下游优先取数据分片 positions 的权威 companyCount；分片无该字段时按一级环节说明里的
+  // 「上游 / 中游 / 下游」前缀归集企业（如存储/算力分片带 positions，生物医药/AI 走归集）。
+  const positionKeys = { 上游: 'upstream', 中游: 'midstream', 下游: 'downstream', 需求侧: 'downstream' };
+  const positionCounts = { upstream: 0, midstream: 0, downstream: 0 };
+  const rawPositions = Array.isArray(data.positions) ? data.positions : [];
+  const hasPositionData = rawPositions.some((item) => positionKeys[item.label]);
+  if (hasPositionData) {
+    rawPositions.forEach((item) => {
+      const key = positionKeys[item.label];
+      if (key) positionCounts[key] += Number(item.companyCount) || 0;
+    });
+  } else {
+    // 同一家企业可能归属同段的多个一级环节：用 id 集合去重后再计数。
+    const positionIds = { upstream: new Set(), midstream: new Set(), downstream: new Set() };
+    definitions.forEach((group) => {
+      const match = /^(上游|中游|下游)/.exec(group.note || '');
+      const key = match && positionKeys[match[1]];
+      if (!key) return;
+      industryCompanies.forEach((company) => {
+        if (companyBelongsToGroup(company, group, selectedIndustry, usePalette)) {
+          positionIds[key].add(company.id);
+        }
+      });
+    });
+    Object.keys(positionCounts).forEach((key) => {
+      positionCounts[key] = positionIds[key].size;
+    });
+  }
+
+  // tier 缺失的行业回落到 data.counts.headTiers（如「龙头/骨干/长尾」分档清单）。
+  const tierCounts = { leader: 0, core: 0, tail: 0 };
+  industryCompanies.forEach((company) => {
+    if (tierCounts[company.tier] !== undefined) tierCounts[company.tier] += 1;
+  });
+  const fallbackTiers = data.counts && data.counts.headTiers;
+  const hasTierData = tierCounts.leader + tierCounts.core + tierCounts.tail > 0;
+
   return {
     companies,
     label: industryLabelFor(selectedIndustry),
+    // 全量在链企业数（含非上市）
+    totalCompanies: industryCompanies.length,
+    // 上游 / 中游 / 下游企业数（全量在链口径，含非上市）
+    positionCounts,
+    // 头部 / 中部 / 尾部分档数量（leader / core / tail）
+    tierCounts: hasTierData
+      ? tierCounts
+      : {
+          leader: (fallbackTiers && fallbackTiers['龙头']) || 0,
+          core: (fallbackTiers && fallbackTiers['骨干']) || 0,
+          tail: (fallbackTiers && fallbackTiers['长尾']) || 0,
+        },
     relations,
     secondary,
     secondaryRelations: Array.from(secondaryRelations.entries()).map(([key, count]) => ({

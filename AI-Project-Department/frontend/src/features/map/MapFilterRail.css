@@ -200,3 +200,62 @@
   font-size: 9px;
   line-height: 1.45;
 }
+
+/* 营销状态筛选（客户营销点亮） */
+.filter-marketing {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.marketing-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.marketing-quick-row button {
+  padding: 3px 8px;
+  font-size: 9px;
+  color: #48607a;
+  background: #ffffff;
+  border: 1px solid rgba(102, 130, 152, 0.28);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.marketing-quick-row button:hover {
+  border-color: #0b918e;
+  color: #0b7f7c;
+}
+.marketing-quick-row button.active {
+  color: #ffffff;
+  background: #0b918e;
+  border-color: #0b918e;
+}
+.marketing-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.marketing-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 9px;
+  color: #48607a;
+  background: #ffffff;
+  border: 1px solid rgba(102, 130, 152, 0.28);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.marketing-chip i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chip-color, #9aa7b2);
+}
+.marketing-chip.active {
+  color: #14314a;
+  background: color-mix(in srgb, var(--chip-color, #9aa7b2) 14%, #ffffff);
+  border-color: var(--chip-color, #9aa7b2);
+  font-weight: 600;
+}

@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-11-13",
+ "generatedAt": "2026-11-23",
  "schemaVersion": 2,
  "note": "按一级产业链分片的企业数据目录。集成电路沿用 public/data/companies.json，其余为 2026-09 新增；储能产业为电力装备的细分链，独立成片。",
  "industries": [
@@ -49,8 +49,9 @@
    "code": "CP",
    "label": "算力产业",
    "file": "industries/companies-compute.json",
-   "source": "算力产业链企业清单（614 家合并版）中入链的 590 家（234 上市 + 356 非上市）· 4 个一级环节 / 19 个二级环节；未入链长尾客户不进入分片",
-   "status": "ready"
+   "source": "算力产业在链客户池_v2.7.xlsx（2026-11-23，2108 家在链：上市 386 + 非上市 1722；其中 258 家按关键词规则 + 人工覆盖判归环节入链；已去除「算力需求方」环节，移出的 1695 家归档于 compute-chain.json otherCustomers）· 4 个一级环节 / 17 个二级环节",
+   "status": "ready",
+   "note": "2026-11-23 去除算力需求环节后 2108 家在链"
   }
  ]
 }

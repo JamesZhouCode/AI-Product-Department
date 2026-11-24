@@ -120,7 +120,13 @@ function regionMatches(region, filters, cityFilter) {
   return districtMatches(region.district, filters.district);
 }
 
-export function useMapFilterData({ activeIndustry, data, filters, shanghaiDistricts }) {
+export function useMapFilterData({
+  activeIndustry,
+  data,
+  filters,
+  marketingStatusById,
+  shanghaiDistricts,
+}) {
   const demoByName = useMemo(
     () => new Map(demoPoints.map((point) => [normalize(point.name), point])),
     [],
@@ -192,6 +198,18 @@ export function useMapFilterData({ activeIndustry, data, filters, shanghaiDistri
       ),
     [regionRecords, filters, cityFilter],
   );
+  // 营销状态筛选（客户营销点亮）：marketingStatusById 缺省（未启用行业）时不做过滤。
+  const marketingFilterActive = Boolean(marketingStatusById && filters.marketing.length);
+  const marketingVisibleNames = useMemo(() => {
+    if (!marketingFilterActive) return null;
+    const wanted = new Set(filters.marketing);
+    const matched = new Set();
+    for (const company of data.companies) {
+      const status = marketingStatusById.get(company.id) || 'none';
+      if (wanted.has(status)) matched.add(normalize(company.name));
+    }
+    return matched;
+  }, [data.companies, marketingFilterActive, marketingStatusById, filters.marketing]);
   const visibleCompanies = useMemo(() => {
     const query = normalize(filters.search);
     return data.companies.filter((company) => {
@@ -202,6 +220,8 @@ export function useMapFilterData({ activeIndustry, data, filters, shanghaiDistri
       )
         return false;
       if (filters.tag.length && !mapTagMatches(company, filters.tag)) return false;
+      if (marketingVisibleNames && !marketingVisibleNames.has(normalize(company.name)))
+        return false;
       const region = regionByName.get(normalize(company.name));
       if (!region || !regionMatches(region, filters, cityFilter)) return false;
       if (
@@ -213,7 +233,14 @@ export function useMapFilterData({ activeIndustry, data, filters, shanghaiDistri
         return false;
       return true;
     });
-  }, [activeIndustry, data.companies, filters, cityFilter, regionByName]);
+  }, [
+    activeIndustry,
+    data.companies,
+    filters,
+    cityFilter,
+    marketingVisibleNames,
+    regionByName,
+  ]);
 
   const isDirectMunicipality = DIRECT_MUNICIPALITIES.has(filters.province);
 

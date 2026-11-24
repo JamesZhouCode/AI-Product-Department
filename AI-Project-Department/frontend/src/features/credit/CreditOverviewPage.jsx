@@ -4,21 +4,11 @@ import { WARNING_LEVELS } from './creditConfig';
 import { formatWan } from './creditEngine';
 import CreditProfileDrawer from './CreditProfileDrawer';
 import CreditRulesModal from './CreditRulesModal';
-import NegativeListPanel from './NegativeListPanel';
-import ProjectCreditPanel from './ProjectCreditPanel';
 import { creditDataFileFor, useCreditData } from './useCreditData';
 import './credit.css';
 
 // 已建成独立授信数据的一级链。
 const CREDIT_INDUSTRIES = ['集成电路', '储能产业', '算力产业'];
-// 已建成「客户授信 / 项目授信 / 负面清单」三模块的产业链。
-const DECISION_TAB_INDUSTRIES = ['算力产业'];
-
-const DECISION_TABS = [
-  { key: 'customer', label: '客户授信分析' },
-  { key: 'project', label: '项目授信分析' },
-  { key: 'negative', label: '负面清单' },
-];
 
 const DEFAULT_FILTERS = {
   chain: 'all',
@@ -57,10 +47,6 @@ function metricOf(company, key) {
 
 export default function CreditOverviewPage({ selectedIndustry, followed }) {
   const { status, data, error } = useCreditData(selectedIndustry);
-  const [tab, setTab] = useState('customer');
-  const hasDecisionTabs = DECISION_TAB_INDUSTRIES.includes(selectedIndustry);
-  const activeTab = hasDecisionTabs ? tab : 'customer';
-  const industryLabel = data?.raw?.industryLabel || selectedIndustry;
 
   if (!CREDIT_INDUSTRIES.includes(selectedIndustry)) {
     return (
@@ -97,33 +83,10 @@ export default function CreditOverviewPage({ selectedIndustry, followed }) {
     );
   }
 
+  // 分层分类统一展示客户授信分析内容，不再渲染「客户授信 / 项目授信 / 负面清单」切换栏。
   return (
-    <main className={`credit-page ${hasDecisionTabs ? 'has-tabs' : ''}`}>
-      {hasDecisionTabs && (
-        <div className="credit-tabs" role="tablist" aria-label={`${industryLabel}授信决策`}>
-          {DECISION_TABS.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === item.key}
-              className={`credit-tab ${activeTab === item.key ? 'is-active' : ''}`}
-              onClick={() => setTab(item.key)}
-            >
-              {item.label}
-            </button>
-          ))}
-          <span className="credit-tabs-note muted">
-            客户准入 · 项目准入 · 负面清单 —— 授信管理的三个前置关口
-          </span>
-        </div>
-      )}
-
-      {activeTab === 'customer' && (
-        <CustomerCreditTab data={data} selectedIndustry={selectedIndustry} followed={followed} />
-      )}
-      {activeTab === 'project' && <ProjectCreditPanel data={data} industryLabel={industryLabel} />}
-      {activeTab === 'negative' && <NegativeListPanel data={data} industryLabel={industryLabel} />}
+    <main className="credit-page">
+      <CustomerCreditTab data={data} selectedIndustry={selectedIndustry} followed={followed} />
     </main>
   );
 }
@@ -349,7 +312,7 @@ function CustomerCreditTab({ data, selectedIndustry, followed }) {
             value={filters.sector}
             onChange={(event) => patchFilter({ sector: event.target.value })}
           >
-            <option value="all">全部三级环节</option>
+            <option value="all">全部二级环节</option>
             {sectorOptions.map((sector) => (
               <option key={sector} value={sector}>
                 {sector}

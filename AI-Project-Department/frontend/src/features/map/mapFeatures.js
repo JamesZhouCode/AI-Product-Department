@@ -12,7 +12,12 @@ function mapLabelFor(name) {
     .replaceAll('）', ')');
 }
 
-export function companyToFeature(company, point = company.location, bankRelation = 'none') {
+export function companyToFeature(
+  company,
+  point = company.location,
+  bankRelation = 'none',
+  marketingStatus = 'none',
+) {
   if (!point) return null;
   return {
     type: 'Feature',
@@ -32,6 +37,10 @@ export function companyToFeature(company, point = company.location, bankRelation
       locationStatus: company.locationStatus || '已复核',
       bankRelation,
       bankRelationLabel: BANK_RELATION_LABELS[bankRelation] || BANK_RELATION_LABELS.none,
+      // 营销状态（客户营销点亮）：none/touched/engaged/opportunity/partner。
+      // marketingWeight 供聚合 clusterProperties 汇总已营销数（未营销恒为 0）。
+      marketingStatus,
+      marketingWeight: marketingStatus === 'none' ? 0 : 1,
       selected: false,
     },
   };

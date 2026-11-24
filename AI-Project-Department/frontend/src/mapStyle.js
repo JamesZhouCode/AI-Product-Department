@@ -1,4 +1,5 @@
 import { ALL_CHAIN_COLOR_STOPS } from './chainPalette';
+import { MARKETING_STATUSES } from './features/marketing/marketingModel';
 import { publicUrl } from './shared/publicPaths';
 import { MAP_LAYER_IDS, MAP_SOURCE_IDS } from './features/map/mapLayers';
 
@@ -35,6 +36,54 @@ const creditCompanyFilter = [
   ['!', ['has', 'point_count']],
   ['!', ['get', 'overlapMember']],
   ['==', ['get', 'bankRelation'], 'credit'],
+];
+// 营销光环：仅非聚合、非同坐标、且营销状态非「未营销」的企业点。
+const marketingRingFilter = [
+  'all',
+  ['!', ['has', 'point_count']],
+  ['!', ['get', 'overlapMember']],
+  ['!=', ['get', 'marketingStatus'], 'none'],
+];
+// 营销状态 → 光环描边色（未营销不出现在该图层）。
+const marketingRingColorExpression = [
+  'match',
+  ['get', 'marketingStatus'],
+  ...Object.entries(MARKETING_STATUSES)
+    .filter(([key]) => key !== 'none')
+    .flatMap(([key, meta]) => [key, meta.color]),
+  'rgba(0,0,0,0)',
+];
+// 聚合气泡营销覆盖率 → 外环描边色（灰→蓝→绿→紫）。
+const clusterCoverageColorExpression = [
+  'interpolate',
+  ['linear'],
+  ['/', ['get', 'marketingCount'], ['max', ['get', 'point_count'], 1]],
+  0,
+  '#9aa7b2',
+  0.25,
+  '#3b82c4',
+  0.5,
+  '#2f9e6e',
+  0.75,
+  '#7b5bc7',
+  1,
+  '#5b3fa8',
+];
+// 聚合气泡文案：企业总数；已营销时第二行展示营销覆盖率百分比。
+const clusterCountTextExpression = [
+  'concat',
+  ['to-string', ['get', 'point_count_abbreviated']],
+  [
+    'case',
+    ['>', ['get', 'marketingCount'], 0],
+    [
+      'concat',
+      '\n',
+      ['to-string', ['round', ['*', 100, ['/', ['get', 'marketingCount'], ['max', ['get', 'point_count'], 1]]]]],
+      '%',
+    ],
+    '',
+  ],
 ];
 
 // 城市注记按人口分三档，避免低层级堆满名字。
@@ -135,6 +184,11 @@ export function buildMapStyle() {
         cluster: true,
         clusterMaxZoom: 9,
         clusterRadius: 42,
+        // 聚合时同步汇总营销企业数（marketingWeight 由 feature 注入，未营销为 0），
+        // 用于气泡第二行的营销覆盖率与外环配色。
+        clusterProperties: {
+          marketingCount: ['+', ['to-number', ['get', 'marketingWeight']]],
+        },
       },
       [MAP_SOURCE_IDS.companyOverlaps]: {
         type: 'geojson',
@@ -418,14 +472,40 @@ export function buildMapStyle() {
         },
       },
       {
+        // 聚合气泡外圈营销覆盖率环：半径比气泡大 3px，颜色随覆盖率灰→蓝→绿→紫渐变。
+        // 只有区域内存在已营销企业时才绘制，避免满屏空环。
+        id: MAP_LAYER_IDS.companyClusterCoverage,
+        type: 'circle',
+        source: MAP_SOURCE_IDS.companies,
+        filter: ['all', ['has', 'point_count'], ['>', ['get', 'marketingCount'], 0]],
+        paint: {
+          'circle-radius': [
+            'step',
+            ['get', 'point_count'],
+            17,
+            20,
+            21,
+            80,
+            26,
+            250,
+            31,
+          ],
+          'circle-color': 'rgba(255,255,255,0)',
+          'circle-stroke-color': clusterCoverageColorExpression,
+          'circle-stroke-width': 3.4,
+          'circle-stroke-opacity': 0.95,
+        },
+      },
+      {
         id: MAP_LAYER_IDS.companyClusterCount,
         type: 'symbol',
         source: MAP_SOURCE_IDS.companies,
         filter: ['has', 'point_count'],
         layout: {
-          'text-field': ['get', 'point_count_abbreviated'],
+          'text-field': clusterCountTextExpression,
           'text-size': 10,
           'text-font': ['Noto Sans Medium'],
+          'text-line-height': 1.15,
         },
         paint: { 'text-color': '#075c5b', 'text-halo-color': '#ffffff', 'text-halo-width': 0.8 },
       },
@@ -439,11 +519,32 @@ export function buildMapStyle() {
           'circle-color': [
             'case',
             ['boolean', ['get', 'selected'], false],
-            chainColorExpression,
+            // 选中柔光晕与选中环同规则：有营销状态时跟随营销色，避免绿环外再泛红晕。
+            [
+              'case',
+              ['!=', ['get', 'marketingStatus'], 'none'],
+              marketingRingColorExpression,
+              chainColorExpression,
+            ],
             '#0c9b91',
           ],
           'circle-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.16, 0.12],
           'circle-stroke-width': 0,
+        },
+      },
+      {
+        // 营销状态外环（双层视觉编码第二层）：环色代表营销阶段，节点本色仍为产业链环节色。
+        // 未营销企业不渲染本图层；密集点位靠 overlap 聚合与 cluster 收敛，不额外闪烁。
+        id: MAP_LAYER_IDS.companyMarketingRing,
+        type: 'circle',
+        source: MAP_SOURCE_IDS.companies,
+        filter: marketingRingFilter,
+        paint: {
+          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 15, 10],
+          'circle-color': 'rgba(255,255,255,0)',
+          'circle-stroke-color': marketingRingColorExpression,
+          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 4.2, 3.4],
+          'circle-stroke-opacity': 0.95,
         },
       },
       {
@@ -454,8 +555,15 @@ export function buildMapStyle() {
         paint: {
           'circle-radius': 13,
           'circle-color': 'rgba(255,255,255,0)',
-          'circle-stroke-color': chainColorExpression,
-          'circle-stroke-width': 2,
+          // 选中环默认跟随产业链环节色；企业已有营销状态时改用营销状态色，
+          // 避免红点（环节色）外再套一圈环节色描边，与营销光环撞色产生「红+绿」双环。
+          'circle-stroke-color': [
+            'case',
+            ['!=', ['get', 'marketingStatus'], 'none'],
+            marketingRingColorExpression,
+            chainColorExpression,
+          ],
+          'circle-stroke-width': ['case', ['!=', ['get', 'marketingStatus'], 'none'], 3, 2],
           'circle-stroke-opacity': 0.9,
         },
       },

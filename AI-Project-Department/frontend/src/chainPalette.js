@@ -78,7 +78,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '01',
       side: 'top',
-      note: '制造材料 · 封装材料',
+      note: '制造材料、封装材料',
       sectors: ['制造材料', '封装材料'],
     },
   },
@@ -90,7 +90,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '02',
       side: 'top',
-      note: '前道 · 后道 · 零部件',
+      note: '前道、后道、零部件',
       sectors: ['前道设备（晶圆制造）', '后道设备（封装测试）', '零部件'],
     },
   },
@@ -102,7 +102,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '03',
       side: 'top',
-      note: '工具 · 数字 · 模拟',
+      note: '工具、数字、模拟',
       sectors: ['工具软件', '数字电路芯片', '模拟电路芯片', '数模混合电路芯片'],
     },
   },
@@ -114,7 +114,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '04',
       side: 'bottom',
-      note: '逻辑 · 存储 · 特色工艺',
+      note: '逻辑、存储、特色工艺',
       sectors: ['逻辑芯片制造', '存储器芯片制造', '其他特色工艺芯片制造'],
     },
   },
@@ -126,7 +126,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '05',
       side: 'bottom',
-      note: '测试 · 直插 · 先进封装',
+      note: '测试、直插、先进封装',
       sectors: [
         '专业测试',
         '第一代直插式封装',
@@ -144,7 +144,7 @@ const IC_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '06',
       side: 'bottom',
-      note: '印制电路板 · 分立器件',
+      note: '印制电路板、分立器件',
       sectors: ['印制电路板（PCB）', '分立器件（OSD）'],
     },
   },
@@ -170,7 +170,7 @@ const POWER_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '01',
       side: 'top',
-      note: '数据中心 · 充电桩 · 电机',
+      note: '数据中心、充电桩、电机',
       sectors: ['数据中心', '充电桩', '电机'],
     },
   },
@@ -188,7 +188,7 @@ const POWER_CHAIN_PALETTE = withChainColors([
   },
 ]);
 
-// 储能产业：7 个一级环节各成一条二级链，其下 24 个二级环节作为三级环节。
+// 储能产业：7 个一级环节，其下 24 个二级环节。
 // 来源：储能产业链一二级节点框架（环节与上市企业入链v2.xlsx · Sheet1）。
 // 顺序与上游附件一致：上游 → 中游 → 下游，共 7 列并排（与流程页同构）。
 const STORAGE_CHAIN_PALETTE = withChainColors([
@@ -200,7 +200,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '01',
       side: 'top',
-      note: '上游 · 矿产 · 主材辅材 · 回收',
+      note: '上游：矿产、主材辅材、回收',
       sectors: ['矿产资源与化工原料', '电池主材与辅材', '回收与循环利用'],
     },
   },
@@ -212,7 +212,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '02',
       side: 'top',
-      note: '上游 · 电力电子与功率器件',
+      note: '上游：电力电子与功率器件',
       sectors: ['关键电力电子与器件'],
     },
   },
@@ -224,7 +224,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '03',
       side: 'top',
-      note: '上游 · 智造装备 · 长时储能 · 氢储',
+      note: '上游：智造装备、长时储能、氢储',
       sectors: ['智能制造装备', '物理/长时储能装备', '氢储能装备'],
     },
   },
@@ -236,7 +236,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '04',
       side: 'top',
-      note: '上游 · 并网检测 · 标准认证',
+      note: '上游：并网检测、标准认证',
       sectors: ['检测认证与标准'],
     },
   },
@@ -248,7 +248,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '05',
       side: 'bottom',
-      note: '中游 · 电芯 · PACK · BMS · EMS · PCS · 热管理',
+      note: '中游：电芯、PACK、BMS、EMS、PCS、热管理',
       sectors: [
         '储能电池本体',
         '电池PACK与模组',
@@ -269,7 +269,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '06',
       side: 'bottom',
-      note: '中游 · 集成 · EPC · 链主 · 三方集成',
+      note: '中游：集成、EPC、链主、三方集成',
       sectors: ['储能系统集成', 'EPC与建安', '集采链主/生态主导型', '第三方系统集成商'],
     },
   },
@@ -281,7 +281,7 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '07',
       side: 'bottom',
-      note: '下游 · 电源/电网/用户侧 · 运营服务',
+      note: '下游：电源/电网/用户侧、运营服务',
       sectors: [
         '电源侧应用',
         '电网侧应用',
@@ -318,7 +318,7 @@ const BIOMED_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '03',
       side: 'bottom',
-      note: '微创介入 · 高端影像 · 脑机接口',
+      note: '微创介入、高端影像、脑机接口',
       sectors: ['微创介入', '高端影像', '脑机接口'],
     },
   },
@@ -331,7 +331,7 @@ const BIOMED_CHAIN_PALETTE = withChainColors([
   },
 ]);
 
-// 人工智能：按基础层→技术层→应用层归组，源表 11 个细分领域全部保留为三级。
+// 人工智能：按基础层→技术层→应用层归组，源表 11 个细分领域全部保留为二级环节。
 const AI_CHAIN_PALETTE = withChainColors([
   {
     id: 'ai-infra',
@@ -341,7 +341,7 @@ const AI_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '01',
       side: 'top',
-      note: '算力硬件 · 算力服务 · AIDC',
+      note: '算力硬件、算力服务、AIDC',
       sectors: ['AI算力硬件', 'AI算力服务', 'AIDC投资运营'],
     },
   },
@@ -353,7 +353,7 @@ const AI_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '02',
       side: 'top',
-      note: '大模型 · 基础算法 · 通用技术',
+      note: '大模型、基础算法、通用技术',
       sectors: ['大模型', '基础算法', '通用技术'],
     },
   },
@@ -372,15 +372,15 @@ const AI_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '03',
       side: 'bottom',
-      note: 'AIGC · 具身 · 智造 · 驾驶 · 终端',
+      note: 'AIGC、具身、智造、驾驶、终端',
       sectors: ['AIGC与垂直应用模型', '具身智能', '智能制造', '智能驾驶', '智能终端'],
     },
   },
 ]);
 
-// 算力产业：芯片与核心器件 / 设备与网络 / 算力基础设施 / 算力服务与运营 / 算力需求方。
-// 二级链口径与 public/data/industries/compute-chain.json 的 5 个一级环节严格一致，
-// 三级 sectors 为该链的 18 个二级环节，图谱页按此展开。
+// 算力产业：芯片与核心器件 / 设备与网络 / 算力基础设施 / 算力服务与运营。
+// 二级链口径与 public/data/industries/compute-chain.json 的 4 个一级环节严格一致，
+// 环节 sectors 为该链的 17 个二级环节，图谱页按此展开。
 const COMPUTE_CHAIN_PALETTE = withChainColors([
   {
     id: 'compute-chip',
@@ -390,7 +390,7 @@ const COMPUTE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '01',
       side: 'top',
-      note: '上游 · 芯片 · 存储 · 封测 · PCB · 光芯片',
+      note: '上游：芯片、存储、封测、PCB、光芯片',
       sectors: [
         'AI芯片与加速卡',
         '存储与内存接口',
@@ -408,7 +408,7 @@ const COMPUTE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '02',
       side: 'top',
-      note: '中游 · 整机 · 液冷 · 交换 · 光模块 · 连接 · 光纤 · 供配电',
+      note: '中游：整机、液冷、交换、光模块、连接、光纤、供配电',
       sectors: [
         'AI服务器整机',
         '液冷温控',
@@ -428,7 +428,7 @@ const COMPUTE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '03',
       side: 'bottom',
-      note: '下游 · IDC · 智算中心 · 机房建设',
+      note: '下游：IDC、智算中心、机房建设',
       sectors: ['IDC与智算中心', '机房建设与系统集成'],
     },
   },
@@ -440,20 +440,8 @@ const COMPUTE_CHAIN_PALETTE = withChainColors([
     atlas: {
       code: '04',
       side: 'bottom',
-      note: '下游 · 租赁 · 云调度 · 运营商网络',
+      note: '下游：租赁、云调度、运营商网络',
       sectors: ['算力租赁与运营', '云计算与算力调度', '运营商算力网络'],
-    },
-  },
-  {
-    id: 'compute-demand',
-    label: '算力需求方',
-    legendLabel: '算力需求方',
-    aliases: ['算力需求方', '算力需求侧', '算力应用'],
-    atlas: {
-      code: '05',
-      side: 'bottom',
-      note: '需求侧 · 算力终端用户',
-      sectors: ['算力需求方/应用'],
     },
   },
 ]);

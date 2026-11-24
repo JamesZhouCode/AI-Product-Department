@@ -1,0 +1,271 @@
+/* 客户营销点亮 · 营销记录面板与顶部统计条样式 */
+
+.marketing-panel .marketing-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--marketing-color, #5b7a90);
+  background: color-mix(in srgb, var(--marketing-color, #5b7a90) 10%, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--marketing-color, #5b7a90) 38%, #ffffff);
+}
+.marketing-panel .marketing-status-badge i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--marketing-color, #9aa7b2);
+}
+
+.marketing-facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 10px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(244, 248, 251, 0.8);
+  border: 1px solid rgba(102, 130, 152, 0.16);
+  border-radius: var(--radius-control);
+}
+.marketing-facts > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.marketing-facts .wide {
+  grid-column: 1 / -1;
+}
+.marketing-facts span {
+  color: #748ba0;
+  font-size: 10px;
+}
+.marketing-facts b {
+  color: #2c4356;
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.marketing-empty {
+  margin-top: 8px;
+  padding: 10px 12px;
+  color: #62788c;
+  font-size: 12px;
+  background: rgba(244, 248, 251, 0.8);
+  border: 1px dashed rgba(102, 130, 152, 0.3);
+  border-radius: var(--radius-control);
+}
+
+.marketing-timeline {
+  margin: 10px 0 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+  border-left: 2px solid rgba(102, 130, 152, 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.marketing-timeline li {
+  position: relative;
+  padding: 8px 10px;
+  background: rgba(250, 252, 254, 0.9);
+  border: 1px solid rgba(102, 130, 152, 0.18);
+  border-radius: var(--radius-control);
+}
+.marketing-timeline li::before {
+  content: '';
+  position: absolute;
+  left: -19px;
+  top: 14px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #4a90d9;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.9);
+}
+.marketing-event-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.marketing-event-head b {
+  font-size: 12px;
+  color: #22384a;
+}
+.marketing-event-head time {
+  font-size: 10px;
+  color: #748ba0;
+}
+.marketing-event-meta {
+  margin-left: auto;
+  font-size: 10px;
+  color: #748ba0;
+}
+.marketing-event-content,
+.marketing-event-result {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #48607a;
+  overflow-wrap: anywhere;
+}
+.marketing-event-result {
+  color: #62788c;
+}
+
+.marketing-add-button {
+  width: 100%;
+  margin-top: 10px;
+  padding: 7px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #0b918e;
+  background: rgba(11, 145, 142, 0.08);
+  border: 1px solid rgba(11, 145, 142, 0.35);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.marketing-add-button:hover {
+  background: rgba(11, 145, 142, 0.14);
+}
+
+.marketing-form {
+  margin-top: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(244, 248, 251, 0.85);
+  border: 1px solid rgba(102, 130, 152, 0.2);
+  border-radius: var(--radius-control);
+}
+.marketing-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.marketing-form label span {
+  font-size: 10px;
+  color: #62788c;
+}
+.marketing-form input,
+.marketing-form select,
+.marketing-form textarea {
+  padding: 5px 8px;
+  font-size: 12px;
+  color: #2c4356;
+  background: #ffffff;
+  border: 1px solid rgba(102, 130, 152, 0.3);
+  border-radius: 6px;
+  font-family: inherit;
+  resize: vertical;
+}
+.marketing-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.marketing-form-error {
+  margin: 0;
+  color: #a33b3b;
+  font-size: 11px;
+}
+.marketing-form-actions {
+  display: flex;
+  gap: 8px;
+}
+.marketing-submit {
+  flex: 1;
+  padding: 6px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  background: #0b918e;
+  border: 0;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+.marketing-submit:hover {
+  background: #0a7f7c;
+}
+.marketing-cancel {
+  padding: 6px 14px;
+  font-size: 12px;
+  color: #48607a;
+  background: #ffffff;
+  border: 1px solid rgba(102, 130, 152, 0.3);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+/* 地图顶部营销统计条 */
+.map-marketing-stats {
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 6px 16px;
+  transform: translateX(-50%);
+  background: rgba(255, 255, 255, 0.95);
+  border: 1px solid rgba(102, 130, 152, 0.24);
+  border-radius: var(--radius-control);
+  box-shadow: 0 6px 18px rgba(38, 71, 94, 0.14);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.map-marketing-stats .stat {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.map-marketing-stats .stat span {
+  color: #62788c;
+  font-size: 10px;
+}
+.map-marketing-stats .stat b {
+  color: #22384a;
+  font-size: 14px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.map-marketing-stats .stat b.coverage {
+  color: #0b918e;
+}
+.map-marketing-stats .divider {
+  width: 1px;
+  height: 16px;
+  background: rgba(102, 130, 152, 0.28);
+}
+.marketing-legend-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.marketing-legend-inline span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #48607a;
+}
+.legend-dot-marketing {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot-color, #9aa7b2);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dot-color, #9aa7b2) 32%, #ffffff);
+}
+/* 有营销统计条时，数据提示下移避免重叠 */
+.map-stage.has-marketing .map-data-notice {
+  top: 104px;
+}

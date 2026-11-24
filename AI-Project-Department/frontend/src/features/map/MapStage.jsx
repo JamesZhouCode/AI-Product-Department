@@ -1,4 +1,6 @@
 import { chainPaletteFor } from '../../chainPalette';
+import { MARKETING_STATUSES, MARKETING_STATUS_ORDER } from '../marketing/marketingModel';
+import '../marketing/marketing.css';
 import { relationDirection, relationPeer } from './mapFeatures';
 import MapTagStrip from './MapTagStrip';
 import './MapStage.css';
@@ -10,6 +12,8 @@ export default function MapStage({
   dataError,
   dataWarning,
   onTagChange,
+  marketingEnabled,
+  marketingStats,
   isMapFullscreen,
   onToggleFullscreen,
   selectedEntity,
@@ -25,15 +29,58 @@ export default function MapStage({
     activeRelation && selectedEntity ? relationPeer(activeRelation, selectedEntity.name) : '';
   // 图例跟随当前一级链，只展示这条链的二级链配色。
   const chainPalette = chainPaletteFor(activeIndustry);
+  const coveragePercent = marketingStats ? Math.round(marketingStats.coverage * 100) : 0;
 
   return (
-    <section className={`map-stage ${selectedEntity ? 'has-selected-entity' : ''}`}>
+    <section
+      className={`map-stage ${selectedEntity ? 'has-selected-entity' : ''} ${
+        marketingEnabled ? 'has-marketing' : ''
+      }`}
+    >
       <div ref={mapContainerRef} className="map-canvas" />
       <MapTagStrip
         activeTag={activeTag}
         onChange={onTagChange}
         hasSelectedEntity={Boolean(selectedEntity)}
       />
+      {marketingEnabled && marketingStats && (
+        <div
+          className="map-marketing-stats"
+          role="status"
+          aria-label={`营销统计：图谱企业总数 ${marketingStats.total}，已营销 ${marketingStats.marketed}，未营销 ${marketingStats.unmarketed}，营销覆盖率 ${coveragePercent}%`}
+        >
+          <div className="stat">
+            <span>图谱企业总数</span>
+            <b>{marketingStats.total.toLocaleString('zh-CN')}</b>
+          </div>
+          <i className="divider" />
+          <div className="stat">
+            <span>已营销</span>
+            <b>{marketingStats.marketed.toLocaleString('zh-CN')}</b>
+          </div>
+          <div className="stat">
+            <span>未营销</span>
+            <b>{marketingStats.unmarketed.toLocaleString('zh-CN')}</b>
+          </div>
+          <div className="stat">
+            <span>营销覆盖率</span>
+            <b className="coverage">{coveragePercent}%</b>
+          </div>
+          <i className="divider" />
+          <div className="marketing-legend-inline">
+            {MARKETING_STATUS_ORDER.map((key) => (
+              <span key={key}>
+                <i
+                  className="legend-dot-marketing"
+                  style={{ '--dot-color': MARKETING_STATUSES[key].color }}
+                  aria-hidden="true"
+                />
+                {MARKETING_STATUSES[key].label}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {dataWarning && (
         <div className="map-data-notice warning" role="status">
           {dataWarning}
@@ -144,7 +191,7 @@ export default function MapStage({
             </span>
           </div>
         </div>
-        <div className="attribution">底图：Natural Earth（公有领域）· 业务数据：本地调研表</div>
+        <div className="attribution">业务数据：本地调研表</div>
       </div>
     </section>
   );

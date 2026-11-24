@@ -85,9 +85,25 @@ export function useAppData(activeIndustry) {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       })
-      .then((payload) => {
-        if (cancelled) return;
-        industryCacheRef.current[activeEntry.id] = parseIndustryData(payload);
+      .then(async (payload) => {
+        if (cancelled) return null;
+        const parsed = parseIndustryData(payload);
+        // 上中下游统计存放在独立的建链分片（chainFile）里，合并 positions 供图谱页头使用。
+        if (activeEntry.chainFile) {
+          const chainResponse = await fetch(
+            publicPath(`data/${activeEntry.chainFile}`),
+            { signal: controller.signal },
+          ).catch(() => null);
+          if (chainResponse && chainResponse.ok) {
+            const chainPayload = await chainResponse.json();
+            return { ...parsed, positions: chainPayload.positions || [] };
+          }
+        }
+        return parsed;
+      })
+      .then((parsed) => {
+        if (cancelled || !parsed) return;
+        industryCacheRef.current[activeEntry.id] = parsed;
         setLoading(false);
       })
       .catch((error) => {
@@ -133,7 +149,7 @@ export function useAppData(activeIndustry) {
       companies.filter(isListedCompany).map((company) => normalize(company.name)),
     );
     // 关系口径：两端都在本链在链主体内即可，不要求都是上市企业 ——
-    // 算力链 3,475 家中有 3,023 家非上市，供应链关系（如「中科曙光 → 某非上市整机厂」）
+    // 算力链 2,108 家中有 1,722 家非上市（已去除算力需求环节），供应链关系（如「中科曙光 → 某非上市整机厂」）
     // 同样成立；旧口径只留上市-上市边会把这类关系全部丢掉。
     const chainNames = new Set(companies.map((company) => normalize(company.name)));
     const relations = (data.relations || []).filter(
