@@ -296,15 +296,15 @@ test('周报走链驱动分支：算力链生成算力口径的周报模型', ()
   const model = buildStorageWeeklyModel(chain, '2026.10.12 — 2026.10.18', '算力产业');
   assert.ok(model, '算力周报模型不应为空');
   assert.equal(model.masthead.industry, '算力产业');
-  assert.ok(model.masthead.subtitle.includes('4 大一级环节'));
+  assert.equal(model.masthead.subtitle, '2026.10.12 — 2026.10.18');
   assert.equal(model.accent, '#a1381f', '算力周报应使用算力主色');
   const stats = Object.fromEntries(model.masthead.stats.map((row) => [row.key, row.value]));
   assert.equal(stats.listed, chain.stats.listed);
-  assert.equal(stats.level2, 17);
-  // 周报只讲在链企业：非上市口径应为链内 1722 家（已去除算力需求环节），而不是链外的 1695 家归档。
-  assert.equal(stats.pool, 1722);
-  const poolStat = model.masthead.stats.find((row) => row.key === 'pool');
-  assert.equal(poolStat.label, '非上市在链');
+  // 顶部统计卡只保留全部企业 / 上市企业两张。
+  assert.deepEqual(
+    model.masthead.stats.map((row) => row.key),
+    ['total', 'listed'],
+  );
   assert.ok(model.readout.headline.startsWith('算力链'));
   assert.ok(!model.footer.scope.includes('储能'));
 });

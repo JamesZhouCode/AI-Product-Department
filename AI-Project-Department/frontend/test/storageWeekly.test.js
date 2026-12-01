@@ -67,12 +67,13 @@ test('顶部统计与链数据口径一致', () => {
     c.companyType ? c.companyType === 'listed' : Boolean(c.code || c.stockCode),
   );
   assert.equal(stats.listed, listedRows.length);
+  assert.equal(stats.total, chain.companies.length, '全部企业 = 在链企业总数（去重口径）');
   assert.ok(stats.listed < chain.companies.length, '全量口径下上市数应小于在链总数');
-  assert.equal(stats.level2, chain.stats.level2);
-  assert.equal(stats.relations, chain.relations.length);
-  // 非上市口径：在链非上市主体直接相减（不再回落客户池 other）。
-  assert.equal(stats.pool, chain.companies.length - listedRows.length);
-  assert.equal(stats.external, chain.stats.externalMentions);
+  // 顶部统计卡只保留全部企业 / 上市企业两张，二级环节、企业关系、非上市在链、链外点名主体已下线。
+  assert.deepEqual(
+    model.masthead.stats.map((row) => row.key),
+    ['total', 'listed'],
+  );
   assert.ok(model.masthead.subtitle.includes(WEEK), '标题行必须带上周区间');
 });
 
@@ -222,8 +223,7 @@ test('三条拓客线索的数值可追溯到链数据', () => {
   assert.ok(moves[2].note.includes(String(chain.stats.externalUpstream)));
   // 同一家链外主体可能既当客户又当供应商（双角色点名），角色合计可大于去重总数。
   assert.ok(
-    chain.stats.externalUpstream + chain.stats.externalDownstream >=
-      chain.stats.externalMentions,
+    chain.stats.externalUpstream + chain.stats.externalDownstream >= chain.stats.externalMentions,
     '链外主体角色合计不应小于去重总数',
   );
   assert.ok(chain.stats.externalMentions > 0);
@@ -281,7 +281,11 @@ test('源码：链数据只在链驱动分支加载（储能 / 算力各一份�
     new URL('../src/features/report/WeeklyReportPage.jsx', import.meta.url),
     'utf8',
   );
-  assert.ok(page.includes("industryGroupFor(selectedIndustry) === 'storage'"));
+  assert.ok(
+    page.includes('const isChainReport = Boolean(CHAIN_URL_BY_INDUSTRY[selectedIndustry]);'),
+    '链驱动分支按行业映射表判定，覆盖储能 / 算力 / 集成电路',
+  );
+  assert.ok(page.includes('ic-chain.json'), '集成电路应读取自己的链数据');
   assert.ok(page.includes('storage-chain.json'));
   assert.ok(page.includes('crossChainHint'), '通用分支应使用按行业生成的链路交叉提示');
   assert.ok(

@@ -385,13 +385,10 @@ export function buildStorageWeeklyModel(chain, weekRange = '', industry = '') {
     weekRange,
     masthead: {
       industry: industryLabel,
-      subtitle: `${weekRange ? `${weekRange} · ` : ''}${levels.length} 大一级环节 / ${level2Total} 个二级环节的链上观察`,
+      subtitle: weekRange,
       stats: [
+        { key: 'total', label: '全部企业', value: companies.length, unit: '家' },
         { key: 'listed', label: '上市企业', value: listedTotal, unit: '家' },
-        { key: 'level2', label: '二级环节', value: level2Total, unit: '个' },
-        { key: 'relations', label: '企业关系', value: relations.length, unit: '条' },
-        { key: 'pool', label: poolLabel, value: poolTotal, unit: '家' },
-        { key: 'external', label: '链外点名主体', value: externalTotal, unit: '家' },
       ],
     },
     readout: {
@@ -463,8 +460,10 @@ export function buildStorageWeeklyModel(chain, weekRange = '', industry = '') {
       },
     ],
     footer: {
-      scope: `周报口径：行业舆情（公开资讯源抓取）+ ${industryLabel}入链数据（${levels.length} 个一级环节 / ${level2Total} 个二级环节 / ${listedTotal} 家上市企业）。`,
-      note: '舆情由 scripts/prepare-storage-sentiment.mjs 抓取生成，可执行 pnpm prepare:sentiment 刷新 · 链上结构取本地入链数据',
+      scope: `周报口径：行业舆情（公开资讯检索与抓取）+ ${industryLabel}入链数据（${levels.length} 个一级环节 / ${level2Total} 个二级环节 / ${listedTotal} 家上市企业）。`,
+      // 舆情快照缺失时的回落口径，避免误标「行业舆情」来源。
+      scopeChain: `周报口径：${industryLabel}入链数据（${levels.length} 个一级环节 / ${level2Total} 个二级环节 / ${listedTotal} 家上市企业）。`,
+      note: '舆情由 pnpm prepare:sentiment（储能）/ node scripts/prepare-industry-sentiment.mjs（算力、集成电路）生成 · 链上结构取本地入链数据',
     },
   };
 }

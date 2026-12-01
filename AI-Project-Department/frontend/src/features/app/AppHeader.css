@@ -119,6 +119,69 @@
   opacity: 0.66;
 }
 
+/* 顶栏区域范围下拉：全国 + 34 个省级行政区，风格与产业切换下拉一致。 */
+.region-scope-select {
+  appearance: none;
+  border-radius: var(--radius-control);
+  padding: 8px 26px 8px 12px;
+  font-size: 11px;
+  font-family: inherit;
+  color: var(--text);
+  background:
+    url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%235e6e7c'/%3E%3C/svg%3E")
+      no-repeat right 10px center / 8px 5px,
+    #ffffff;
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+/* 展开时原生下拉列表背景会跟随 select 的 background-color，
+   因此 hover / active 不改背景色，只用边框与文字反馈，列表保持透明底。 */
+.region-scope-select:hover {
+  color: var(--blue);
+  border-color: #a9c8ef;
+}
+.region-scope-select.is-active {
+  color: var(--blue);
+  font-weight: 700;
+  border-color: var(--blue);
+  box-shadow: 0 4px 12px rgba(23, 105, 224, 0.14);
+}
+.region-scope-select option {
+  background-color: #ffffff;
+  color: var(--text);
+}
+
+/* 管理员入口：紧跟地区筛选右侧，风格与顶栏其他控件一致。 */
+.admin-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-control);
+  background: #ffffff;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 0.18s ease,
+    border-color 0.18s ease,
+    background-color 0.18s ease;
+}
+
+.admin-entry:hover {
+  color: var(--blue);
+  border-color: #a9c8ef;
+  background: var(--surface-blue);
+}
+
 .chain-name {
   min-width: 0;
   display: flex;
@@ -204,7 +267,9 @@
   font-size: 15px;
   font-weight: 700;
   box-shadow: 0 2px 6px rgba(31, 56, 100, 0.28);
-  transition: box-shadow 0.18s ease, transform 0.18s ease;
+  transition:
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
 }
 
 .user-menu-trigger:hover .user-menu-avatar {

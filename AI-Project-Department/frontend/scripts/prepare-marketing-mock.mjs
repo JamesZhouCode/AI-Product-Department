@@ -2,7 +2,7 @@
 // 用法：node scripts/prepare-marketing-mock.mjs
 // 规则：
 //   - 从 companies-compute.json 抽样（固定种子，可重跑复现），约 28% 企业有营销事件；
-//   - 事件类型分布决定营销状态分布（五档齐全）；
+//   - 事件类型分布决定营销状态分布（营销中/已开户/已存款/已贷款 四档齐全）；
 //   - 事件字段与需求 7.2 营销事件明细表一致，关联键 enterpriseId = company.id；
 //   - 不会写入 companies-compute.json，纯旁路文件。
 
@@ -57,20 +57,20 @@ const CONTENT_BY_TYPE = {
     '对接流动资金缺口，讨论担保结构与定价',
     '沟通发债与贷款组合方案，企业反馈积极',
   ],
-  opportunity: [
-    '确认授信商机，企业同意推进尽调与授信申报',
-    '明确融资需求：项目贷款 2 亿元，期限 5 年',
-    '确定并购融资商机，进入方案设计阶段',
+  account_open: [
+    '客户在我行开立基本户，完成账户激活',
+    '开立结算账户并签约代发工资服务',
+    '完成开户面签，账户进入正常使用',
   ],
-  cooperation: [
-    '落地流动资金贷款 5000 万元，实现业务合作',
-    '完成供应链融资首笔放款，开始常态合作',
-    '落地代发工资与现金管理合作',
+  deposit: [
+    '客户首笔沉淀资金到账，启动存款合作',
+    '闲置资金转入我行结构性存款 3000 万元',
+    '募投资金归集至我行账户，日均留存稳定',
   ],
-  credit: [
-    '授信审批通过并首笔提款，纳入授信客户管理',
-    '科技型企业贷授信落地 1.2 亿元',
-    '项目贷款授信批复，按建设进度分期提款',
+  loan: [
+    '流动资金贷款 5000 万元放款到账',
+    '科技型企业贷授信落地 1.2 亿元并首笔提款',
+    '项目贷款批复后按建设进度分期提款',
   ],
 };
 const RESULT_BY_TYPE = {
@@ -78,9 +78,9 @@ const RESULT_BY_TYPE = {
   visit: ['已完成拜访', '获得对接人信息', '需二次拜访'],
   product_intro: ['产品获得认可', '客户有兴趣，需报价', '暂无需求，保持联系'],
   demand_comm: ['需求明确', '需求待内部确认', '规模与期限初步锁定'],
-  opportunity: ['商机确认', '进入尽调阶段', '申报材料准备中'],
-  cooperation: ['首笔放款完成', '合作落地', '业务合作开始'],
-  credit: ['授信落地', '首笔提款完成', '授信批复'],
+  account_open: ['开户完成', '账户激活', '结算关系建立'],
+  deposit: ['首笔存款到账', '存款合作启动', '资金持续留存'],
+  loan: ['贷款放款完成', '首笔提款完成', '授信落地'],
 };
 const NEXT_PLANS = [
   '一周内跟进反馈',
@@ -92,28 +92,28 @@ const NEXT_PLANS = [
 ];
 
 const TYPE_WEIGHTS = [
-  ['phone_call', 18],
-  ['visit', 14],
-  ['product_intro', 16],
+  ['phone_call', 16],
+  ['visit', 12],
+  ['product_intro', 14],
   ['demand_comm', 14],
-  ['opportunity', 14],
-  ['cooperation', 12],
-  ['credit', 12],
+  ['account_open', 16],
+  ['deposit', 14],
+  ['loan', 14],
 ];
 const TYPE_POOL = TYPE_WEIGHTS.flatMap(([type, weight]) => Array.from({ length: weight }, () => type));
 
-// 营销状态分布目标：touched 18% / engaged 24% / opportunity 26% / partner 32%（有事件企业内部）。
+// 营销状态分布目标（有事件企业内部）：营销中 22% / 已开户 26% / 已存款 26% / 已贷款 26%。
 const STATUS_TYPE_PLAN = {
-  touched: ['phone_call', 'visit'],
-  engaged: ['product_intro', 'demand_comm'],
-  opportunity: ['demand_comm', 'opportunity', 'opportunity'],
-  partner: ['cooperation', 'credit', 'credit'],
+  marketing: ['phone_call', 'visit', 'product_intro', 'demand_comm'],
+  account: ['demand_comm', 'account_open', 'account_open'],
+  deposit: ['account_open', 'deposit', 'deposit'],
+  loan: ['deposit', 'loan', 'loan'],
 };
 const STATUS_WEIGHTS = [
-  ['touched', 18],
-  ['engaged', 24],
-  ['opportunity', 26],
-  ['partner', 32],
+  ['marketing', 22],
+  ['account', 26],
+  ['deposit', 26],
+  ['loan', 26],
 ];
 const STATUS_POOL = STATUS_WEIGHTS.flatMap(([status, weight]) => Array.from({ length: weight }, () => status));
 
@@ -129,7 +129,7 @@ function isoDate(monthsAgo) {
 function eventFor(company, index, statusIntent) {
   const types = STATUS_TYPE_PLAN[statusIntent];
   // 最后一条事件决定状态档，前面的历史事件从更早阶段里取。
-  const ladder = ['phone_call', 'visit', 'product_intro', 'demand_comm', 'opportunity', 'cooperation', 'credit'];
+  const ladder = ['phone_call', 'visit', 'product_intro', 'demand_comm', 'account_open', 'deposit', 'loan'];
   const lastType = pick(types);
   const lastRank = ladder.indexOf(lastType);
   const historyTypes = [];
@@ -161,7 +161,7 @@ const payload = JSON.parse(readFileSync(sourceFile, 'utf8'));
 const companies = Array.isArray(payload.companies) ? payload.companies : [];
 console.log(`source companies: ${companies.length}`);
 
-// 关键演示企业：寒武纪固定为「已合作·授信落地」叙事。
+// 关键演示企业：寒武纪固定为「已贷款」叙事。
 const featuredIds = new Set(['cp-91110108MA0044ED5J']);
 
 const events = [];
@@ -170,13 +170,21 @@ for (const company of companies) {
   const featured = featuredIds.has(company.id);
   const willMarket = featured || rand() < MARKETED_RATIO;
   if (!willMarket) continue;
-  const statusIntent = featured ? 'partner' : pick(STATUS_POOL);
+  const statusIntent = featured ? 'loan' : pick(STATUS_POOL);
   events.push(...eventFor(company, eventSeq, statusIntent));
   eventSeq += 1;
 }
 
 // 统计状态分布（按最高档）。
-const ladderRank = { phone_call: 1, visit: 1, product_intro: 2, demand_comm: 2, opportunity: 3, cooperation: 4, credit: 4 };
+const EVENT_STATUS_RANK = {
+  phone_call: 1,
+  visit: 1,
+  product_intro: 1,
+  demand_comm: 1,
+  account_open: 2,
+  deposit: 3,
+  loan: 4,
+};
 const statusCount = {};
 const byCompany = new Map();
 for (const event of events) {
@@ -185,8 +193,8 @@ for (const event of events) {
   byCompany.set(event.enterpriseId, list);
 }
 for (const list of byCompany.values()) {
-  const top = Math.max(...list.map((event) => ladderRank[event.eventType]));
-  const key = { 1: 'touched', 2: 'engaged', 3: 'opportunity', 4: 'partner' }[top];
+  const top = Math.max(...list.map((event) => EVENT_STATUS_RANK[event.eventType]));
+  const key = { 1: 'marketing', 2: 'account', 3: 'deposit', 4: 'loan' }[top];
   statusCount[key] = (statusCount[key] || 0) + 1;
 }
 

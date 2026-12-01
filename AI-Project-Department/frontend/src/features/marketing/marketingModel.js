@@ -1,32 +1,103 @@
 // 客户营销点亮 · 营销状态模型（纯函数，无副作用）。
 //
-// 设计口径（对应《客户营销点亮功能开发需求》第二节）：
+// 设计口径：
 //   1) 营销状态由有效营销事件驱动计算，而非人工直接改字段；
 //   2) 状态只升不降（高阶段事件覆盖低阶段），历史事件永不删除；
-//   3) 商机暂停/流失/重新待跟进是修正标记，不改变既有状态的层级计算，
+//   3) 状态五档对应银行营销漏斗：已营销 → 已开户 → 已存款 → 已贷款 → 中收；
+//      地图上用不同颜色的旗子（插旗）表示企业当前所处阶段；
+//   4) 商机暂停/流失/重新待跟进是修正标记，不改变既有状态的层级计算，
 //      仅在展示层标注（保留历史、不覆盖）；
-//   4) 全部统计按统一企业 ID（cp-<统一社会信用代码>）去重，绝不按名称关联。
+//   5) 全部统计按统一企业 ID（cp-<统一社会信用代码>）去重，绝不按名称关联。
 
 export const MARKETING_STATUSES = {
   none: { key: 'none', label: '未营销', color: '#9aa7b2', rank: 0 },
-  touched: { key: 'touched', label: '已触达', color: '#3b82c4', rank: 1 },
-  engaged: { key: 'engaged', label: '有效营销', color: '#2f9e6e', rank: 2 },
-  opportunity: { key: 'opportunity', label: '商机跟进', color: '#e08a2f', rank: 3 },
-  partner: { key: 'partner', label: '已合作', color: '#7b5bc7', rank: 4 },
+  marketing: { key: 'marketing', label: '已营销', color: '#3b82c4', rank: 1 },
+  account: { key: 'account', label: '已开户', color: '#2f9e6e', rank: 2 },
+  deposit: { key: 'deposit', label: '已存款', color: '#e08a2f', rank: 3 },
+  loan: { key: 'loan', label: '已贷款', color: '#d64545', rank: 4 },
+  // 中收（中间业务收入）：手续费 / 佣金类业务落地，与存贷款并列的一项达成。
+  fee: { key: 'fee', label: '中收', color: '#7b5bc7', rank: 5 },
 };
 
-export const MARKETING_STATUS_ORDER = ['none', 'touched', 'engaged', 'opportunity', 'partner'];
+export const MARKETING_STATUS_ORDER = ['none', 'marketing', 'account', 'deposit', 'loan', 'fee'];
+
+// 上传的企业营销信息表 → 营销状态（不依赖事件，直接按表里的「是/否」列判定）。
+// 一行企业同时可能达成多个阶段（已开户 + 已存款 + 中收），state.statuses 保留全部，
+// state.status 取最高档用于图例 / 统计 / 单旗展示。
+export const MARKETING_STATE_RECORD_FIELDS = [
+  ['marketed', 'marketing'],
+  ['account', 'account'],
+  ['deposit', 'deposit'],
+  ['loan', 'loan'],
+  ['fee', 'fee'],
+];
+
+export function buildMarketingState(record = {}) {
+  const reached = MARKETING_STATE_RECORD_FIELDS.filter(([field]) => Boolean(record[field])).map(
+    ([, status]) => status,
+  );
+  const statuses = MARKETING_STATUS_ORDER.filter((key) => reached.includes(key)).reverse();
+  return {
+    status: statuses[0] || 'none',
+    statuses,
+    marketed: Boolean(record.marketed),
+    account: Boolean(record.account),
+    deposit: Boolean(record.deposit),
+    loan: Boolean(record.loan),
+    fee: Boolean(record.fee),
+    depositLevel: String(record.depositLevel || ''),
+    loanLevel: String(record.loanLevel || ''),
+    feeLevel: String(record.feeLevel || ''),
+    source: '企业营销信息表',
+  };
+}
+
+/** 表驱动的营销档案：与 marketingProfileFor 同构，额外带 statuses / levels。 */
+export function marketingProfileFromState(state) {
+  const statuses = Array.isArray(state?.statuses) ? state.statuses : [];
+  return {
+    status: state?.status || statuses[0] || 'none',
+    statuses,
+    events: [],
+    firstTime: '',
+    lastTime: '',
+    branches: [],
+    managers: [],
+    products: [],
+    paused: false,
+    lost: false,
+    fromTable: true,
+    levels: {
+      deposit: state?.depositLevel || '',
+      loan: state?.loanLevel || '',
+      fee: state?.feeLevel || '',
+    },
+  };
+}
+
+/** 上传数据集没有专属营销模拟事件：按企业 ID 复用算力事件模板，界面与算力拓客一致。 */
+export function remapMockEvents(events, companies) {
+  const ids = (companies || []).map((company) => company?.id).filter(Boolean);
+  if (!ids.length) return [];
+  return events.map((event, index) => ({
+    ...event,
+    eventId: `mk-upload-${index}-${event.eventId || ''}`,
+    enterpriseId: ids[index % ids.length],
+  }));
+}
 
 // 有效营销事件类型 → 至少进入的营销状态。
+// 营销动作类事件（电话/拜访/推介/需求沟通）进入「营销中」；
+// 开户 / 存款 / 贷款是里程碑事件，对应后三档。
 // pause/lost/resume 为商机修正类事件，不参与状态升降。
 export const MARKETING_EVENT_TYPES = {
-  phone_call: { key: 'phone_call', label: '电话联系', minStatus: 'touched' },
-  visit: { key: 'visit', label: '上门拜访', minStatus: 'touched' },
-  product_intro: { key: 'product_intro', label: '产品推介', minStatus: 'engaged' },
-  demand_comm: { key: 'demand_comm', label: '需求沟通', minStatus: 'engaged' },
-  opportunity: { key: 'opportunity', label: '商机确认', minStatus: 'opportunity' },
-  cooperation: { key: 'cooperation', label: '业务合作落地', minStatus: 'partner' },
-  credit: { key: 'credit', label: '授信落地', minStatus: 'partner' },
+  phone_call: { key: 'phone_call', label: '电话联系', minStatus: 'marketing' },
+  visit: { key: 'visit', label: '上门拜访', minStatus: 'marketing' },
+  product_intro: { key: 'product_intro', label: '产品推介', minStatus: 'marketing' },
+  demand_comm: { key: 'demand_comm', label: '需求沟通', minStatus: 'marketing' },
+  account_open: { key: 'account_open', label: '开户落地', minStatus: 'account' },
+  deposit: { key: 'deposit', label: '存款落地', minStatus: 'deposit' },
+  loan: { key: 'loan', label: '贷款落地', minStatus: 'loan' },
   pause: { key: 'pause', label: '商机暂停', minStatus: null },
   lost: { key: 'lost', label: '商机流失', minStatus: null },
   resume: { key: 'resume', label: '重新待跟进', minStatus: null },
@@ -52,7 +123,18 @@ export function marketingStatusFor(events = []) {
 // 单企业营销档案：状态 + 首次/最近营销时间 + 归口机构/客户经理/产品 + 商机修正标记。
 export function marketingProfileFor(events = []) {
   if (!Array.isArray(events) || !events.length) {
-    return { status: 'none', events: [], firstTime: '', lastTime: '', branches: [], managers: [], products: [], paused: false, lost: false };
+    return {
+      status: 'none',
+      statuses: [],
+      events: [],
+      firstTime: '',
+      lastTime: '',
+      branches: [],
+      managers: [],
+      products: [],
+      paused: false,
+      lost: false,
+    };
   }
   const sorted = [...events].sort(byEventTimeAsc);
   const flagOf = (key) => {
@@ -74,6 +156,7 @@ export function marketingProfileFor(events = []) {
     .map(([name]) => name);
   return {
     status: marketingStatusFor(sorted),
+    statuses: achievedStatusesFor(sorted),
     events: [...sorted].reverse(), // 时间轴倒序（最近在前）
     firstTime: sorted[0]?.eventTime || '',
     lastTime: sorted[sorted.length - 1]?.eventTime || '',
@@ -97,6 +180,18 @@ export function groupEventsByCompany(events = []) {
   return grouped;
 }
 
+// 单企业已达成的营销状态集合（多旗插旗用）：每个正向事件至少进入一个状态，
+// 全部去重后按状态层级从高到低返回（如 ['deposit','account']）。
+// 地图上一个企业可同时插多面旗：最高档旗插在企业点位上，低档旗向右侧依次展开。
+export function achievedStatusesFor(events = []) {
+  const reached = new Set();
+  for (const event of events || []) {
+    const type = eventType(event?.eventType);
+    if (type?.minStatus) reached.add(type.minStatus);
+  }
+  return MARKETING_STATUS_ORDER.filter((key) => reached.has(key)).reverse();
+}
+
 // 事件分组 → { 企业ID: 状态key } 状态表。
 export function statusMapFromEvents(eventsById) {
   const statuses = new Map();
@@ -104,6 +199,16 @@ export function statusMapFromEvents(eventsById) {
     statuses.set(companyId, marketingStatusFor(events));
   }
   return statuses;
+}
+
+// 事件分组 → { 企业ID: 状态key[] } 多旗状态表（按层级从高到低）。
+export function statusListMapFromEvents(eventsById) {
+  const lists = new Map();
+  for (const [companyId, events] of eventsById.entries()) {
+    const list = achievedStatusesFor(events);
+    if (list.length) lists.set(companyId, list);
+  }
+  return lists;
 }
 
 // 营销概览统计：按统一企业 ID 去重。
@@ -130,7 +235,8 @@ export function marketingSummary(companies = [], statusById = new Map()) {
 
 // 新增营销事件的字段校验与归一化（对应需求 6.3：方式/时间/结果/内容必填，计划可选）。
 export function normalizeMarketingDraft(draft = {}) {
-  const eventTypeKey = draft.eventType && MARKETING_EVENT_TYPES[draft.eventType] ? draft.eventType : '';
+  const eventTypeKey =
+    draft.eventType && MARKETING_EVENT_TYPES[draft.eventType] ? draft.eventType : '';
   const eventTime = String(draft.eventTime || '').trim();
   const marketingResult = String(draft.marketingResult || '').trim();
   const marketingContent = String(draft.marketingContent || '').trim();

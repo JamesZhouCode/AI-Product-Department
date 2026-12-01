@@ -259,3 +259,31 @@
   border-color: var(--chip-color, #9aa7b2);
   font-weight: 600;
 }
+
+/* 营销统计卡片（插旗模式）：随当前筛选联动的四项指标 */
+.marketing-stats-card .marketing-stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+}
+.marketing-stats-card .stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.marketing-stats-card .stat span {
+  color: #62788c;
+  font-size: 10px;
+}
+.marketing-stats-card .stat b {
+  color: #22384a;
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.marketing-stats-card .stat b.marketed {
+  color: #1769e0;
+}
+.marketing-stats-card .stat b.coverage {
+  color: #0b918e;
+}

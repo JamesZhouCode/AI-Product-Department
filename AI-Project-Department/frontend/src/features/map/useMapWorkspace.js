@@ -12,13 +12,20 @@ import {
   MARKETING_STATUS_ORDER,
   marketingSummary,
 } from '../marketing/marketingModel';
+import { DIRECT_REGION_MUNICIPALITIES } from './regionScope';
+import { MAP_FILTER_GROUPS } from './mapTags';
 
-// 筛选栏「营销状态」模块的选项（含配色）。
-const marketingStatusColors = MARKETING_STATUS_ORDER.map((key) => ({
-  key,
-  label: MARKETING_STATUSES[key].label,
-  color: MARKETING_STATUSES[key].color,
-}));
+// 「营销进度」下拉的展示文案（与营销旗图例区分：这里强调客户所处阶段）。
+const MARKETING_FILTER_LABELS = {
+  marketing: '营销中',
+  account: '已开户',
+  deposit: '有存款',
+  loan: '有贷款',
+};
+
+// 下拉只保留上面四个阶段：未营销作为底态不单独列，「中收」不再作为可筛标签
+// （营销表里的「存在中收」仍照常解析，插旗、图例与企业详情卡照常展示）。
+const MARKETING_FILTER_EXCLUDED = new Set(['none', 'fee']);
 
 export function useMapWorkspace({
   activeTab,
@@ -27,6 +34,7 @@ export function useMapWorkspace({
   data,
   marketingRecords,
   onIndustryChange,
+  provinceRegions,
   setBankRelationOverrides,
   setMarketingRecords,
   shanghaiDistricts,
@@ -37,11 +45,11 @@ export function useMapWorkspace({
   const clearSelection = selection.clearSelection;
   const fullscreen = useWorkspaceFullscreen(clearSelection);
   // 客户营销点亮（本期仅算力产业启用）：状态由营销事件驱动计算。
-  const marketing = useMarketingData({ activeIndustry });
+  const marketing = useMarketingData({ activeIndustry, companies: data.companies });
   const filters = useWorkspaceFilters({
     activeIndustry,
     data,
-    marketingStatusById: marketing.marketingStatusById,
+    marketingStatusListById: marketing.marketingStatusListById,
     onClearSelection: clearSelection,
     shanghaiDistricts,
   });
@@ -58,6 +66,7 @@ export function useMapWorkspace({
   const featureData = useMapFeatureData({
     bankRelationOverrides,
     marketingStatusById: marketing.marketingStatusById,
+    marketingStatusListById: marketing.marketingStatusListById,
     relatedCompanies: selectionData.relatedCompanies,
     selectedEntity: selectionData.selectedEntity,
     selectedName: selection.selectedName,
@@ -69,6 +78,47 @@ export function useMapWorkspace({
     () => marketingSummary(filters.visibleCompanies, marketing.marketingStatusById),
     [filters.visibleCompanies, marketing.marketingStatusById],
   );
+
+  // 顶部四个下拉筛选：选项计数直接由企业数据算出（不受当前筛选影响），
+  // 为 0 的选项置灰、整组为 0 时该分组不展示。
+  const tagFilterGroups = useMemo(() => {
+    const companies = data.companies || [];
+    return MAP_FILTER_GROUPS.map((group) => ({
+      id: group.id,
+      label: group.label,
+      options: group.tags.map((tag) => {
+        const count = companies.filter((company) => tag.matcher(company)).length;
+        return {
+          id: tag.id,
+          label: tag.label,
+          count,
+          disabled: count === 0,
+          hint: tag.hint,
+        };
+      }),
+    }));
+  }, [data.companies]);
+
+  // 「营销进度」下拉：选项与计数来自营销状态表（营销中 / 已开户 / 有存款 / 有贷款）。
+  const marketingFilterGroup = useMemo(() => {
+    const counts = {};
+    for (const statuses of marketing.marketingStatusListById.values()) {
+      for (const status of statuses) counts[status] = (counts[status] || 0) + 1;
+    }
+    return {
+      id: 'marketing',
+      label: '营销进度',
+      options: MARKETING_STATUS_ORDER.filter((key) => !MARKETING_FILTER_EXCLUDED.has(key)).map(
+        (key) => ({
+          id: key,
+          label: MARKETING_FILTER_LABELS[key] || MARKETING_STATUSES[key].label,
+          count: counts[key] || 0,
+          disabled: !counts[key],
+          color: MARKETING_STATUSES[key].color,
+        }),
+      ),
+    };
+  }, [marketing.marketingStatusListById]);
 
   useSelectionGuards({
     activeRelation: selection.activeRelation,
@@ -84,11 +134,16 @@ export function useMapWorkspace({
     activeTab,
     isMapFullscreen: fullscreen.isMapFullscreen,
     districtName: filters.filters.district,
+    provinceName: filters.filters.province,
+    provinceRegions,
     shanghaiDistricts,
     data,
     visibleFeatures: featureData.visibleFeatures,
     overlapFeatures: featureData.overlapFeatures,
+    marketingFlagFeatures: featureData.marketingFlagFeatures,
     relationsForSelected: selectionData.relationsForSelected,
+    // 营销插旗模式（仅算力产业）：不聚合，每个企业都是独立点位直接展示。
+    clusterCompanies: !marketing.marketingEnabled,
     setSelectedName: selection.setSelectedName,
     setActiveRelation: selection.setActiveRelation,
     setActiveOverlap: selection.setActiveOverlap,
@@ -112,17 +167,6 @@ export function useMapWorkspace({
     updateCompanyTags,
   });
 
-  const focusShanghai = useCallback(() => {
-    setRegion({ province: '上海市', city: '上海市', district: '' });
-    mapController.mapRef.current?.fitBounds(
-      [
-        [120.82, 30.63],
-        [122.15, 31.9],
-      ],
-      { padding: 64, duration: 700 },
-    );
-  }, [mapController.mapRef, setRegion]);
-
   const focusChina = useCallback(() => {
     setRegion({ province: '', city: '', district: '' });
     mapController.mapRef.current?.fitBounds(
@@ -133,6 +177,23 @@ export function useMapWorkspace({
       { padding: 56, duration: 700 },
     );
   }, [mapController.mapRef, setRegion]);
+
+  // 顶栏区域切换：'' = 全国；省份全称 = 省筛选 + 地图高亮 + 视野聚焦。
+  const changeRegionScope = useCallback(
+    (provinceName) => {
+      if (!provinceName) {
+        focusChina();
+        clearSelection();
+        return;
+      }
+      // 直辖市省=市同值，与左栏省下拉的口径一致（onProvinceChange）。
+      const city = DIRECT_REGION_MUNICIPALITIES.has(provinceName) ? provinceName : '';
+      setRegion({ province: provinceName, city, district: '' });
+      clearSelection();
+      mapController.focusProvince(provinceName);
+    },
+    [clearSelection, focusChina, mapController, setRegion],
+  );
 
   const changeIndustry = useCallback(
     (industry) => {
@@ -148,10 +209,8 @@ export function useMapWorkspace({
     changeIndustry,
     filters: filters.filters,
     headerProps: {
-      isNationalScope: filters.isNationalScope,
-      isShanghaiScope: filters.isShanghaiScope,
-      onFocusChina: focusChina,
-      onFocusShanghai: focusShanghai,
+      regionScope: filters.filters.province,
+      onRegionScopeChange: changeRegionScope,
     },
     importNotice,
     isMapFullscreen: fullscreen.isMapFullscreen,
@@ -166,9 +225,7 @@ export function useMapWorkspace({
         data,
         filters: filters.filters,
         marketingEnabled: marketing.marketingEnabled,
-        marketingStatusColors: marketing.marketingEnabled ? marketingStatusColors : null,
-        onMarketingChange: filters.onMarketingChange,
-        onMarketingReset: filters.onMarketingReset,
+        marketingStats,
         onSearchChange: filters.onSearchChange,
         activeFilterCount: filters.activeFilterCount,
         onClearFilters: filters.clearFilters,
@@ -181,15 +238,17 @@ export function useMapWorkspace({
         onCityChange: filters.onCityChange,
         onDistrictChange: filters.onDistrictChange,
         onFocusDistrict: mapController.focusDistrict,
-        onBankImport: companyActions.handleBankImport,
       },
       mapStageProps: {
         mapContainerRef: mapController.mapContainerRef,
         activeIndustry,
         activeTag: filters.filters.tag,
         onTagChange: filters.onTagChange,
+        tagFilterGroups,
         marketingEnabled: marketing.marketingEnabled,
-        marketingStats,
+        marketingGroup: marketingFilterGroup,
+        marketingFilter: filters.filters.marketing,
+        onMarketingChange: filters.onMarketingChange,
         isMapFullscreen: fullscreen.isMapFullscreen,
         onToggleFullscreen: fullscreen.toggleFullscreen,
         selectedEntity: selectionData.selectedEntity,

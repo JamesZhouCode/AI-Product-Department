@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { industryForCompany, industryGroupFor } from '../../chainPalette';
 import { normalize } from '../../shared/text';
 import { isListedCompany } from './mapTags';
+import { isSupplyRelation } from './mapFeatures';
 
 export function useMapSelectionData({
   data,
@@ -42,7 +43,10 @@ export function useMapSelectionData({
   );
   const relationsForSelected = useMemo(() => {
     if (!selectedEntity) return [];
-    let relations = relationsByEntity.get(normalize(selectedEntity.name)) || [];
+    // 地图关系线只画供销数据（客户/供应商）；股东投资类改在详情卡「股东信息」展示。
+    let relations = (relationsByEntity.get(normalize(selectedEntity.name)) || []).filter(
+      isSupplyRelation,
+    );
     if (mode === 'listed') {
       relations = relations.filter(
         (relation) =>

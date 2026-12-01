@@ -903,8 +903,7 @@ function windowLabelOf(items) {
   return from === to ? from : `${from} 至 ${to}`;
 }
 
-function buildHeadline({ total, index, categories, companies, topSegment }) {
-  const mood = moodLabel(index);
+function buildHeadline({ total, categories, companies, topSegment }) {
   const top = categories
     .slice(0, 2)
     .map((row) => `「${row.label}」${row.count} 条`)
@@ -913,12 +912,12 @@ function buildHeadline({ total, index, categories, companies, topSegment }) {
     ? `舆情共提及 ${companies.length} 家链上企业，${companies[0].name}出现最多（${companies[0].count} 次）`
     : '舆情未形成明显的链上企业集中度';
   const segmentLine = topSegment ? `，环节上以「${topSegment.label}」为焦点` : '';
-  return `${mood}｜本期 ${total} 条有效舆情中${top}最为密集${segmentLine}；${companyLine}。`;
+  return `本期 ${total} 条有效舆情中${top}最为密集${segmentLine}；${companyLine}。`;
 }
 
-function buildLead({ total, sourceRows, windowLabel, counts, index }) {
+function buildLead({ sourceRows }) {
   const sourceText = sourceRows.map((row) => `${row.name} ${row.count} 条`).join('、');
-  return `本期研判基于 ${sourceRows.length} 家公开资讯源在 ${windowLabel} 窗口内采集的 ${total} 条有效舆情（已剔除重复条目与行业无关内容）：${sourceText}。其中正面 ${counts.positive} 条、中性 ${counts.neutral} 条、负面 ${counts.negative} 条，情绪指数 ${index}（0—100，高于 50 表示偏正面）。`;
+  return `${sourceText}。`;
 }
 
 function buildRiskNote(riskItems) {
@@ -1243,6 +1242,8 @@ export function buildSentimentDigest(payload, options = {}) {
       .filter((item) => item.category === key)
       .sort(byImpactThenDate)
       .slice(0, limit);
+  // 全量按分类分组：本周研判的八个维度版面直接消费，避免页面层重复过滤。
+  const byCategory = Object.fromEntries(CATEGORY_KEYS.map((key) => [key, pick(key)]));
   const policy = pick('policy');
   const price = pick('price');
   const bidding = pick('bidding');
@@ -1291,6 +1292,7 @@ export function buildSentimentDigest(payload, options = {}) {
     },
     sentiment: { ...counts, total: items.length, index, mood: moodLabel(index) },
     categories,
+    byCategory,
     themes,
     segments: segmentRows,
     companies: companyRows,
@@ -1303,14 +1305,13 @@ export function buildSentimentDigest(payload, options = {}) {
     risk: riskItems,
     headline: buildHeadline({
       total: items.length,
-      index,
       categories,
       companies: companyRows,
       topSegment: segmentRows[0] || null,
     }),
     newsSummary,
     contentSummary: newsSummary.overview,
-    lead: buildLead({ total: items.length, sourceRows, windowLabel, counts, index }),
+    lead: buildLead({ sourceRows }),
     riskNote: buildRiskNote(riskItems),
   };
 }

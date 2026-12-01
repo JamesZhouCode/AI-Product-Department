@@ -47,4 +47,6 @@ outputs/service.log
 
 # 运行时数据库与构建验证产物，不进仓库
 agent/data/chain.db
+agent/data/atlas.db
+agent/data/atlas.db-*
 frontend/.build-check/

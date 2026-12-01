@@ -1,5 +1,51 @@
 /* 客户营销点亮 · 营销记录面板与顶部统计条样式 */
 
+/* 营销阶段条（企业营销信息表口径）：达成阶段着色并显示级别，未达成置灰。 */
+.marketing-stage-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.marketing-stage-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid rgba(102, 130, 152, 0.18);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #93a5b4;
+  font-size: 11px;
+}
+.marketing-stage-list li i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--marketing-color, #9aa7b2) 25%, #ffffff);
+}
+.marketing-stage-list li.reached {
+  color: #2c4356;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--marketing-color, #5b7a90) 9%, #ffffff);
+  border-color: color-mix(in srgb, var(--marketing-color, #5b7a90) 38%, #ffffff);
+}
+.marketing-stage-list li.reached i {
+  background: var(--marketing-color, #9aa7b2);
+}
+.marketing-stage-list li b {
+  font-weight: 600;
+}
+.marketing-stage-list li span {
+  color: #8aa0b2;
+  font-size: 10px;
+}
+.marketing-stage-list li.reached span {
+  color: var(--marketing-color, #5b7a90);
+}
+
 .marketing-panel .marketing-status-badge {
   display: inline-flex;
   align-items: center;
@@ -205,67 +251,5 @@
   cursor: pointer;
 }
 
-/* 地图顶部营销统计条 */
-.map-marketing-stats {
-  position: absolute;
-  top: 60px;
-  left: 50%;
-  z-index: 8;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding: 6px 16px;
-  transform: translateX(-50%);
-  background: rgba(255, 255, 255, 0.95);
-  border: 1px solid rgba(102, 130, 152, 0.24);
-  border-radius: var(--radius-control);
-  box-shadow: 0 6px 18px rgba(38, 71, 94, 0.14);
-  pointer-events: none;
-  white-space: nowrap;
-}
-.map-marketing-stats .stat {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-.map-marketing-stats .stat span {
-  color: #62788c;
-  font-size: 10px;
-}
-.map-marketing-stats .stat b {
-  color: #22384a;
-  font-size: 14px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-}
-.map-marketing-stats .stat b.coverage {
-  color: #0b918e;
-}
-.map-marketing-stats .divider {
-  width: 1px;
-  height: 16px;
-  background: rgba(102, 130, 152, 0.28);
-}
-.marketing-legend-inline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.marketing-legend-inline span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: #48607a;
-}
-.legend-dot-marketing {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--dot-color, #9aa7b2);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dot-color, #9aa7b2) 32%, #ffffff);
-}
-/* 有营销统计条时，数据提示下移避免重叠 */
-.map-stage.has-marketing .map-data-notice {
-  top: 104px;
-}
+/* 地图顶部营销统计条已移除：统计迁移至左侧筛选栏「营销统计」卡片（MapFilterRail.css），
+   营销状态改为地图上方的「营销进度」下拉（MapTagFilterBar.css）。 */

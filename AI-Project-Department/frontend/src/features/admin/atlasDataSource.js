@@ -1,0 +1,1834 @@
+import * as XLSX from 'xlsx';
+import { industryGroupFor } from '../../chainPalette.js';
+import { QUALIFICATION_TAGS } from '../../shared/qualifications.js';
+import { isSupplyRelation } from '../../shared/relationTypes.js';
+import {
+  buildShareholderIndex,
+  shareholderEntriesFromIndex,
+} from '../company/companyShareholders.js';
+import { buildMarketingState } from '../marketing/marketingModel.js';
+
+// 管理员入口默认口令。仅用于前端本地演示，不提供真实鉴权能力。
+export const ADMIN_PASSWORD = '112358';
+
+const STORAGE_PREFIX = 'baihe-admin-atlas:';
+const STORAGE_VERSION = 3;
+// localStorage 只存「刷新后首屏够用」的关系量：先按上限截断，配额不足时再降级。
+const RELATION_STORAGE_LIMIT = 12000;
+const RELATION_STORAGE_FALLBACK = 2000;
+
+const list = (value) => (Array.isArray(value) ? value : []);
+const storage = () =>
+  typeof window !== 'undefined' && window.localStorage ? window.localStorage : null;
+
+function storageKey(industryId) {
+  return `${STORAGE_PREFIX}${industryGroupFor(industryId)}`;
+}
+
+/**
+ * 压缩持久化：localStorage 通常只有 5MB，全量企业对象（含重复派生字段）
+ * 在 2400 家 + 9000 条关系时会超容。写入时只存原子字段，读取时重建派生字段。
+ */
+function packData(data, options = {}) {
+  const companies = data?.companies || [];
+  const relationLimit = Number.isFinite(options.relationLimit)
+    ? options.relationLimit
+    : RELATION_STORAGE_LIMIT;
+  const inChain = new Set(companies.map((company) => String(company.name || '').trim()));
+  const relations = [];
+  for (const relation of data?.relations || []) {
+    if (relations.length >= relationLimit) break;
+    // localStorage 只承担刷新后的首屏：只存供销类（地图关系线口径），且两端
+    // 都在企业表里 —— 关系表动辄数十万条，不裁剪会直接撑爆 5MB 配额。
+    if (!isSupplyRelation(relation)) continue;
+    if (!inChain.has(String(relation.from || '').trim())) continue;
+    if (!inChain.has(String(relation.to || '').trim())) continue;
+    relations.push({
+      f: relation.from,
+      t: relation.to,
+      y: relation.relationType,
+      a: relation.amount,
+      s: relation.source,
+      d: relation.relDate,
+      b: relation.sourceTable,
+      x: relation.description,
+    });
+  }
+  return {
+    meta: {
+      schemaVersion: data?.schemaVersion,
+      generatedAt: data?.generatedAt,
+      industry: data?.industry,
+      industryCode: data?.industryCode,
+      source: data?.source,
+      stats: data?.stats,
+      counts: data?.counts,
+      levels: data?.levels,
+      positions: data?.positions,
+      atlasPalette: data?.atlasPalette,
+      warnings: data?.warnings,
+    },
+    companies: companies.map((company) => ({
+      i: company.id,
+      n: company.name,
+      c: company.creditCode,
+      h: company.chain,
+      s: company.level2,
+      l: (company.tags || []).includes('上市企业') ? 1 : 0,
+      k: company.stockCode,
+      t: company.tier,
+      p: company.region?.province,
+      y: company.region?.city,
+      b: company.businessStatus,
+      d: company.domestic,
+      g:
+        company.location &&
+        Number.isFinite(company.location.lng) &&
+        Number.isFinite(company.location.lat)
+          ? [Number(company.location.lng), Number(company.location.lat)]
+          : undefined,
+      w: company.address,
+      // 营销状态（企业营销信息表解析结果，仅表里有的企业才有）。
+      ...(company.marketing ? { m: company.marketing } : {}),
+      // 企业资质（7 个「（是/否）」列的为「是」项，如 { highTech: true }）。
+      ...(company.qualifications ? { q: company.qualifications } : {}),
+    })),
+    relations,
+    // 资本市场波动事件（几十条级别）随本地缓存一起存，离线也能筛选与展示详情。
+    capitalEvents: (data?.capitalEvents || []).map((event) => ({
+      n: event.name,
+      c: event.creditCode,
+      e: event.exchange,
+      y: event.type,
+      a: event.amount,
+      d: event.acceptedAt,
+      k: event.stockCode,
+      h: event.chain,
+      s: event.sector,
+      t: event.tierLabel,
+    })),
+    // 项目信息表事件（数百条级别），同样随本地缓存一起存。
+    projectEvents: (data?.projectEvents || []).map((event) => ({
+      n: event.name,
+      c: event.creditCode,
+      y: event.type,
+      p: event.projectName,
+      d: event.startedAt,
+      o: event.note,
+    })),
+    // 企业营销信息表记录：企业对象上已带营销状态，这里保留原始记录供合并 / 统计使用。
+    marketingRecords: (data?.marketingRecords || []).map((record) => ({
+      n: record.name,
+      c: record.creditCode,
+      y: record.marketed ? 1 : 0,
+      a: record.account ? 1 : 0,
+      d: record.deposit ? 1 : 0,
+      dl: record.depositLevel,
+      l: record.loan ? 1 : 0,
+      ll: record.loanLevel,
+      f: record.fee ? 1 : 0,
+      fl: record.feeLevel,
+    })),
+  };
+}
+
+function unpackData(packed) {
+  const meta = packed.meta || {};
+  const industry = meta.industry || '';
+  // 兼容旧存档：副标题曾是「管理员上传」，改为按该环节包含的产品重新生成。
+  const atlasPalette = Array.isArray(meta.atlasPalette)
+    ? meta.atlasPalette.map((group) => {
+        if (!group || (group.note !== '管理员上传' && group.atlas?.note !== '管理员上传')) {
+          return group;
+        }
+        const note = noteFromSectors(group.atlas?.sectors || group.sectors);
+        return { ...group, note, atlas: { ...(group.atlas || {}), note } };
+      })
+    : meta.atlasPalette;
+  // 兼容旧存档：早期解析没有清洗信用代码占位符（如「-」），
+  // 多家企业会共用同一个 id（如 cp--），营销统计按 id 去重后企业数变少、
+  // 详情与营销状态互相覆盖。读取时对重复 id 追加序号，恢复唯一性。
+  const seenIds = new Set();
+  const companies = (packed.companies || []).map((company, index) => {
+    let id = String(company.i || '').trim();
+    if (!id) id = `xl-${index + 1}`;
+    while (seenIds.has(id)) id = `${id}-${index + 1}`;
+    seenIds.add(id);
+    return {
+      id,
+      name: company.n,
+      normalizedName: company.n,
+      aliases: [company.n],
+      creditCode: company.c,
+      companyType: company.l ? 'listed' : 'ordinary',
+      tags: company.l ? ['上市企业'] : [],
+      primaryIndustry: industry,
+      industry,
+      chain: company.h,
+      level1: [company.h],
+      level2: company.s,
+      secondaryIndustry: company.h,
+      sector: company.s?.[0],
+      tertiarySector: company.s?.[0],
+      classifications: (company.s || []).map((sector) => ({
+        chain: company.h,
+        sector,
+        source: '管理员上传 Excel',
+        confidence: 1,
+      })),
+      classificationStatus: 'mapped',
+      classificationMethod: '管理员上传',
+      ...(company.t ? { tier: company.t } : {}),
+      ...(company.k ? { stockCode: company.k } : {}),
+      ...(company.b ? { businessStatus: company.b } : {}),
+      ...(company.d ? { domestic: company.d } : {}),
+      region: company.p ? { province: company.p, city: company.y || '', district: '' } : undefined,
+      ...(Array.isArray(company.g)
+        ? {
+            location: {
+              lng: company.g[0],
+              lat: company.g[1],
+              coordinateSystem: 'Excel 原始坐标',
+              precision: 'Excel 经纬度',
+              source: '管理员上传 Excel',
+            },
+            locationStatus: 'verified',
+            locationSource: '管理员上传 Excel',
+          }
+        : { location: undefined, locationStatus: '', locationSource: '' }),
+      ...(company.w ? { address: company.w, addressSource: '管理员上传 Excel' } : {}),
+      // 营销状态直接还原（企业营销信息表解析结果）。
+      ...(company.m ? { marketing: company.m } : {}),
+      // 企业资质（高新技术 / 专精特新等）直接还原。
+      ...(company.q ? { qualifications: company.q } : {}),
+      mapDisplay: true,
+      source: '管理员上传 Excel',
+    };
+  });
+  const relations = (packed.relations || []).map((relation, index) => ({
+    id: `xl-rel-${index + 1}`,
+    from: relation.f,
+    to: relation.t,
+    relationType: relation.y,
+    relationLabel: relation.y,
+    ...(relation.a ? { amount: relation.a } : {}),
+    ...(relation.s ? { source: relation.s } : {}),
+    ...(relation.d ? { relDate: relation.d } : {}),
+    ...(relation.b ? { sourceTable: relation.b } : {}),
+    ...(relation.x ? { description: relation.x } : {}),
+    scope: 'in-chain',
+  }));
+  const capitalEvents = (packed.capitalEvents || []).map((event, index) => ({
+    id: `cap-local-${index + 1}`,
+    name: event.n,
+    creditCode: event.c || '',
+    exchange: event.e || '',
+    type: event.y || '资本事件',
+    amount: event.a || '',
+    acceptedAt: event.d || '',
+    stockCode: event.k || '',
+    chain: event.h || '',
+    sector: event.s || '',
+    tierLabel: event.t || '',
+  }));
+  const projectEvents = (packed.projectEvents || []).map((event, index) => ({
+    id: `prj-local-${index + 1}`,
+    name: event.n,
+    creditCode: event.c || '',
+    type: event.y || '项目',
+    projectName: event.p || '',
+    startedAt: event.d || '',
+    note: event.o || '',
+  }));
+  const withEvents = attachProjectEvents(
+    attachCapitalEvents(companies, capitalEvents),
+    projectEvents,
+  );
+  return {
+    ...meta,
+    atlasPalette,
+    // 事件按信用代码/企业名回挂到企业，离线缓存与后端数据同口径。
+    companies: withEvents,
+    relations,
+    capitalEvents,
+    projectEvents,
+  };
+}
+
+/** 当前产业链是否已由管理员上传数据覆盖（用于地图营销界面联动）。 */
+export function hasAtlasOverride(industryId) {
+  const store = storage();
+  if (!store || !industryId) return false;
+  return Boolean(store.getItem(storageKey(industryId)));
+}
+
+/**
+ * 读取某个产业链的管理员上传数据源；无上传或数据损坏时返回 null。
+ */
+export function readAtlasOverride(industryId) {
+  const store = storage();
+  if (!store || !industryId) return null;
+  try {
+    const raw = store.getItem(storageKey(industryId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.version !== STORAGE_VERSION) return null;
+    if (!Array.isArray(parsed?.data?.companies)) return null;
+    return { ...parsed, data: unpackData(parsed.data) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 写入管理员上传的数据源。保存后由 App 层递增版本号触发全站重读。
+ */
+export function saveAtlasOverride(industryId, { fileName, data, uploadedAt, cleared = false }) {
+  const store = storage();
+  if (!store || !industryId) return null;
+  const key = storageKey(industryId);
+  const build = (relationLimit) => ({
+    version: STORAGE_VERSION,
+    fileName: String(fileName || (cleared ? '' : '未命名文件')),
+    uploadedAt: uploadedAt || new Date().toISOString(),
+    industryId: industryGroupFor(industryId),
+    // cleared：上传文件被全部删除后的「空数据源」状态，
+    // 与「从未上传」（无存档）区分开，避免前端回落到内置静态分片。
+    cleared: Boolean(cleared),
+    data: packData(data, { relationLimit }),
+  });
+  // 配额兜底：关系表过大时按上限逐级下调重试，优先保证企业数据能落盘
+  // （关系线少几条不影响前端展示，写入失败则整个数据源都退不回来）。
+  const relationCount = (data?.relations || []).length;
+  const attempts =
+    relationCount > RELATION_STORAGE_FALLBACK
+      ? [RELATION_STORAGE_LIMIT, RELATION_STORAGE_FALLBACK, 0]
+      : [RELATION_STORAGE_LIMIT];
+  let lastError = null;
+  for (const limit of attempts) {
+    const payload = build(limit);
+    try {
+      store.setItem(key, JSON.stringify(payload));
+      return payload;
+    } catch (failure) {
+      lastError = failure;
+    }
+  }
+  throw lastError || new Error('浏览器本地存储写入失败');
+}
+
+export function clearAtlasOverride(industryId) {
+  const store = storage();
+  if (!store || !industryId) return;
+  store.removeItem(storageKey(industryId));
+}
+
+// ---- Excel 列识别 -------------------------------------------------------
+
+const normalizeCell = (value) =>
+  String(value ?? '')
+    .replace(/[（）()\s·.。、“”‘’：:_\n\r]/g, '')
+    .toLowerCase();
+
+// 字段口径参照《储能__企业信息表_20261127》真实表头。
+const COLUMN_ALIASES = {
+  name: ['企业名称', '公司名称', '客户名称', '企业', '公司', 'name', 'companyname'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证', 'creditcode'],
+  // 一级环节：企业信息表里「一级环节」是权威口径；老模板只有「主要环节」时退用它。
+  chain: [
+    '一级环节',
+    '产业链',
+    '一级链',
+    '主要环节',
+    '主环节',
+    '所属环节',
+    '环节',
+    'chain',
+    'level1',
+  ],
+  // 「主要环节」单列保留，仅作为旧模板的兜底二级口径。
+  mainChain: ['主要环节', '主环节', '所属环节'],
+  sectorAll: ['全部环节', '所有环节', '环节集合'],
+  // 二级环节（权威列）：企业信息表里独立成列，直接作为二级环节。
+  sectorExact: ['二级环节'],
+  // 二级环节（兼容列）：老模板用细分领域 / 主营技术定位等列承载二级口径。
+  sector: [
+    '细分领域',
+    '细分行业',
+    '子环节',
+    '二级链',
+    '主营/技术定位',
+    '主营技术定位',
+    'sector',
+    'level2',
+  ],
+  listed: ['上市', '是否上市', '上市状态', '企业性质', 'listed', 'companytype', 'type'],
+  stockCode: ['证券代码', '股票代码', 'stockcode'],
+  province: ['省', '省份', '注册省', '所在省', 'province'],
+  city: ['市', '城市', '注册市', '所在市', 'city'],
+  // 地图拓客点位：Excel「经纬度」列按「经度,纬度」解析。
+  coordinates: ['经纬度', '经纬度坐标', '坐标', 'lnglat', 'coordinates'],
+  address: ['注册地址', '地址', '办公地址', '企业地址', 'address'],
+  tier: ['分层', '梯队', '层次', '企业层次', 'tier'],
+  status: ['营业状态', '经营状态', 'status'],
+  position: ['境内/境外', '境内外', '境内境外'],
+  // 企业详情卡片字段：来自管理员上传的企业信息表。
+  companyProfile: [
+    '公司概况/公司简介',
+    '公司简介',
+    '公司概况',
+    '企业简介',
+    '企业概况',
+    '简介',
+    'profile',
+  ],
+  mainBusiness: ['主要业务', '主营业务', '主营描述', 'mainbusiness', 'business'],
+  actualController: ['实际控制人', '实控人', '控制人', 'controller'],
+  executives: ['高管任职/主要人员', '高管任职', '主要人员', '高管情况', '高管', 'executives'],
+};
+
+// 资本市场波动表（交易所受理的 IPO / 再融资 / 并购重组事件）。
+// 与关系表、企业表分开上传，按统一社会信用代码（其次工商全称）挂到企业上。
+const CAPITAL_ALIASES = {
+  name: ['工商全称', '企业名称', '公司名称', '工商名称'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  exchange: ['交易所', '证券市场'],
+  type: ['资本波动类型', '资本事件类型', '融资类型', '事件类型'],
+  amount: ['拟融资金额(亿元)', '拟融资金额（亿元）', '拟融资金额', '融资金额', '募集资金'],
+  acceptedAt: ['受理日期', '受理时间', '申报日期', '事件日期'],
+  stockCode: ['证券代码', '股票代码'],
+  chain: ['一级环节'],
+  sector: ['二级环节'],
+  tier: ['分层'],
+};
+
+// 项目信息表（企业参与的重大项目：国家级 / 省级 / 专项项目）。
+// 与企业表、资本表分开上传，按统一社会信用代码（其次工商全称）挂到企业上。
+const PROJECT_ALIASES = {
+  name: ['工商全称', '企业名称', '公司名称', '工商名称'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  type: ['项目类型', '项目级别', '项目类别'],
+  projectName: ['项目名称', '重大项目', '项目清单'],
+  startedAt: [
+    '项目开始时间（关键时间）',
+    '项目开始时间(关键时间)',
+    '项目开始时间',
+    '关键时间',
+    '开始时间',
+  ],
+  note: ['备注', '说明'],
+};
+
+// 企业营销信息表（已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 + 各级别）。
+// 与关系表、企业表分开上传，按统一社会信用代码（其次工商全称）挂到企业上，
+// 地图「营销状态」标签条与详情卡都直接读这份表，不再使用任何演示事件。
+const MARKETING_ALIASES = {
+  name: ['工商全称', '企业名称', '公司名称', '客户名称', '工商名称'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  marketed: ['已营销', '是否营销', '营销状态'],
+  account: ['已开户', '是否开户'],
+  deposit: ['已存款', '是否存款'],
+  depositLevel: ['存款级别', '存款等级', '存款分层'],
+  loan: ['已贷款', '是否贷款'],
+  loanLevel: ['贷款级别', '贷款等级', '贷款分层'],
+  fee: ['存在中收', '已中收', '是否中收', '中收', '中间业务收入'],
+  feeLevel: ['中收级别', '中收等级', '中间业务收入级别'],
+};
+
+// 营销状态列判定：是 / 有 / 已开户 等写法为真，否 / 无 / 未… / 空值为假。
+const MARKETING_FALSE_PREFIXES = ['否', '未', '无', '不', '非', '没有', 'no', 'n', 'false', '0'];
+const MARKETING_TRUE_VALUES = new Set([
+  '是',
+  '有',
+  '已',
+  '已营销',
+  '已开户',
+  '已存款',
+  '已贷款',
+  '存在',
+  '达成',
+  'yes',
+  'y',
+  'true',
+  '1',
+  '√',
+  '✓',
+]);
+
+// 详情卡片长文本字段：不写入 localStorage（避免 5MB 配额），由 IndexedDB 补充。
+// topShareholders：该企业前 10 大股东（关系表「股东/股权_股东」解析结果），
+// 地图关系线不画股东数据，只在详情卡「股东信息」区块展示。
+export const COMPANY_DETAIL_FIELDS = [
+  'companyProfile',
+  'mainBusiness',
+  'actualController',
+  'executives',
+  // 地图点位与地址一并归档，便于早期上传数据从原件补回坐标。
+  'location',
+  'address',
+  'topShareholders',
+];
+
+/** 给每家企业附加前 10 大股东（供 IndexedDB 详情归档与详情卡使用）。
+ *  关系表动辄数十万条，必须先建一次索引，逐企业扫描全量关系会让导入卡死。 */
+export function attachTopShareholders(data) {
+  if (!data?.companies?.length) return data || null;
+  const index = buildShareholderIndex(data.relations);
+  return {
+    ...data,
+    companies: data.companies.map((company) => ({
+      ...company,
+      topShareholders: shareholderEntriesFromIndex(company, index),
+    })),
+  };
+}
+
+/** 把 IndexedDB 中归档的详情字段合并回企业对象。 */
+export function applyCompanyDetails(data, detailsMap) {
+  if (!data || !detailsMap || !Object.keys(detailsMap).length) return data;
+  return {
+    ...data,
+    companies: (data.companies || []).map((company) => {
+      const details = detailsMap[company.id] || detailsMap[company.name] || {};
+      const merged = { ...company };
+      let changed = false;
+      COMPANY_DETAIL_FIELDS.forEach((field) => {
+        if (!merged[field] && details[field]) {
+          merged[field] = details[field];
+          changed = true;
+        }
+      });
+      return changed ? merged : company;
+    }),
+  };
+}
+
+const RELATION_ALIASES = {
+  anchor: ['企业名称', '公司', 'name', 'companyname'],
+  customer: ['客户名称', '客户企业', '客户', 'customer'],
+  supplier: ['供应商名称', '供应商企业', '供应商', 'supplier'],
+  shareholder: ['股东名称', '股东', 'shareholder'],
+  investee: ['被投企业', '被投资企业', '投资企业', 'investee'],
+  amount: ['合作金额(万元)', '合作金额（万元）', '合作金额', '投资金额(万元)', '认缴出资额(万元)'],
+  ratio: ['占比(%)', '占比（%）', '占比', '出资比例', '投资比例'],
+  date: ['最后关联日期', '关联日期', '出资日期', '成立日期'],
+  source: ['数据来源', '来源', 'source'],
+  detail: ['说明', '备注', '项目/备注'],
+};
+
+// 「上市」列的口径：主表用「是 / 否」，其他行业表常见「上市公司 / A股 / 港股 / 科创板」
+// 或「未上市 / 非上市 / 无」等写法，这里统一归一成布尔值。
+const LISTED_TRUE = new Set(['上市', '是', 'yes', 'y', 'true', '1', 'a股', '上市公司', '已上市']);
+const LISTED_FALSE_PREFIXES = [
+  '否',
+  '未上市',
+  '非上市',
+  '不上市',
+  '无',
+  'no',
+  'n',
+  'false',
+  '0',
+  '未挂牌',
+];
+const LISTED_TRUE_HINTS = [
+  '上市',
+  'a股',
+  'h股',
+  '港股',
+  '美股',
+  '科创板',
+  '创业板',
+  '北交所',
+  '主板',
+  '中小板',
+];
+
+function isListedValue(raw) {
+  const key = normalizeCell(raw);
+  if (!key) return false;
+  if (LISTED_TRUE.has(key)) return true;
+  if (LISTED_FALSE_PREFIXES.some((word) => key.startsWith(word))) return false;
+  return LISTED_TRUE_HINTS.some((word) => key.includes(word));
+}
+// 分层口径：企业信息表里同一档常见多种写法（「腰部」「腰部企业」「腰部层级」），
+// 统一归一为 leader / core / tail 三档；「未评级 / 待定 / 不评级」保持无分层。
+const TIER_ALIASES = [
+  ['leader', ['头部', '龙头', '龙一', '头部企业', '龙头企业']],
+  ['core', ['骨干', '腰部', '中部', '核心', '骨干企业', '腰部企业', '中部企业']],
+  ['tail', ['长尾', '尾部', '长尾企业', '尾部企业']],
+];
+
+function parseTier(raw) {
+  const key = normalizeCell(raw);
+  if (!key) return '';
+  const hit = TIER_ALIASES.find(([, aliases]) => aliases.some((alias) => key.startsWith(alias)));
+  return hit ? hit[0] : '';
+}
+
+// 回导出用：与地图标签条的三档名称保持一致（龙头 / 腰部 / 长尾）。
+const TIER_EXPORT_LABELS = { leader: '龙头', core: '腰部', tail: '长尾' };
+
+const PALETTE_COLORS = [
+  '#1769e0',
+  '#0b6e8a',
+  '#4b79aa',
+  '#bd8968',
+  '#0f6e56',
+  '#687db0',
+  '#ba7517',
+  '#4d9b8d',
+  '#534ab7',
+  '#7c8da0',
+  '#2e7d8f',
+  '#8a6a3d',
+];
+
+// 企业资质列（高新技术 / 科技型中小 / 专精特新小巨人 / 专精特新中小 /
+// 国家技术创新示范 / 国家级制造业单项冠军 / 创新型中小）：表头带「（是/否）」，
+// 由 QUALIFICATION_TAGS 统一维护列名，解析结果写到 company.qualifications。
+const QUALIFICATION_TRUE_VALUES = new Set([
+  '是',
+  '有',
+  '√',
+  '✓',
+  'true',
+  'yes',
+  'y',
+  '1',
+  '符合',
+  '已认定',
+  '认定',
+]);
+const QUALIFICATION_FALSE_PREFIXES = [
+  '否',
+  '无',
+  '未',
+  '不',
+  '非',
+  '没有',
+  'no',
+  'n',
+  'false',
+  '0',
+];
+
+// 资质列判定：是 / 有 / √ 为真；否 / 无 / 未… / 空为假。
+function isQualificationYes(value) {
+  const key = normalizeCell(value);
+  if (!key) return false;
+  if (QUALIFICATION_TRUE_VALUES.has(key)) return true;
+  if (QUALIFICATION_FALSE_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix))) {
+    return false;
+  }
+  // 「是（有效期至…）」这类带说明的写法：含「是 / 有」即按达成处理。
+  return key.includes('是') || key.includes('有');
+}
+
+/**
+ * 资质列挑列：表头常见「高新技术企业（是/否）」以及多打一个括号的
+ * 「专精特新中小企业（是/否））」，归一后都是「…企业是否」。
+ * 先按别名精确匹配，再按「列名以别名开头」兜底，避免表头后缀差异漏列。
+ */
+function pickQualificationColumn(header, aliases) {
+  const exact = pickColumn(header, aliases);
+  if (exact !== undefined) return exact;
+  const cells = header.map((cell) => normalizeCell(cell));
+  const keys = aliases
+    .map((alias) => normalizeCell(alias))
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  for (const key of keys) {
+    const index = cells.findIndex((cell) => cell.startsWith(key));
+    if (index >= 0) return index;
+  }
+  return undefined;
+}
+
+/** 按 QUALIFICATION_TAGS 挑出企业信息表里的资质列（下标），无任何资质列返回空对象。 */
+function qualificationColumns(header) {
+  const columns = {};
+  QUALIFICATION_TAGS.forEach((tag) => {
+    const index = pickQualificationColumn(header, tag.aliases);
+    if (index !== undefined) columns[tag.key] = index;
+  });
+  return columns;
+}
+
+function parseQualifications(row, qualColumns) {
+  if (!qualColumns || !Object.keys(qualColumns).length) return null;
+  const result = {};
+  Object.entries(qualColumns).forEach(([key, index]) => {
+    if (isQualificationYes(cellValue(row, index))) result[key] = true;
+  });
+  return Object.keys(result).length ? result : null;
+}
+
+function fieldFor(header, aliases) {
+  const key = normalizeCell(header);
+  if (!key) return false;
+  return aliases.some((alias) => normalizeCell(alias) === key);
+}
+
+/**
+ * 按「别名的书写顺序」挑列，而不是按 Excel 的列顺序。
+ * 企业信息表里可能同时存在「主要环节」「一级环节」「全部环节」「二级环节」，
+ * 旧口径（主要环节/全部环节）列在前面但不能用作一级/二级环节：
+ * 一级口径必须优先取「一级环节」，二级口径优先取「二级环节」。
+ */
+function pickColumn(header, aliases) {
+  for (const alias of aliases) {
+    const key = normalizeCell(alias);
+    if (!key) continue;
+    const index = header.findIndex((cell) => normalizeCell(cell) === key);
+    if (index >= 0) return index;
+  }
+  return undefined;
+}
+
+function findHeaderRow(rows, aliases) {
+  for (let index = 0; index < Math.min(rows.length, 12); index += 1) {
+    const cells = list(rows[index]);
+    const matched = cells.filter((cell) =>
+      Object.values(aliases).some((group) => fieldFor(cell, group)),
+    ).length;
+    if (matched >= 2) return index;
+  }
+  return -1;
+}
+
+function cellValue(row, index) {
+  if (index === undefined || index === null) return '';
+  return String(row?.[index] ?? '').trim();
+}
+
+/**
+ * 信用代码清洗：Excel 里常见「-」「/」「—」等占位符，若直接拼进企业 id
+ * 会让占位符企业全部挤在同一个 id 上（营销统计按 id 去重后数量变少、
+ * 详情与营销状态互相覆盖）。占位符视为无代码，回退到行号唯一 id。
+ */
+export function cleanCreditCode(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  if (/^[-—–_/\\.,，。;；:：\s]+$/.test(text)) return '';
+  return text;
+}
+
+/** Excel 经纬度列：「经度,纬度」，兼容中英文逗号与空格分隔。 */
+export function parseCoordinateCell(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return null;
+  const match = text.match(/^(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)$/);
+  if (!match) return null;
+  const lng = Number(match[1]);
+  const lat = Number(match[2]);
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+  if (lng < -180 || lng > 180 || lat < -90 || lat > 90) return null;
+  return {
+    lng,
+    lat,
+    coordinateSystem: 'Excel 原始坐标',
+    precision: 'Excel 经纬度',
+    source: '管理员上传 Excel',
+  };
+}
+
+function splitSectors(value) {
+  return String(value || '')
+    .split(/[;；、,，\n\r/]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function companyColumns(header) {
+  const columns = {};
+  Object.entries(COLUMN_ALIASES).forEach(([field, aliases]) => {
+    const index = pickColumn(header, aliases);
+    if (index !== undefined) columns[field] = index;
+  });
+  const qualifications = qualificationColumns(header);
+  if (Object.keys(qualifications).length) columns.qualifications = qualifications;
+  return columns;
+}
+
+function toCompany(row, columns, index, industryLabel) {
+  const name = cellValue(row, columns.name);
+  if (!name) return null;
+  const mainChain = cellValue(row, columns.mainChain);
+  // 一级环节直接取表里的「一级环节」；老模板没有该列时回落到「主要环节」。
+  const chain = cellValue(row, columns.chain) || mainChain || '待研判';
+  const creditCode = cleanCreditCode(cellValue(row, columns.creditCode));
+  const province = cellValue(row, columns.province);
+  const city = cellValue(row, columns.city);
+  const listed = isListedValue(cellValue(row, columns.listed));
+  const tierRaw = cellValue(row, columns.tier);
+  const tier = parseTier(tierRaw);
+  const stockCode = cellValue(row, columns.stockCode);
+  const status = cellValue(row, columns.status);
+  const position = cellValue(row, columns.position);
+  const point = parseCoordinateCell(cellValue(row, columns.coordinates));
+  const address = cellValue(row, columns.address);
+  const details = {};
+  COMPANY_DETAIL_FIELDS.forEach((field) => {
+    const value = cellValue(row, columns[field]);
+    if (value) details[field] = value;
+  });
+  // 7 个资质列（是/否）：只保留为「是」的项，全部为否时不写字段，减小落库体积。
+  const qualifications = parseQualifications(row, columns.qualifications);
+
+  // 二级口径优先级：表里的「二级环节」→「全部环节」→「细分领域/主营定位」，
+  // 最后回落到「主要环节」，保证新老模板都能解析出可用的二级环节。
+  let sectors = splitSectors(cellValue(row, columns.sectorExact));
+  if (!sectors.length) sectors = splitSectors(cellValue(row, columns.sectorAll));
+  if (!sectors.length) sectors = splitSectors(cellValue(row, columns.sector));
+  if (!sectors.length) sectors = [mainChain || '细分环节待补齐'];
+
+  return {
+    id: creditCode ? `cp-${creditCode}` : `xl-${index + 1}`,
+    name,
+    normalizedName: name,
+    aliases: [name],
+    creditCode,
+    companyType: listed ? 'listed' : 'ordinary',
+    tags: listed ? ['上市企业'] : [],
+    primaryIndustry: industryLabel,
+    industry: industryLabel,
+    chain,
+    level1: [chain],
+    level2: sectors,
+    secondaryIndustry: chain,
+    sector: sectors[0],
+    tertiarySector: sectors[0],
+    // 多环节企业保留多重归属，与平台既有 classifications 口径一致。
+    classifications: sectors.map((sector) => ({
+      chain,
+      sector,
+      source: '管理员上传 Excel',
+      confidence: 1,
+    })),
+    classificationStatus: 'mapped',
+    classificationMethod: '管理员上传',
+    classificationSource: '管理员上传 Excel',
+    ...(tier ? { tier } : {}),
+    ...(qualifications ? { qualifications } : {}),
+    ...(stockCode ? { stockCode } : {}),
+    ...(status ? { businessStatus: status } : {}),
+    ...(position ? { domestic: position } : {}),
+    region: province || city ? { province, city, district: '' } : undefined,
+    ...(point
+      ? { location: point, locationStatus: 'verified', locationSource: '管理员上传 Excel' }
+      : { location: undefined, locationStatus: '', locationSource: '' }),
+    ...(address ? { address, addressSource: '管理员上传 Excel' } : {}),
+    mapDisplay: true,
+    source: '管理员上传 Excel',
+    ...details,
+  };
+}
+
+// 直接消费已转换好的二维数组：调用方已经为识别表头做了一次 sheet_to_json，
+// 再重建工作簿转换一次会让大表（数十万行）的解析时间和内存翻倍。
+function parseCompanyRows(rows, industryLabel, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, COLUMN_ALIASES);
+  if (headerIndex < 0 || pickColumn(list(rows[headerIndex]), COLUMN_ALIASES.name) === undefined) {
+    throw new Error('未找到「企业名称」表头，请使用模板或检查列名');
+  }
+  const columns = companyColumns(list(rows[headerIndex]));
+  const seen = new Set();
+  const companies = [];
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const company = toCompany(row, columns, companies.length, industryLabel);
+    if (!company || seen.has(company.name)) return;
+    seen.add(company.name);
+    companies.push(company);
+  });
+  if (!companies.length) throw new Error('Excel 中没有解析到任何企业，请检查「企业名称」列');
+  return { companies, sheetName };
+}
+
+/** 表头是否属于「资本市场波动表」：必须有「资本波动类型」+ 企业全称两列。 */
+function isCapitalSheet(header) {
+  return (
+    pickColumn(header, CAPITAL_ALIASES.type) !== undefined &&
+    pickColumn(header, CAPITAL_ALIASES.name) !== undefined
+  );
+}
+
+/** 表头是否属于「项目信息表」：必须有「项目名称」+ 企业全称两列。
+ *  企业信息表没有「项目名称」列，因此不会被误判；资本表用的是「资本波动类型」。 */
+function isProjectSheet(header) {
+  return (
+    pickColumn(header, PROJECT_ALIASES.projectName) !== undefined &&
+    pickColumn(header, PROJECT_ALIASES.name) !== undefined
+  );
+}
+
+/** 拟融资金额：统一成「亿元」数值字符串，0 / 缺失返回空串（并购重组常无金额）。 */
+function normalizeCapitalAmount(value) {
+  const text = String(value ?? '')
+    .replace(/[,，\s]/g, '')
+    .trim();
+  if (!text) return '';
+  const number = Number(text);
+  if (!Number.isFinite(number) || number <= 0) return '';
+  return String(Math.round(number * 10000) / 10000);
+}
+
+/** 按别名表挑列（事件类表共用：资本表、项目表结构一致）。 */
+function columnsFor(header, aliases) {
+  const columns = {};
+  Object.entries(aliases).forEach(([field, group]) => {
+    const index = pickColumn(header, group);
+    if (index !== undefined) columns[field] = index;
+  });
+  return columns;
+}
+
+/** 项目开始时间：Excel 日期序列（如 45309）转 YYYY-MM-DD，已经是文本的原样保留。 */
+function normalizeEventDate(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  if (!/^\d{5}(?:\.\d+)?$/.test(text)) return text;
+  const serial = Number(text);
+  if (!Number.isFinite(serial) || serial < 20000 || serial > 80000) return text;
+  const date = new Date(Date.UTC(1899, 11, 30) + serial * 86400000);
+  return date.toISOString().slice(0, 10);
+}
+
+/** 表头是否属于「企业营销信息表」：企业全称 + 至少两个营销状态列。
+ *  企业信息表没有「已营销 / 已开户 / 已存款 / 已贷款 / 存在中收」这些列，不会误判。 */
+function isMarketingSheet(header) {
+  if (pickColumn(header, MARKETING_ALIASES.name) === undefined) return false;
+  const statusFields = ['marketed', 'account', 'deposit', 'loan', 'fee'];
+  const hits = statusFields.filter(
+    (field) => pickColumn(header, MARKETING_ALIASES[field]) !== undefined,
+  ).length;
+  return hits >= 2;
+}
+
+/** 营销状态列取值 → 布尔：是/有/已开户… 为真；否/未…/无/空 为假。 */
+function isMarketingYes(value) {
+  const text = normalizeCell(value);
+  if (!text) return false;
+  if (MARKETING_TRUE_VALUES.has(text)) return true;
+  if (MARKETING_FALSE_PREFIXES.some((prefix) => text === prefix || text.startsWith(prefix))) {
+    return false;
+  }
+  // 「是（已开户）」这类带说明的写法：只要不是否定词，按达成处理。
+  return text.includes('是') || text.includes('有');
+}
+
+/** 级别列（存款级别 / 贷款级别 / 中收级别）：只保留 A~D 这类短标记。 */
+function normalizeMarketingLevel(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  // Excel 里偶尔是数字 1/2/3/4，按 A/B/C/D 对齐。
+  if (/^[1-4]$/.test(text)) return 'ABCD'[Number(text) - 1];
+  return text.slice(0, 12);
+}
+
+function parseMarketingRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, MARKETING_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), MARKETING_ALIASES);
+  const records = [];
+  const indexByKey = new Map();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const creditCode = cleanCreditCode(cellValue(row, columns.creditCode));
+    const record = {
+      id: `mkt-${sheetName || 'marketing'}-${records.length + 1}`,
+      name,
+      creditCode,
+      marketed: isMarketingYes(cellValue(row, columns.marketed)),
+      account: isMarketingYes(cellValue(row, columns.account)),
+      deposit: isMarketingYes(cellValue(row, columns.deposit)),
+      depositLevel: normalizeMarketingLevel(cellValue(row, columns.depositLevel)),
+      loan: isMarketingYes(cellValue(row, columns.loan)),
+      loanLevel: normalizeMarketingLevel(cellValue(row, columns.loanLevel)),
+      fee: isMarketingYes(cellValue(row, columns.fee)),
+      feeLevel: normalizeMarketingLevel(cellValue(row, columns.feeLevel)),
+    };
+    // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
+    const key = marketingRecordKey(record);
+    if (indexByKey.has(key)) {
+      records[indexByKey.get(key)] = { ...record, id: records[indexByKey.get(key)].id };
+      return;
+    }
+    indexByKey.set(key, records.length);
+    records.push(record);
+  });
+  return records;
+}
+
+/** 营销记录去重键：信用代码优先，没有代码时退到工商全称。 */
+export function marketingRecordKey(record) {
+  return String(record?.creditCode || '').trim() || String(record?.name || '').trim();
+}
+
+/** 营销记录 → company.marketing（地图标签条与详情卡直接读）。 */
+export function attachMarketingStates(companies, records) {
+  const rows = Array.isArray(records) ? records : [];
+  if (!Array.isArray(companies) || !companies.length || !rows.length) return companies;
+  const byCode = new Map();
+  const byName = new Map();
+  rows.forEach((record) => {
+    const code = String(record?.creditCode || '').trim();
+    if (code) byCode.set(code, record);
+    const name = String(record?.name || '').trim();
+    if (name) byName.set(name, record);
+  });
+  return companies.map((company) => {
+    const code = String(company?.creditCode || '').trim();
+    const matched =
+      (code && byCode.get(code)) || byName.get(String(company?.name || '').trim()) || null;
+    if (!matched) return company;
+    return { ...company, marketing: buildMarketingState(matched) };
+  });
+}
+
+function parseCapitalRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, CAPITAL_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), CAPITAL_ALIASES);
+  const events = [];
+  const seen = new Set();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const type = cellValue(row, columns.type) || '资本事件';
+    const acceptedAt = normalizeEventDate(cellValue(row, columns.acceptedAt));
+    const amount = normalizeCapitalAmount(cellValue(row, columns.amount));
+    const key = `${name}::${type}::${acceptedAt}::${amount}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    events.push({
+      id: `cap-${sheetName || 'event'}-${events.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      exchange: cellValue(row, columns.exchange),
+      type,
+      amount,
+      acceptedAt,
+      stockCode: cellValue(row, columns.stockCode),
+      chain: cellValue(row, columns.chain),
+      sector: cellValue(row, columns.sector),
+      tierLabel: cellValue(row, columns.tier),
+    });
+  });
+  return events;
+}
+
+function parseProjectRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, PROJECT_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), PROJECT_ALIASES);
+  const events = [];
+  const seen = new Set();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const projectName = cellValue(row, columns.projectName);
+    if (!projectName) return;
+    const type = cellValue(row, columns.type) || '项目';
+    const startedAt = normalizeEventDate(cellValue(row, columns.startedAt));
+    const key = `${name}::${projectName}::${startedAt}::${type}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    events.push({
+      id: `prj-${sheetName || 'project'}-${events.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      type,
+      projectName,
+      startedAt,
+      note: cellValue(row, columns.note),
+    });
+  });
+  return events;
+}
+
+export function capitalEventKey(event) {
+  return [
+    String(event?.name || '').trim(),
+    String(event?.type || '').trim(),
+    String(event?.acceptedAt || '').trim(),
+    String(event?.amount || '').trim(),
+  ].join('::');
+}
+
+export function projectEventKey(event) {
+  return [
+    String(event?.name || '').trim(),
+    String(event?.projectName || '').trim(),
+    String(event?.startedAt || '').trim(),
+    String(event?.type || '').trim(),
+  ].join('::');
+}
+
+/**
+ * 把事件挂到对应企业：信用代码优先（更可靠），其次工商全称。
+ * 一家企业可能有多条事件（如既有再融资又有多个项目），按日期倒序。
+ */
+function attachEvents(companies, events, field, dateField) {
+  const rows = Array.isArray(events) ? events : [];
+  if (!Array.isArray(companies) || !companies.length || !rows.length) return companies;
+  const byCode = new Map();
+  const byName = new Map();
+  const push = (map, key, event) => {
+    if (!key) return;
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(event);
+  };
+  rows.forEach((event) => {
+    push(byCode, String(event?.creditCode || '').trim(), event);
+    push(byName, String(event?.name || '').trim(), event);
+  });
+  return companies.map((company) => {
+    const code = String(company?.creditCode || '').trim();
+    const key = String(company?.name || '').trim();
+    // 信用代码命中的事件与「仅有工商全称」的事件要合并：项目表 / 资本表里
+    // 大量行没有信用代码，只按代码取会漏掉这些同企业事件。
+    const matched = [];
+    // 同一个事件对象可能同时进「代码」与「名称」两个桶，按对象引用去重。
+    const seen = new Set();
+    const collect = (rows) => {
+      (rows || []).forEach((event) => {
+        if (seen.has(event)) return;
+        seen.add(event);
+        matched.push(event);
+      });
+    };
+    if (code) collect(byCode.get(code));
+    collect(byName.get(key));
+    if (!matched.length) return company;
+    const sorted = [...matched].sort((a, b) =>
+      String(b?.[dateField] || '').localeCompare(String(a?.[dateField] || '')),
+    );
+    return { ...company, [field]: sorted };
+  });
+}
+
+/** 资本市场波动事件 → company.capitalEvents（按受理日期倒序）。 */
+export function attachCapitalEvents(companies, events) {
+  return attachEvents(companies, events, 'capitalEvents', 'acceptedAt');
+}
+
+/** 项目信息事件 → company.projectEvents（按项目开始时间倒序）。 */
+export function attachProjectEvents(companies, events) {
+  return attachEvents(companies, events, 'projectEvents', 'startedAt');
+}
+
+/**
+ * 关系表按 sheet 语义还原「供应方 → 需求方」边：
+ * - 客户表：锚点企业 → 客户名称（销售）
+ * - 供应商表：供应商名称 → 锚点企业（采购）
+ * - 股权_股东：股东名称 → 锚点企业（股东）
+ * - 股权_对外投资：锚点企业 → 被投企业（对外投资）
+ * sheets: [{ name: 工作表名, rows: 二维数组 }]
+ */
+function parseRelationSheets(sheets, companyNames, options = {}) {
+  const { skipChainFilter = false } = options;
+  const relations = [];
+  const seenKeys = new Set();
+  for (const { name: sheetName, rows } of sheets) {
+    if (/汇总|口径|说明/.test(sheetName)) continue;
+    const headerIndex = findHeaderRow(rows, RELATION_ALIASES);
+    if (headerIndex < 0) continue;
+    const header = list(rows[headerIndex]);
+    const columns = {};
+    Object.entries(RELATION_ALIASES).forEach(([field, aliases]) => {
+      const index = pickColumn(header, aliases);
+      if (index !== undefined) columns[field] = index;
+    });
+
+    const anchorCol = columns.anchor;
+    if (anchorCol === undefined) continue;
+    const pairDefs = [];
+    if (columns.customer !== undefined) {
+      pairDefs.push({ from: anchorCol, to: columns.customer, type: '客户' });
+    }
+    if (columns.supplier !== undefined) {
+      pairDefs.push({ from: columns.supplier, to: anchorCol, type: '供应商' });
+    }
+    if (columns.shareholder !== undefined) {
+      pairDefs.push({ from: columns.shareholder, to: anchorCol, type: '股东' });
+    }
+    if (columns.investee !== undefined) {
+      pairDefs.push({ from: anchorCol, to: columns.investee, type: '对外投资' });
+    }
+    if (!pairDefs.length) continue;
+
+    rows.slice(headerIndex + 1).forEach((row) => {
+      pairDefs.forEach((definition) => {
+        const from = cellValue(row, definition.from);
+        const to = cellValue(row, definition.to);
+        if (!from || !to || from === to) return;
+        // 供销类（客户/供应商）：地图关系线两端都要有企业点位，要求两端在链。
+        // 股东/对外投资：对端常是自然人、公众股、集团母公司等链外主体（恰恰是
+        // 「最大股东」），只要求锚点企业在链，对端放行，供详情卡股东区块使用。
+        const anchorInChain =
+          skipChainFilter ||
+          (definition.type === '股东'
+            ? companyNames.has(to)
+            : definition.type === '对外投资'
+              ? companyNames.has(from)
+              : companyNames.has(from) && companyNames.has(to));
+        if (!anchorInChain) return;
+        const key = `${from}::${to}::${definition.type}`;
+        if (seenKeys.has(key)) return;
+        seenKeys.add(key);
+        relations.push({
+          id: `xl-rel-${relations.length + 1}`,
+          from,
+          to,
+          relationType: definition.type,
+          relationLabel: definition.type,
+          amount: columns.amount !== undefined ? cellValue(row, columns.amount) : '',
+          sharePct: columns.ratio !== undefined ? cellValue(row, columns.ratio) : '',
+          relDate: columns.date !== undefined ? cellValue(row, columns.date) : '',
+          sourceTable: sheetName,
+          source:
+            columns.source !== undefined ? cellValue(row, columns.source) : '管理员上传 Excel',
+          description: columns.detail !== undefined ? cellValue(row, columns.detail) : '',
+          scope: 'in-chain',
+        });
+      });
+    });
+  }
+  return relations;
+}
+
+// 环节卡片副标题：展示该环节包含的产品（二级环节），与默认图谱口径一致。
+function noteFromSectors(sectors) {
+  const items = (Array.isArray(sectors) ? sectors : []).filter(Boolean).map(String);
+  if (!items.length) return '二级产业链';
+  const MAX = 2;
+  if (items.length <= MAX) return items.join('、');
+  return `${items.slice(0, MAX).join('、')} 等 ${items.length} 项`;
+}
+
+function atlasPaletteFor(groups) {
+  return groups.map((group, index) => {
+    const note = noteFromSectors(group.sectors);
+    return {
+      id: `upload-${index + 1}`,
+      label: group.chain,
+      legendLabel: group.chain,
+      aliases: [group.chain],
+      code: String(index + 1).padStart(2, '0'),
+      color: PALETTE_COLORS[index % PALETTE_COLORS.length],
+      side: index % 2 === 0 ? 'top' : 'bottom',
+      note,
+      sectors: group.sectors,
+      atlas: {
+        code: String(index + 1).padStart(2, '0'),
+        side: index % 2 === 0 ? 'top' : 'bottom',
+        note,
+        sectors: group.sectors,
+      },
+    };
+  });
+}
+
+function buildPayload(
+  companies,
+  relations,
+  industryLabel,
+  fileNames,
+  capitalEvents = [],
+  projectEvents = [],
+  marketingRecords = [],
+) {
+  const groupMap = new Map();
+  companies.forEach((company) => {
+    if (!groupMap.has(company.chain)) groupMap.set(company.chain, new Set());
+    company.classifications.forEach((entry) => groupMap.get(company.chain).add(entry.sector));
+  });
+  const groups = Array.from(groupMap, ([chain, sectors]) => ({
+    chain,
+    sectors: Array.from(sectors),
+  }));
+  const listed = companies.filter((company) => company.tags.includes('上市企业')).length;
+  // 资质口径：逐个标签统计「值为是」的企业数，详情卡 / 管理员面板可直接展示。
+  const qualificationCounts = {};
+  QUALIFICATION_TAGS.forEach((tag) => {
+    qualificationCounts[tag.key] = companies.filter(
+      (company) => company.qualifications?.[tag.key],
+    ).length;
+  });
+  const qualifiedCompanyCount = companies.filter((company) =>
+    QUALIFICATION_TAGS.some((tag) => company.qualifications?.[tag.key]),
+  ).length;
+  const names = fileNames.filter(Boolean).join('、');
+  // 关系统计与展示口径一致：只算供销类（客户/供应商）；股东/对外投资
+  // 供详情卡股东区块使用，不进入地图关系线与关系计数。
+  const supplyRelations = relations.filter((relation) => isSupplyRelation(relation));
+  const events = Array.isArray(capitalEvents) ? capitalEvents : [];
+  const projects = Array.isArray(projectEvents) ? projectEvents : [];
+  const marketing = Array.isArray(marketingRecords) ? marketingRecords : [];
+  // 事件挂到企业对象上，前端地图筛选与详情卡直接读 company.capitalEvents / projectEvents；
+  // 营销状态同样挂到 company.marketing，作为地图营销标签条与详情卡的唯一数据源。
+  const companiesWithEvents = attachMarketingStates(
+    attachProjectEvents(attachCapitalEvents(companies, events), projects),
+    marketing,
+  );
+
+  return {
+    data: {
+      schemaVersion: 3,
+      generatedAt: new Date().toISOString().slice(0, 10),
+      industry: industryLabel,
+      industryCode: industryGroupFor(industryLabel),
+      source: `管理员上传 Excel${names ? `：${names}` : ''}`,
+      stats: { total: companies.length, listed },
+      counts: {
+        totalCompanies: companies.length,
+        listed,
+        ordinary: companies.length - listed,
+        relationCount: supplyRelations.length,
+        mapped: companies.filter((company) => company.location).length,
+        capitalEventCount: events.length,
+        capitalCompanyCount: new Set(events.map((event) => event.name)).size,
+        projectEventCount: projects.length,
+        projectCompanyCount: new Set(projects.map((event) => event.name)).size,
+        marketingRecordCount: marketing.length,
+        marketingCompanyCount: companiesWithEvents.filter((company) => company.marketing).length,
+        qualificationCounts,
+        qualifiedCompanyCount,
+      },
+      levels: groups.map((group, index) => ({
+        id: `upload-level-${index + 1}`,
+        label: group.chain,
+        count: companies.filter((company) => company.chain === group.chain).length,
+      })),
+      positions: [],
+      companies: companiesWithEvents,
+      relations,
+      capitalEvents: events,
+      projectEvents: projects,
+      marketingRecords: marketing,
+      atlasPalette: atlasPaletteFor(groups),
+      warnings: [`数据源由管理员上传 Excel 覆盖：${names || '未命名文件'}`],
+    },
+    summary: {
+      companyCount: companies.length,
+      listedCount: listed,
+      chainCount: groups.length,
+      sectorCount: groups.reduce((total, group) => total + group.sectors.length, 0),
+      relationCount: supplyRelations.length,
+      capitalCount: events.length,
+      projectCount: projects.length,
+      marketingCount: marketing.length,
+      qualificationCounts,
+      qualifiedCompanyCount,
+    },
+  };
+}
+
+/**
+ * 解析一个或多个上传文件。
+ * files: [{ name: string, buffer: ArrayBuffer }]
+ * 自动按表头区分「企业信息表」与「关系表」，两者可分开上传也可一起上传。
+ * options.allowEmptyCompanies：单文件解析时允许「这一份里没有企业表」
+ *   （纯关系表单独落后端），此时关系不再按本文件内的企业名过滤 —— 交由
+ *   合并后的数据源统一裁剪两端企业是否存在。
+ */
+export function parseAtlasUploads(files, industryLabel = '集成电路', options = {}) {
+  const companies = [];
+  const companyNames = new Set();
+  const recognized = [];
+
+  // 第一轮：读工作簿 + 只探测表头（前 12 行）判定每个 sheet 的用途。
+  // 关系表常含数十万行、解压后上百 MB，一次性把全部 sheet 转成二维数组会
+  // 直接把内存吃满（页面表现为「正在解析文件…」卡死）。
+  const plans = (files || []).map((file) => {
+    const workbook = XLSX.read(file.buffer, { type: 'array', cellDates: true });
+    const companySheets = [];
+    const relationSheets = [];
+    const capitalSheets = [];
+    const projectSheets = [];
+    const marketingSheets = [];
+    workbook.SheetNames.forEach((sheetName) => {
+      const sheet = workbook.Sheets[sheetName];
+      if (!sheet) return;
+      const probe = XLSX.utils.sheet_to_json(sheet, {
+        header: 1,
+        defval: '',
+        raw: false,
+        blankrows: false,
+        sheetRows: 12,
+      });
+      const headerIndex = findHeaderRow(probe, {
+        ...COLUMN_ALIASES,
+        ...RELATION_ALIASES,
+        ...CAPITAL_ALIASES,
+        ...PROJECT_ALIASES,
+        ...MARKETING_ALIASES,
+      });
+      if (headerIndex < 0) return;
+      const header = list(probe[headerIndex]);
+      // 企业营销信息表最优先：它只有「企业名称 + 营销状态列」，没有环节 / 分层，
+      // 不先拦下会直接落到「不认识的表」里被静默跳过（表现为解析出 0 家企业）。
+      if (isMarketingSheet(header)) {
+        marketingSheets.push(sheetName);
+        return;
+      }
+      // 项目信息表次优先：「项目名称」列是它独有的，不会与企业表 / 资本表混淆。
+      if (isProjectSheet(header)) {
+        projectSheets.push(sheetName);
+        return;
+      }
+      // 资本市场波动表优先于企业表：它同样带「一级环节 / 二级环节 / 分层」列，
+      // 若不先拦下会被当成企业信息表。
+      if (isCapitalSheet(header)) {
+        capitalSheets.push(sheetName);
+        return;
+      }
+      const hasName = pickColumn(header, COLUMN_ALIASES.name) !== undefined;
+      // 「主要环节 / 全部环节 / 分层」是企业主表专属列；关系表的汇总 sheet
+      // 只有「企业名称 + 统一社会信用代码」，必须靠这些列区分，否则会被误判。
+      const hasChain =
+        pickColumn(header, COLUMN_ALIASES.chain) !== undefined ||
+        pickColumn(header, COLUMN_ALIASES.sectorAll) !== undefined ||
+        pickColumn(header, COLUMN_ALIASES.tier) !== undefined;
+      const peerFields = [
+        RELATION_ALIASES.customer,
+        RELATION_ALIASES.supplier,
+        RELATION_ALIASES.shareholder,
+        RELATION_ALIASES.investee,
+      ];
+      const hasRelationPeer = peerFields.some(
+        (aliases) => pickColumn(header, aliases) !== undefined,
+      );
+      if (!hasName || (!hasChain && !hasRelationPeer)) return;
+      if (hasChain) companySheets.push(sheetName);
+      else relationSheets.push(sheetName);
+    });
+    return {
+      workbook,
+      companySheets,
+      relationSheets,
+      capitalSheets,
+      projectSheets,
+      marketingSheets,
+    };
+  });
+
+  // 第二轮：先解析全部企业表 —— 关系需要企业名单才能做链内裁剪。
+  plans.forEach((plan) => {
+    plan.companySheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      const parsed = parseCompanyRows(rows, industryLabel, sheetName);
+      parsed.companies.forEach((company) => {
+        if (companyNames.has(company.name)) return;
+        companyNames.add(company.name);
+        companies.push(company);
+      });
+    });
+  });
+
+  if (!companies.length && !options.allowEmptyCompanies) {
+    throw new Error('未从上传文件中找到含「企业名称 + 主要环节」的企业信息表，请先上传企业信息表');
+  }
+  // 纯关系表批次：文件里没有企业名单可对照，先全部保留，避免关系被整批丢掉。
+  const relationOnlyBatch = !companies.length;
+  const relations = [];
+  // 第三轮：关系表逐张转换 → 解析 → 立即释放该页二维数组，内存峰值只留一页。
+  // 注意不能用 push(...batch)：关系表可达数十万条，展开成实参会直接调用栈溢出
+  // （Chrome 上限约 12 万，表现为「Maximum call stack size exceeded」）。
+  plans.forEach((plan) => {
+    plan.relationSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      const batch = parseRelationSheets([{ name: sheetName, rows }], companyNames, {
+        skipChainFilter: relationOnlyBatch,
+      });
+      for (let index = 0; index < batch.length; index += 1) relations.push(batch[index]);
+    });
+  });
+
+  plans.forEach((plan, index) => {
+    const parts = [];
+    if (plan.companySheets.length) parts.push(`企业信息表 ${plan.companySheets.length} 张`);
+    if (plan.relationSheets.length) parts.push(`关系表 ${plan.relationSheets.length} 张`);
+    if (plan.capitalSheets.length) parts.push(`资本市场波动表 ${plan.capitalSheets.length} 张`);
+    if (plan.projectSheets.length) parts.push(`项目信息表 ${plan.projectSheets.length} 张`);
+    if (plan.marketingSheets.length) parts.push(`企业营销信息表 ${plan.marketingSheets.length} 张`);
+    recognized.push(`${files[index]?.name || ''}${parts.length ? `（${parts.join(' + ')}）` : ''}`);
+  });
+
+  // 第四轮：资本市场波动表 + 项目信息表 + 企业营销信息表（体量小，直接整表转换）。
+  const capitalEvents = [];
+  const seenCapital = new Set();
+  const projectEvents = [];
+  const seenProject = new Set();
+  const marketingRecords = [];
+  const seenMarketing = new Set();
+  plans.forEach((plan) => {
+    plan.capitalSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseCapitalRows(rows, sheetName).forEach((event) => {
+        const key = capitalEventKey(event);
+        if (seenCapital.has(key)) return;
+        seenCapital.add(key);
+        capitalEvents.push(event);
+      });
+    });
+    plan.projectSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseProjectRows(rows, sheetName).forEach((event) => {
+        const key = projectEventKey(event);
+        if (seenProject.has(key)) return;
+        seenProject.add(key);
+        projectEvents.push(event);
+      });
+    });
+    plan.marketingSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseMarketingRows(rows, sheetName).forEach((record) => {
+        const key = marketingRecordKey(record);
+        if (!key || seenMarketing.has(key)) return;
+        seenMarketing.add(key);
+        marketingRecords.push(record);
+      });
+    });
+  });
+
+  const result = buildPayload(
+    companies,
+    relations,
+    industryLabel,
+    recognized,
+    capitalEvents,
+    projectEvents,
+    marketingRecords,
+  );
+  return {
+    ...result,
+    companies,
+    relations,
+    capitalEvents,
+    projectEvents,
+    marketingRecords,
+    recognized,
+  };
+}
+
+/** 整表转二维数组（统一口径，避免各处参数不一致）。 */
+function sheetToRows(sheet) {
+  if (!sheet) return [];
+  return XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', raw: false, blankrows: false });
+}
+
+/**
+ * 合并多个单文件解析结果（每个文件已各自解析过，避免再整表解析一次）。
+ * 口径与 parseAtlasUploads 一致：企业按名称去重；关系去重后按链内企业裁剪
+ * —— 供销关系要求两端在链，股东 / 对外投资只要求锚点在链。
+ * 若合并结果里没有任何企业（只上传了关系表），关系先全部保留，等企业表补齐。
+ */
+export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
+  const companies = [];
+  const companyNames = new Set();
+  const relations = [];
+  const seenRelations = new Set();
+  const capitalEvents = [];
+  const seenCapital = new Set();
+  const projectEvents = [];
+  const seenProject = new Set();
+  const marketingRecords = [];
+  const seenMarketing = new Set();
+
+  (parts || []).forEach((part) => {
+    (part?.capitalEvents || part?.data?.capitalEvents || []).forEach((event) => {
+      const key = capitalEventKey(event);
+      if (seenCapital.has(key)) return;
+      seenCapital.add(key);
+      capitalEvents.push(event);
+    });
+  });
+
+  (parts || []).forEach((part) => {
+    (part?.projectEvents || part?.data?.projectEvents || []).forEach((event) => {
+      const key = projectEventKey(event);
+      if (seenProject.has(key)) return;
+      seenProject.add(key);
+      projectEvents.push(event);
+    });
+  });
+
+  (parts || []).forEach((part) => {
+    (part?.marketingRecords || part?.data?.marketingRecords || []).forEach((record) => {
+      const key = marketingRecordKey(record);
+      if (!key || seenMarketing.has(key)) return;
+      seenMarketing.add(key);
+      marketingRecords.push(record);
+    });
+  });
+
+  (parts || []).forEach((part) => {
+    (part?.companies || part?.data?.companies || []).forEach((company) => {
+      const name = String(company?.name || '').trim();
+      if (!name || companyNames.has(name)) return;
+      companyNames.add(name);
+      companies.push(company);
+    });
+  });
+
+  const relationOnly = !companies.length;
+  (parts || []).forEach((part) => {
+    (part?.relations || part?.data?.relations || []).forEach((relation) => {
+      const from = String(relation?.from || '').trim();
+      const to = String(relation?.to || '').trim();
+      if (!from || !to || from === to) return;
+      if (!relationOnly) {
+        const type = String(relation?.relationType || '');
+        const inChain =
+          type === '股东'
+            ? companyNames.has(to)
+            : type === '对外投资'
+              ? companyNames.has(from)
+              : companyNames.has(from) && companyNames.has(to);
+        if (!inChain) return;
+      }
+      const key = `${from}::${to}::${relation?.relationType || ''}`;
+      if (seenRelations.has(key)) return;
+      seenRelations.add(key);
+      relations.push({ ...relation, id: `xl-rel-${relations.length + 1}` });
+    });
+  });
+
+  const result = buildPayload(
+    companies,
+    relations,
+    industryLabel,
+    recognized,
+    capitalEvents,
+    projectEvents,
+    marketingRecords,
+  );
+  return {
+    ...result,
+    companies: result.data.companies,
+    relations,
+    capitalEvents,
+    projectEvents,
+    marketingRecords,
+    recognized,
+  };
+}
+
+/**
+ * 单文件解析（保留兼容）：自动识别企业信息表或关系表。
+ */
+export function parseAtlasWorkbook(buffer, industryLabel = '集成电路', fileName = '') {
+  return parseAtlasUploads([{ name: fileName, buffer }], industryLabel);
+}
+
+/**
+ * 生成上传模板：字段直接参照储能产业链真实表头。
+ */
+export function buildTemplateWorkbook(industryLabel = '集成电路') {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '主要环节',
+        '全部环节',
+        '省',
+        '市',
+        '上市',
+        '证券代码',
+        '分层',
+        '主营/技术定位',
+        '营业状态',
+        '境内/境外',
+        '公司概况/公司简介',
+        '主要业务',
+        '实际控制人',
+        '高管任职/主要人员',
+        '经纬度',
+        '注册地址',
+        '高新技术企业（是/否）',
+        '科技型中小企业（是/否）',
+        '专精特新小巨人企业（是/否）',
+        '专精特新中小企业（是/否）',
+        '国家技术创新示范企业（是/否）',
+        '国家级制造业单项冠军企业（是/否）',
+        '创新型中小企业（是/否）',
+      ],
+      [
+        '示例科技有限公司',
+        '91310000MA1FL12345',
+        '矿产资源与化工原料',
+        '矿产资源与化工原料;储能电池本体',
+        '江苏省',
+        '苏州市',
+        '是',
+        '600096',
+        '头部',
+        '磷矿/磷酸',
+        '在营（开业）',
+        '境内',
+        '示例科技有限公司是一家专注于磷化工全产业链运营的企业。',
+        '磷矿采选、化肥生产与新能源材料业务。',
+        '示例市国有资产监督管理委员会',
+        '张某（董事长）；李某（总经理）',
+        '120.585038,31.301285',
+        '江苏省苏州市示例路 1 号',
+        '是',
+        '否',
+        '是',
+        '否',
+        '否',
+        '否',
+        '否',
+      ],
+      [
+        '示例制造有限公司',
+        '91440300MA5FL67890',
+        '储能电池本体',
+        '储能电池本体',
+        '广东省',
+        '深圳市',
+        '否',
+        '',
+        '腰部',
+        '电芯/模组',
+        '在营（开业）',
+        '境内',
+        '示例制造有限公司主营储能电芯与模组研发制造。',
+        '电芯、模组及储能系统集成。',
+        '王某',
+        '王某（董事长）；赵某（财务负责人）',
+        '114.057868,22.543099',
+        '广东省深圳市示例区示例路 2 号',
+        '否',
+        '是',
+        '否',
+        '是',
+        '否',
+        '否',
+        '是',
+      ],
+    ]),
+    `${industryLabel}企业信息表`,
+  );
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '客户名称', '合作金额(万元)', '占比(%)', '最后关联日期', '数据来源'],
+      ['示例科技有限公司', '示例制造有限公司', '8088.47', '', '2026-03-24', '公开披露'],
+    ]),
+    '客户',
+  );
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '供应商名称', '合作金额(万元)', '占比(%)', '最后关联日期', '数据来源'],
+      ['示例制造有限公司', '示例科技有限公司', '0', '', '2026-11-18', '招投标'],
+    ]),
+    '供应商',
+  );
+  return workbook;
+}
+
+export function workbookToArrayBuffer(workbook) {
+  return XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+}
+
+/**
+ * 从当前已解析的数据源回导出 Excel，供早期未保存原件的上传记录下载。
+ * 字段口径与上传模板一致，保证导出文件仍可作为数据源再次上传。
+ */
+export function buildDataSourceWorkbook(data, industryLabel = '产业') {
+  const workbook = XLSX.utils.book_new();
+  const companies = list(data?.companies);
+  const relations = list(data?.relations);
+
+  const companyRows = companies.map((company, index) => ({
+    序号: index + 1,
+    企业名称: company.name || '',
+    统一社会信用代码: company.creditCode || '',
+    主要环节: company.chain || '',
+    全部环节: list(company.level2).join(';'),
+    省: company.region?.province || '',
+    市: company.region?.city || '',
+    上市: company.tags?.includes('上市企业') ? '是' : '否',
+    证券代码: company.stockCode || '',
+    分层: TIER_EXPORT_LABELS[company.tier] || '',
+    '主营/技术定位': list(company.level2).join(';'),
+    营业状态: company.businessStatus || '',
+    '境内/境外': company.domestic || '',
+    '公司概况/公司简介': company.companyProfile || '',
+    主要业务: company.mainBusiness || '',
+    实际控制人: company.actualController || '',
+    '高管任职/主要人员': company.executives || '',
+    经纬度:
+      company.location && Number.isFinite(company.location.lng)
+        ? `${company.location.lng},${company.location.lat}`
+        : '',
+    注册地址: company.address || '',
+    '高新技术企业（是/否）': company.qualifications?.highTech ? '是' : '否',
+    '科技型中小企业（是/否）': company.qualifications?.techSme ? '是' : '否',
+    '专精特新小巨人企业（是/否）': company.qualifications?.littleGiant ? '是' : '否',
+    '专精特新中小企业（是/否）': company.qualifications?.srdiSme ? '是' : '否',
+    '国家技术创新示范企业（是/否）': company.qualifications?.techInnovationDemo ? '是' : '否',
+    '国家级制造业单项冠军企业（是/否）': company.qualifications?.manufacturingChampion
+      ? '是'
+      : '否',
+    '创新型中小企业（是/否）': company.qualifications?.innovativeSme ? '是' : '否',
+  }));
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.json_to_sheet(companyRows.length ? companyRows : [{ 提示: '暂无企业数据' }]),
+    `${industryLabel}企业信息表`.slice(0, 28),
+  );
+
+  const relationTypes = Array.from(
+    new Set(relations.map((relation) => relation.relationType).filter(Boolean)),
+  );
+  const typeToSheet = {
+    客户: '客户',
+    供应商: '供应商',
+    股东: '股权_股东',
+    对外投资: '股权_对外投资',
+  };
+  const sheetGroups = new Map();
+  relationTypes.forEach((type) => {
+    const sheetName = typeToSheet[type] || String(type).slice(0, 28);
+    if (!sheetGroups.has(sheetName)) sheetGroups.set(sheetName, []);
+    sheetGroups
+      .get(sheetName)
+      .push(...relations.filter((relation) => relation.relationType === type));
+  });
+  if (!sheetGroups.size) {
+    sheetGroups.set('客户', []);
+    sheetGroups.set('供应商', []);
+  }
+  sheetGroups.forEach((rows, sheetName) => {
+    const sheetRows = rows.map((relation, index) => ({
+      序号: index + 1,
+      企业名称: relation.from || '',
+      关联方名称: relation.to || '',
+      关系类型: relation.relationType || '',
+      合作金额: relation.amount || '',
+      日期: relation.relDate || '',
+      数据来源: relation.source || '',
+      来源表: relation.sourceTable || '',
+      说明: relation.description || '',
+    }));
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet(
+        sheetRows.length
+          ? sheetRows
+          : [{ 提示: `暂无${relationTypes.length ? sheetName : '关系'}数据` }],
+      ),
+      sheetName.slice(0, 28),
+    );
+  });
+  return workbook;
+}

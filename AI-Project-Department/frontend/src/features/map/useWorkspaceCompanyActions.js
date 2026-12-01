@@ -1,7 +1,12 @@
 import { useCallback } from 'react';
 import { normalize } from '../../shared/text';
 import { BANK_RELATION_LABELS, bankRelationFor } from '../company/bankRelations';
-import { marketingProfileFor, normalizeMarketingDraft } from '../marketing/marketingModel';
+import { shareholderEntriesFor } from '../company/companyShareholders';
+import {
+  marketingProfileFor,
+  marketingProfileFromState,
+  normalizeMarketingDraft,
+} from '../marketing/marketingModel';
 import { isListedCompany } from './mapTags';
 
 export function useWorkspaceCompanyActions({
@@ -135,16 +140,26 @@ export function useWorkspaceCompanyActions({
       entity,
       relationList,
       mappedNames,
+      // 股东信息（最多 10 条大股东）：优先用归档预计算的 topShareholders
+      //（关系表「股东」解析，含链外股东）；兜底从供销关系数据里解析。
+      shareholders: entity
+        ? entity.topShareholders?.length
+          ? entity.topShareholders
+          : shareholderEntriesFor(entity, data.relations)
+        : [],
       bankRelation: entity ? bankRelationFor(entity, bankRelationOverrides) : 'none',
       marketingRecords: entity
         ? Array.isArray(marketingRecords[normalize(entity.name)])
           ? marketingRecords[normalize(entity.name)]
           : []
         : [],
-      // 客户营销点亮：结构化营销档案（状态/首末次时间/机构/经理/产品/事件时间轴）。
+      // 客户营销点亮：营销状态以「企业营销信息表」为准（company.marketing），
+      // 表里没有的企业才算未营销；算力演示链路仍按事件计算。
       marketingEnabled: Boolean(marketing?.marketingEnabled),
       marketingProfile: entity
-        ? marketingProfileFor(marketing?.marketingEventsById?.get(entity.id) || [])
+        ? entity.marketing
+          ? marketingProfileFromState(entity.marketing)
+          : marketingProfileFor(marketing?.marketingEventsById?.get(entity.id) || [])
         : null,
       onSubmitMarketingEvent: submitMarketingEvent,
       onBankRelationChange: (relation) => updateBankRelation(entity?.name, relation),
@@ -161,6 +176,7 @@ export function useWorkspaceCompanyActions({
       clearSelection,
       data.companies.length,
       data.counts.totalCompanies,
+      data.relations,
       deleteMarketingRecord,
       mappedNames,
       marketing,

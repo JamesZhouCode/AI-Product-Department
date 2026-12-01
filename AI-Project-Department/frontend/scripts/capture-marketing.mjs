@@ -25,7 +25,7 @@ await page.locator('.marketing-quick-row button', { hasText: '已合作' }).clic
 await page.waitForTimeout(1800);
 const clicked = await page.evaluate(() => {
   const map = window.__icMap;
-  const hit = (map.queryRenderedFeatures() || []).find((f) => f.properties?.marketingStatus === 'partner');
+  const hit = (map.queryRenderedFeatures() || []).find((f) => f.properties?.marketingStatus === 'loan');
   if (!hit) return null;
   const point = map.project(hit.geometry.coordinates);
   return { x: point.x, y: point.y, name: hit.properties.name };

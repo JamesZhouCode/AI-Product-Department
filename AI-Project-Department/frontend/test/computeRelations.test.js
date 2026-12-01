@@ -19,14 +19,20 @@ test('关系两端都落在算力链 2,108 家在链主体内（已去除算力�
   const missing = relations.filter(
     (item) => !companiesByName.has(item.from) || !companiesByName.has(item.to),
   );
-  assert.deepEqual(missing.slice(0, 5).map((item) => `${item.from}->${item.to}`), []);
+  assert.deepEqual(
+    missing.slice(0, 5).map((item) => `${item.from}->${item.to}`),
+    [],
+  );
   assert.equal(missing.length, 0);
 });
 
 test('关系类型限于四类，且每类都有可追溯依据', () => {
   const allowed = new Set(['供应', '股权', '同一集团', '同一实控人']);
   const unknown = relations.filter((item) => !allowed.has(item.relationType));
-  assert.deepEqual(unknown.slice(0, 5).map((item) => item.relationType), []);
+  assert.deepEqual(
+    unknown.slice(0, 5).map((item) => item.relationType),
+    [],
+  );
 
   const noBasis = relations.filter((item) => !item.basis || item.basis.length < 6);
   assert.equal(noBasis.length, 0, '每条关系都必须带证据描述（basis）');
@@ -44,7 +50,10 @@ test('关系主键统一为统一社会信用代码（缺码者为 pending 桶�
     }
     return false;
   });
-  assert.deepEqual(bad.slice(0, 5).map((item) => `${item.fromKey}->${item.toKey}`), []);
+  assert.deepEqual(
+    bad.slice(0, 5).map((item) => `${item.fromKey}->${item.toKey}`),
+    [],
+  );
   assert.equal(bad.length, 0);
 });
 

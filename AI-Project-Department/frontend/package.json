@@ -17,6 +17,7 @@
     "prepare:credit": "node scripts/prepare-credit-mock.mjs",
     "prepare:analysis": "node scripts/prepare-analysis-mock.mjs",
     "prepare:sentiment": "node scripts/prepare-storage-sentiment.mjs",
+    "prepare:industry-sentiment": "node scripts/prepare-industry-sentiment.mjs",
     "prepare:company": "node scripts/prepare-company-digest.mjs",
     "smoke": "node scripts/smoke.mjs",
     "research:360": "node scripts/research-360-pois.mjs",

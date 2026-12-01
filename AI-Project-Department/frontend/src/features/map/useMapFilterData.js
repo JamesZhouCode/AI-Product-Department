@@ -1,8 +1,9 @@
 import { useMemo } from 'react';
-import { industryForCompany, industryGroupFor } from '../../chainPalette';
 import { demoPoints } from '../../demoPoints';
 import { normalize } from '../../shared/text';
-import { isListedCompany, mapTagMatches } from './mapTags';
+import { companyMatchesFilters, DIRECT_MUNICIPALITIES, regionMatches } from './mapFilterMatch';
+
+export { DIRECT_MUNICIPALITIES };
 
 const CITY_PROVINCE = {
   北京: '北京市',
@@ -21,7 +22,6 @@ const CITY_PROVINCE = {
   西安: '陕西省',
 };
 
-export const DIRECT_MUNICIPALITIES = new Set(['北京市', '上海市', '天津市', '重庆市']);
 const CITY_PROVINCE_ENTRIES = Object.entries(CITY_PROVINCE).flatMap(([city, province]) => [
   [city, province],
   [`${city}市`, province],
@@ -99,32 +99,11 @@ function regionForCompany(company, demo, shanghaiDistrictNames) {
   };
 }
 
-function districtMatches(district, filter) {
-  if (!filter) return true;
-  return (
-    district === filter ||
-    (filter.endsWith('区') &&
-      district &&
-      (district.startsWith(filter) || filter.startsWith(district)))
-  );
-}
-
-function regionMatches(region, filters, cityFilter) {
-  if (filters.province) {
-    const matchesProvince = region.province === filters.province;
-    const matchesMunicipalityCity =
-      DIRECT_MUNICIPALITIES.has(filters.province) && region.city === filters.province;
-    if (!matchesProvince && !matchesMunicipalityCity) return false;
-  }
-  if (cityFilter && region.city !== cityFilter) return false;
-  return districtMatches(region.district, filters.district);
-}
-
 export function useMapFilterData({
   activeIndustry,
   data,
   filters,
-  marketingStatusById,
+  marketingStatusListById,
   shanghaiDistricts,
 }) {
   const demoByName = useMemo(
@@ -198,49 +177,37 @@ export function useMapFilterData({
       ),
     [regionRecords, filters, cityFilter],
   );
-  // 营销状态筛选（客户营销点亮）：marketingStatusById 缺省（未启用行业）时不做过滤。
-  const marketingFilterActive = Boolean(marketingStatusById && filters.marketing.length);
+  // 营销状态筛选（客户营销点亮，按「插旗」口径）：选中某状态即筛选插了该旗的企业
+  // ——达成该阶段即命中（而非仅最高档）；「未营销」筛选未达成任何阶段的企业。
+  // marketingStatusListById 缺省（未启用行业）时不做过滤。
+  const marketingFilterActive = Boolean(marketingStatusListById && filters.marketing.length);
   const marketingVisibleNames = useMemo(() => {
     if (!marketingFilterActive) return null;
     const wanted = new Set(filters.marketing);
     const matched = new Set();
     for (const company of data.companies) {
-      const status = marketingStatusById.get(company.id) || 'none';
-      if (wanted.has(status)) matched.add(normalize(company.name));
+      const achieved = marketingStatusListById.get(company.id) || [];
+      if (wanted.has('none') ? achieved.length === 0 : achieved.some((s) => wanted.has(s))) {
+        matched.add(normalize(company.name));
+      }
     }
     return matched;
-  }, [data.companies, marketingFilterActive, marketingStatusById, filters.marketing]);
+  }, [data.companies, marketingFilterActive, marketingStatusListById, filters.marketing]);
   const visibleCompanies = useMemo(() => {
     const query = normalize(filters.search);
-    return data.companies.filter((company) => {
-      if (filters.mode === 'listed' && !isListedCompany(company)) return false;
-      if (
-        activeIndustry &&
-        industryGroupFor(industryForCompany(company)) !== industryGroupFor(activeIndustry)
-      )
-        return false;
-      if (filters.tag.length && !mapTagMatches(company, filters.tag)) return false;
-      if (marketingVisibleNames && !marketingVisibleNames.has(normalize(company.name)))
-        return false;
-      const region = regionByName.get(normalize(company.name));
-      if (!region || !regionMatches(region, filters, cityFilter)) return false;
-      if (
-        query &&
-        ![company.name, company.sector, company.chain, company.coreTechnology].some((value) =>
-          normalize(value).includes(query),
-        )
-      )
-        return false;
-      return true;
-    });
-  }, [
-    activeIndustry,
-    data.companies,
-    filters,
-    cityFilter,
-    marketingVisibleNames,
-    regionByName,
-  ]);
+    // 分层标签、区域、上市模式、搜索逐项「与」叠加：任一条件不满足即隐藏，
+    // 因此同时点「行业腰部」和区域筛选时，两个条件会一起生效。
+    return data.companies.filter((company) =>
+      companyMatchesFilters(company, {
+        activeIndustry,
+        cityFilter,
+        filters,
+        marketingVisibleNames,
+        query,
+        region: regionByName.get(normalize(company.name)),
+      }),
+    );
+  }, [activeIndustry, data.companies, filters, cityFilter, marketingVisibleNames, regionByName]);
 
   const isDirectMunicipality = DIRECT_MUNICIPALITIES.has(filters.province);
 

@@ -1,0 +1,219 @@
+"""HTTP 服务端到端单测：起真实端口，走上传 → 覆盖 → 合并读取 → 删除全流程。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+
+import service as service_module
+from atlas_store import AtlasStore
+
+
+def make_payload(company_id, name="甲公司"):
+    return {
+        "data": {
+            "schemaVersion": 3,
+            "industry": "储能产业",
+            "companies": [{"id": company_id, "name": name, "chain": "电池与核心部件"}],
+            "relations": [{"from": "甲公司", "to": "乙公司", "relationType": "供应"}],
+        },
+        "details": {company_id: {"companyProfile": "简介"}},
+    }
+
+
+class AtlasServiceTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        db_path = Path(cls.tmp.name) / "atlas.db"
+        cls.store = AtlasStore(db_path)
+        service_module.AtlasServiceHandler.store = cls.store
+        # 用临时端口起真实服务，端到端验证。
+        cls.server = service_module.ThreadingHTTPServer(("127.0.0.1", 0), service_module.AtlasServiceHandler)
+        cls.server.daemon_threads = True
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.store.close()
+        cls.tmp.cleanup()
+
+    # ---- 请求小工具 -------------------------------------------------------
+
+    def request(self, method, path, body=None, headers=None):
+        request = urllib.request.Request(self.base + path, method=method, data=body)
+        for key, value in (headers or {}).items():
+            request.add_header(key, value)
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, response.read()
+        except urllib.error.HTTPError as failure:
+            return failure.code, failure.read()
+
+    def json_request(self, method, path, payload=None, headers=None):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        merged = {"Content-Type": "application/json; charset=utf-8"}
+        merged.update(headers or {})
+        status, raw = self.request(method, path, body, merged)
+        return status, json.loads(raw.decode("utf-8"))
+
+    # ---- 用例 -------------------------------------------------------------
+
+    def test_health_lists_industries(self):
+        status, payload = self.json_request("GET", "/api/health")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["status"], "ok")
+        codes = {item["code"] for item in payload["industries"]}
+        self.assertIn("storage", codes)
+        self.assertIn("compute", codes)
+
+    def test_upload_payload_read_delete_flow(self):
+        # 1. 上传原件
+        status, payload = self.json_request(
+            "PUT",
+            "/api/atlas/file?industry=storage&name=%E4%BC%81%E4%B8%9A%E4%BF%A1%E6%81%AF%E8%A1%A8.xlsx&kind=%E4%BC%81%E4%B8%9A%E4%BF%A1%E6%81%AF%E8%A1%A8",
+            None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        # PUT 无 body：json_request payload=None 时 body 为 None
+        self.assertEqual(status, 200)
+        file_id = payload["fileId"]
+        self.assertTrue(file_id >= 1)
+
+        # 2. 写解析数据
+        status, payload = self.json_request(
+            "POST", f"/api/atlas/file/{file_id}/data", make_payload("es-1")
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["saved"])
+
+        # 3. 合并读取
+        status, merged = self.json_request("GET", "/api/atlas/data?industry=storage")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(merged["data"]["companies"]), 1)
+        self.assertEqual(merged["details"]["es-1"]["companyProfile"], "简介")
+        self.assertEqual(merged["files"][0]["companyCount"], 1)
+
+        # 4. 文件清单
+        status, files = self.json_request("GET", "/api/atlas/files?industry=storage")
+        self.assertEqual(status, 200)
+        self.assertEqual(files["files"][0]["fileName"], "企业信息表.xlsx")
+
+        # 5. 下载原件
+        status, raw = self.request("GET", f"/api/atlas/file/{file_id}/content")
+        self.assertEqual(status, 200)
+        self.assertEqual(raw, b"")
+
+        # 6. 删除：删光后应返回空数据（cleared），而不是 data=None
+        status, payload = self.json_request("DELETE", f"/api/atlas/file/{file_id}")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["cleared"])
+        self.assertEqual(payload["remainingFiles"], 0)
+        status, merged = self.json_request("GET", "/api/atlas/data?industry=storage")
+        self.assertEqual(status, 200)
+        self.assertTrue(merged["cleared"])
+        self.assertEqual(merged["data"]["companies"], [])
+        self.assertEqual(merged["data"]["relations"], [])
+
+    def test_delete_one_of_two_files_keeps_other(self):
+        # 企业信息表 + 关系表；删企业信息表后关系表仍在，但企业清空。
+        _, company_file = self.json_request(
+            "PUT", "/api/atlas/file?industry=power&name=company.xlsx", None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        self.json_request("PUT", "/api/atlas/file?industry=power&name=relation.xlsx", None,
+                          {"Content-Type": "application/octet-stream"})
+        _, files = self.json_request("GET", "/api/atlas/files?industry=power")
+        relation_id = [f["id"] for f in files["files"] if f["fileName"] == "relation.xlsx"][0]
+        self.json_request(
+            "POST", f"/api/atlas/file/{company_file['fileId']}/data", make_payload("pw-1")
+        )
+        self.json_request(
+            "POST",
+            f"/api/atlas/file/{relation_id}/data",
+            {
+                "data": {
+                    "schemaVersion": 3,
+                    "companies": [],
+                    "relations": [{"from": "A", "to": "B", "relationType": "供应"}],
+                },
+                "details": {},
+            },
+        )
+        status, payload = self.json_request("DELETE", f"/api/atlas/file/{company_file['fileId']}")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["remainingFiles"], 1)
+        self.assertEqual(payload["companyCount"], 0)
+        self.assertFalse(payload["cleared"])
+        _, merged = self.json_request("GET", "/api/atlas/data?industry=power")
+        self.assertEqual(merged["data"]["companies"], [])
+        self.assertEqual(len(merged["data"]["relations"]), 1)
+
+    def test_same_name_overwrite_via_http(self):
+        status, first = self.json_request(
+            "PUT",
+            "/api/atlas/file?industry=compute&name=a.xlsx",
+            None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        self.json_request("POST", f"/api/atlas/file/{first['fileId']}/data", make_payload("cp-1", "旧"))
+        status, second = self.json_request(
+            "PUT",
+            "/api/atlas/file?industry=compute&name=a.xlsx",
+            None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(second["fileId"] > 0, True)
+        self.assertNotEqual(
+            second["fileId"], first["fileId"], "AUTOINCREMENT 下同名覆盖会产生新行 id，属预期"
+        )
+        self.json_request("POST", f"/api/atlas/file/{second['fileId']}/data", make_payload("cp-2", "新"))
+        _, merged = self.json_request("GET", "/api/atlas/data?industry=compute")
+        ids = [company["id"] for company in merged["data"]["companies"]]
+        self.assertEqual(ids, ["cp-2"])
+
+    def test_delete_group_via_http(self):
+        self.json_request("PUT", "/api/atlas/file?industry=biomed&name=g1.xlsx", None, {"Content-Type": "application/octet-stream"})
+        self.json_request("PUT", "/api/atlas/file?industry=biomed&name=g2.xlsx", None, {"Content-Type": "application/octet-stream"})
+        status, payload = self.json_request("DELETE", "/api/atlas/group?industry=biomed")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["deleted"], 2)
+        _, merged = self.json_request("GET", "/api/atlas/data?industry=biomed")
+        self.assertIsNone(merged["data"])
+
+    def test_unknown_path_returns_404(self):
+        status, payload = self.json_request("GET", "/api/nothing")
+        self.assertEqual(status, 404)
+        self.assertIn("error", payload)
+
+    def test_missing_params_return_400(self):
+        status, payload = self.json_request("GET", "/api/atlas/data")
+        self.assertEqual(status, 400)
+        status, payload = self.json_request("PUT", "/api/atlas/file", None, {"Content-Type": "application/octet-stream"})
+        self.assertEqual(status, 400)
+
+    def test_payload_validation(self):
+        _, uploaded = self.json_request(
+            "PUT", "/api/atlas/file?industry=ai&name=b.xlsx", None, {"Content-Type": "application/octet-stream"}
+        )
+        status, payload = self.json_request("POST", f"/api/atlas/file/{uploaded['fileId']}/data", {"nope": 1})
+        self.assertEqual(status, 400)
+        status, _ = self.request(
+            "POST",
+            f"/api/atlas/file/{uploaded['fileId']}/data",
+            b"not-json",
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

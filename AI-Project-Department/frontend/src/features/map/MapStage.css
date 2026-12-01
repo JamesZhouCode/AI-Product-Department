@@ -216,6 +216,39 @@
   background: var(--orange);
   box-shadow: 0 0 0 3px rgba(237, 134, 29, 0.09);
 }
+.legend-dot.legend-dot-unmarketed {
+  background: #9aa7b2;
+  box-shadow: 0 0 0 3px rgba(154, 167, 178, 0.1);
+}
+/* 营销旗图例：旗杆 + 右向三角旗面，按 --flag-color 染色（与地图插旗同形） */
+.legend-flag {
+  position: relative;
+  width: 13px;
+  height: 14px;
+  flex: 0 0 13px;
+  display: inline-block;
+}
+.legend-flag::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 14px;
+  border-radius: 1px;
+  background: #5b7a90;
+}
+.legend-flag::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0;
+  width: 0;
+  height: 0;
+  border-left: 9px solid var(--flag-color, #3b82c4);
+  border-top: 4.5px solid transparent;
+  border-bottom: 4.5px solid transparent;
+}
 .map-legend {
   display: flex;
   flex-direction: column;

@@ -358,7 +358,7 @@ test('规范化条目带信号标签，聚合结果按三类信号分栏返回',
 
 /* ---------------- 本周总结 ---------------- */
 
-test('本周总结在情绪判断之外补充抓取内容归纳', () => {
+test('本周总结给出事实研判并补充抓取内容归纳', () => {
   const items = [
     normalizeItem({
       title: '安徽省发改委关于独立储能容量电价的通知',
@@ -384,8 +384,12 @@ test('本周总结在情绪判断之外补充抓取内容归纳', () => {
     ],
     rawCount: 3,
   });
-  assert.ok(digest.headline.includes('情绪'), 'headline 仍是行业情绪判断');
-  assert.ok(digest.lead.includes('情绪指数'), 'lead 仍是情绪口径说明');
+  assert.ok(!digest.headline.includes('情绪'), 'headline 不再包含情绪判断');
+  assert.ok(!digest.lead.includes('情绪指数'), 'lead 不再包含情绪指数口径说明');
+  assert.ok(
+    digest.lead.includes('甲源') && digest.lead.includes('乙源'),
+    'lead 保留各来源条数描述',
+  );
   assert.equal(digest.contentSummary, digest.newsSummary.overview, 'contentSummary 保留为总述文案');
 
   // 抓取内容总结：一段叙述性总述
@@ -493,48 +497,61 @@ test('企业近况快照结构合法，且企业名都能在链上找到', () =>
 
 /* ---------------- 页面结构约束 ---------------- */
 
-test('本周研判改名为本周总结，重点舆情不再标注排序口径', () => {
-  assert.ok(pageSource.includes('本周总结'), '「一句话研判」应改名为「本周总结」');
+test('本周研判为总结 + 主题分布 + 舆情企业，旧模块全部下线', () => {
   assert.ok(!pageSource.includes('一句话研判'), '不应再残留旧文案');
-  // 本周总结 = 情绪判断 + 抓取内容总结两段，后者渲染 newsSummary 的总述与主线要点。
-  assert.ok(pageSource.includes('情绪判断'), '本周总结应显式标注情绪判断');
-  assert.ok(pageSource.includes('抓取内容总结'), '本周总结应含抓取内容总结小节');
-  assert.ok(pageSource.includes('newsSummary'), '抓取内容总结应消费 newsSummary');
-  assert.ok(pageSource.includes('newsSummary.overview'), '应渲染抓取内容总述');
-  assert.ok(pageSource.includes('newsSummary.points'), '应渲染分主线要点');
-  assert.ok(pageSource.includes('brief-digest-lead'), '要点应给出可跳原文的代表报道');
-  assert.ok(!pageSource.includes('按影响力排序'), '重点舆情标题应去掉「按影响力排序」');
+  assert.ok(!pageSource.includes('情绪判断'), '本周总结不再标注情绪判断');
+  assert.ok(!pageSource.includes('>本周总结<'), '「本周总结」标签文字应去除');
+  // 已下线模块：抓取内容总结 / 行业情绪指数 / 重点关注企业 / 技术与产品信号。
+  assert.ok(!pageSource.includes('抓取内容总结'), '抓取内容总结模块应下线');
+  assert.ok(!pageSource.includes('newsSummary.overview'), '不应再渲染抓取总述');
+  assert.ok(!pageSource.includes('行业情绪指数'), '行业情绪指数应下线');
+  assert.ok(!pageSource.includes('重点关注企业'), '重点关注企业模块应下线');
+  assert.ok(!pageSource.includes('02 / SIGNAL DESK'), '技术与产品信号模块应并入技术产品维度');
+  assert.ok(!pageSource.includes('按影响力排序'), '不应残留「按影响力排序」');
+  // 舆情涉及产业链上的企业：企业 chips 板块。
+  assert.ok(pageSource.includes('舆情涉及产业链上的企业'), '应展示舆情涉及的链上企业');
+  assert.ok(pageSource.includes('company-chip'), '企业应以 chips 形式展示');
+  // 八个资讯维度版面：左一句话总结 / 右新闻列表，底部内容小结。
+  assert.ok(pageSource.includes('DimensionBlock'), '应提供统一的维度版块');
+  assert.ok(pageSource.includes('READOUT_DIMENSIONS'), '应声明八个资讯维度');
+  assert.ok(pageSource.includes('dimensionRecap'), '每个维度底部应聚合内容小结');
+  assert.ok(pageSource.includes('dimension-recap'), '内容小结应有独立样式容器');
+  assert.ok(pageSource.includes('内容小结'), '内容小结应有可见标签');
+  for (const label of [
+    '政策机制',
+    '招投标',
+    '安全风险',
+    '价格成本',
+    '出海海外',
+    '产能项目',
+    '企业动态',
+    '技术产品',
+  ]) {
+    assert.ok(pageSource.includes(`label: '${label}'`), `维度应包含「${label}」`);
+  }
+  // 「上市企业观察」在无舆情行业（链驱动回落分支与通用行业分支）作为维度标题复用。
+  assert.ok(countOf(pageSource, '上市企业观察') >= 1, '观察维度应复用该标题');
 });
 
-/** 统计子串出现次数：通用兼容分支（非储能行业）仍保留原版式，因此按出现次数断言。 */
+/** 统计子串出现次数。 */
 function countOf(source, text) {
   return source.split(text).length - 1;
 }
 
-test('已下线的三个链上模块不再出现在储能周报里', () => {
-  // 「链上可以挖掘的信息」只在通用兼容分支里保留一次；储能分支已下线。
-  assert.equal(countOf(pageSource, '链上可以挖掘的信息'), 1);
+test('已下线的旧模块不再出现在任何行业周报里', () => {
+  // 通用行业分支也改为储能同款版式，旧的四个面板模块全部下线。
+  assert.equal(countOf(pageSource, '链上可以挖掘的信息'), 0);
   assert.equal(countOf(pageSource, '一级环节与梯队扫描'), 0);
   assert.equal(countOf(pageSource, '链上印证'), 0);
+  assert.equal(countOf(pageSource, '02 / COMPANY WATCH'), 0);
+  assert.equal(countOf(pageSource, '03 / CHAIN SCAN'), 0);
+  assert.equal(countOf(pageSource, '05 / NEXT MOVES'), 0);
 });
 
-test('三栏聚焦与信号栏都提供展开按钮', () => {
+test('维度版块提供统一的展开按钮，置于右上角且文案为「更多」', () => {
   assert.ok(pageSource.includes('MoreButton'), '应提供统一的展开/收起按钮');
-  assert.ok(/展开全部/.test(pageSource), '展开按钮文案应说明可展开全部条目');
-});
-
-test('重点关注企业模块：改名、置末、近况总结与添加关注企业', () => {
-  assert.ok(countOf(pageSource, '重点关注企业') >= 1, '应改名为「重点关注企业」');
-  // 「上市企业观察」只允许残留在通用兼容分支里。
-  assert.equal(countOf(pageSource, '上市企业观察'), 1, '储能分支不应再使用旧模块名');
-  assert.ok(!pageSource.includes('画像完整度优先'), '应去掉「画像完整度优先」字样');
-  assert.ok(pageSource.includes('添加关注企业'), '应提供「添加关注企业」入口');
-  assert.ok(pageSource.includes('近况分析'), '应提供「近况分析」按钮');
-  assert.ok(pageSource.includes('暂无'), '没有近况时应显示「暂无」');
-  // 「重点关注企业」要在「技术与产品信号」之后渲染（模块移到最后）。
-  const signalIndex = pageSource.indexOf('02 / SIGNAL DESK');
-  const watchIndex = pageSource.indexOf('03 / KEY COMPANIES');
-  assert.ok(signalIndex > 0 && watchIndex > signalIndex, '重点关注企业应排在技术与产品信号之后');
+  assert.ok(!/展开全部/.test(pageSource), '按钮文案应改为「更多」，不再使用「展开全部」');
+  assert.ok(/更多/.test(pageSource), '收起态按钮文案应为「更多」');
 });
 
 test('近况分析仅使用本地快照与舆情库，不做运行时联网', () => {

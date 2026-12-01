@@ -1,4 +1,5 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { toggleTagSelection } from './mapTags';
 import { DIRECT_MUNICIPALITIES, useMapFilterData } from './useMapFilterData';
 
 const INITIAL_FILTERS = {
@@ -15,7 +16,7 @@ const INITIAL_FILTERS = {
 export function useWorkspaceFilters({
   activeIndustry,
   data,
-  marketingStatusById,
+  marketingStatusListById,
   onClearSelection,
   shanghaiDistricts,
 }) {
@@ -24,21 +25,24 @@ export function useWorkspaceFilters({
     activeIndustry,
     data,
     filters,
-    marketingStatusById,
+    marketingStatusListById,
     shanghaiDistricts,
   });
 
+  // 搜索防抖：每敲一个字都会触发 2416 家企业全量过滤 + 全部地图 feature 重建 + setData，
+  // 250ms 防抖让连续输入只计算一次。输入框本身在 MapFilterRail 内维护本地草稿态，
+  // 打字回显不受防抖影响。
+  const searchTimerRef = useRef(null);
+  useEffect(() => () => window.clearTimeout(searchTimerRef.current), []);
   const onSearchChange = useCallback((search) => {
-    setFilters((current) => ({ ...current, search }));
+    window.clearTimeout(searchTimerRef.current);
+    searchTimerRef.current = window.setTimeout(() => {
+      setFilters((current) => ({ ...current, search }));
+    }, 250);
   }, []);
   const onTagChange = useCallback(
     (tag) => {
-      setFilters((current) => ({
-        ...current,
-        tag: current.tag.includes(tag)
-          ? current.tag.filter((item) => item !== tag)
-          : [...current.tag, tag],
-      }));
+      setFilters((current) => ({ ...current, tag: toggleTagSelection(current.tag, tag) }));
       onClearSelection();
     },
     [onClearSelection],
@@ -96,7 +100,9 @@ export function useWorkspaceFilters({
     }));
   }, []);
   const resetChainFilters = useCallback(() => {
-    setFilters((current) => ({ ...current, search: '', tag: [] }));
+    // 切产业链时四个下拉全部复位：营销进度依赖该产业的营销表，旧选择在新产业里
+    // 很可能没有任何企业命中，留着会把整张地图筛空。
+    setFilters((current) => ({ ...current, search: '', tag: [], marketing: [] }));
   }, []);
 
   const activeFilterCount =

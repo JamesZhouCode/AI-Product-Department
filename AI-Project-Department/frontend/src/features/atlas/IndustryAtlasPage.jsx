@@ -115,13 +115,10 @@ function AtlasStageCard({ group, selectedNodeId, showCompanies, onOpen, onOpenCo
 }
 
 function AtlasStageRow({ groups, selectedNodeId, showCompanies, onOpen, onOpenCompany }) {
-  // 列数跟随二级链数量（集成电路 6、储能产业 7、生物医药 4…），
-  // 否则多出的链会被硬编码的 6 列挤到第二行。
+  // 列数 = 一级环节数量（集成电路 6、储能 7、生物医药 4…），全部并排一行；
+  // 宽度由 CSS 等分，不做最小宽度限制，窄屏只压缩列宽而不横向溢出。
   return (
-    <div
-      className="ic-atlas-stage-row"
-      style={{ gridTemplateColumns: `repeat(${groups.length}, minmax(0, 1fr))` }}
-    >
+    <div className="ic-atlas-stage-row" style={{ '--atlas-cols': groups.length }}>
       {groups.map((group) => (
         <AtlasStageCard
           key={group.id}
@@ -228,6 +225,7 @@ export default function IndustryAtlasPage({
   focusLevel2,
   onViewAnalysis,
   followed,
+  regionScope,
 }) {
   const model = useMemo(
     () => buildIndustryAtlasModel(data, selectedIndustry),
@@ -302,10 +300,30 @@ export default function IndustryAtlasPage({
 
   return (
     <main className="ic-atlas-page">
+      {regionScope?.scope && (
+        <div className="ic-atlas-region-notice" role="status">
+          <b>区域筛选：{regionScope.scope}</b>
+          <span>
+            仅展示该区域企业 <b>{regionScope.matched}</b> 家 / 共 {regionScope.total} 家
+          </span>
+          {regionScope.missingScope ? (
+            <em className="is-warning">当前数据源缺少「省」字段，无法按区域判断，已展示全部企业</em>
+          ) : (
+            regionScope.unknown > 0 && (
+              <em className="is-warning">
+                有 {regionScope.unknown} 家企业省份数据缺失，无法判断所属区域，未纳入本次筛选
+              </em>
+            )
+          )}
+          {regionScope.matched === 0 && !regionScope.missingScope && <em>该区域暂无可展示企业</em>}
+        </div>
+      )}
       <header className="ic-atlas-toolbar">
         <div className="ic-atlas-toolbar-summary">
           <b>{model.totalCompanies}</b> 家企业：
-          {model.positionCounts.upstream + model.positionCounts.midstream + model.positionCounts.downstream >
+          {model.positionCounts.upstream +
+            model.positionCounts.midstream +
+            model.positionCounts.downstream >
           0 ? (
             <>
               上游 <b>{model.positionCounts.upstream}</b>，中游{' '}
@@ -333,11 +351,7 @@ export default function IndustryAtlasPage({
       </header>
       <section className="ic-atlas-graph-shell">
         <div className="ic-atlas-graph-scroll">
-          <div
-            className="ic-atlas-graph"
-            // 每列至少 180px，列数随二级链数量变化，窄屏时横向滚动而不是压缩卡片。
-            style={{ minWidth: `${Math.max(1080, model.secondary.length * 180)}px` }}
-          >
+          <div className="ic-atlas-graph">
             <AtlasStageRow
               groups={model.secondary}
               selectedNodeId={selectedNodeId}

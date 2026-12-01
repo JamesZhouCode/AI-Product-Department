@@ -1,17 +1,20 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import maplibregl from 'maplibre-gl';
 import { Protocol as PmtilesProtocol } from 'pmtiles';
-import { buildMapStyle } from '../../mapStyle';
+import { buildMapStyle, companiesSourceDef, companyLayerDefs, overlapLayers } from '../../mapStyle';
 import { relationFeature } from './mapFeatures';
 import { normalize } from '../../shared/text';
 import {
   COMPANY_INTERACTIVE_MAP_LAYERS,
+  COMPANY_SOURCE_LAYER_IDS,
   CURSOR_MAP_LAYERS,
   INTERACTIVE_MAP_LAYERS,
   MAP_LAYER_IDS,
   MAP_SOURCE_IDS,
   OVERLAP_INTERACTIVE_MAP_LAYERS,
+  OVERLAP_LAYER_IDS,
 } from './mapLayers';
+import { provinceShortName } from './regionScope';
 
 function markerImageData(kind) {
   const canvas = document.createElement('canvas');
@@ -42,6 +45,16 @@ function markerImageData(kind) {
     context.lineTo(13, 23);
     context.lineTo(26, 9);
     context.stroke();
+  } else if (kind === 'flag') {
+    // 营销插旗：旗杆 + 三角旗面。SDF 图标注册，运行时按营销状态 icon-color 染色。
+    // 旗形整体略偏左下，配合 icon-anchor: bottom-left 旗杆底端正好落在企业点位上。
+    context.fillRect(5, 2, 3.6, 28);
+    context.beginPath();
+    context.moveTo(8.6, 3);
+    context.lineTo(28, 9.5);
+    context.lineTo(8.6, 16);
+    context.closePath();
+    context.fill();
   } else {
     context.beginPath();
     context.moveTo(16, 2);
@@ -68,6 +81,7 @@ function registerBankMarkerImages(map) {
     ['contacted-check', 'check'],
     ['bank-badge', 'bank'],
     ['credit-shield', 'credit'],
+    ['marketing-flag', 'flag'],
   ].forEach(([name, kind]) => {
     if (!map.hasImage(name))
       map.addImage(name, markerImageData(kind), { sdf: true, pixelRatio: 2 });
@@ -168,22 +182,54 @@ function ensurePmtilesProtocol() {
   pmtilesRegistered = true;
 }
 
+// companies 数据源重建（聚合模式切换）：移除挂在 companies 源上的全部图层与源，
+// 按新聚合开关重建，再按原顺序回填图层。同坐标气泡的 minzoom 一并调整：
+// 聚合模式 z9 起（低层级由聚合圈兜底）；不聚合模式 z3 起全程显示，
+// 否则同坐标企业在低层级会既不进聚合圈也不进点位图层，出现空白。
+function rebuildCompanyLayers(map, clusterCompanies) {
+  // 必须用 companyLayerDefs 工厂按当前聚合模式重新生成图层定义：
+  // 样式是首次渲染（进入页面时的行业）建的，直接复用 map.getStyle() 里的旧定义
+  // 会让切进营销行业后的点位沿用旧配色（如非营销模式的产业链环节分色）。
+  const companyLayerDefsForMode = companyLayerDefs(clusterCompanies);
+  for (const id of [...COMPANY_SOURCE_LAYER_IDS, ...OVERLAP_LAYER_IDS]) {
+    if (map.getLayer(id)) map.removeLayer(id);
+  }
+  if (map.getSource(MAP_SOURCE_IDS.companies)) map.removeSource(MAP_SOURCE_IDS.companies);
+  map.addSource(MAP_SOURCE_IDS.companies, companiesSourceDef(clusterCompanies));
+  for (const def of companyLayerDefsForMode) map.addLayer(def);
+  for (const def of overlapLayers(clusterCompanies ? 9 : 3)) map.addLayer(def);
+}
+
 export function useMapController({
   activeTab,
   isMapFullscreen,
   districtName,
+  provinceName,
+  provinceRegions,
   shanghaiDistricts,
   data,
   visibleFeatures,
   overlapFeatures,
+  marketingFlagFeatures,
   relationsForSelected,
+  clusterCompanies = true,
   setSelectedName,
   setActiveRelation,
   setActiveOverlap,
 }) {
   const [mapReady, setMapReady] = useState(false);
   const mapRef = useRef(null);
-  const mapContainerRef = useRef(null);
+  // 容器节点用状态跟踪：落地页模式下 App 首次挂载时 MapWorkspace 尚未渲染，
+  // 普通 ref + 一次性 effect 会因 ref 为空被跳过且不再重试（地图永不创建）。
+  // 回调 ref 让容器真正挂载时触发 effect 重跑，完成地图初始化。
+  const [mapContainerNode, setMapContainerNode] = useState(null);
+  const mapContainerRef = useCallback((node) => {
+    setMapContainerNode(node);
+  }, []);
+  // 聚合模式跟踪：地图实例只创建一次，行业切换（营销开/关）后需要重建数据源。
+  const clusterCompaniesRef = useRef(clusterCompanies);
+  const visibleFeaturesRef = useRef(visibleFeatures);
+  const overlapFeaturesRef = useRef(overlapFeatures);
 
   useEffect(() => {
     if (activeTab !== 'map' || !mapRef.current) return undefined;
@@ -192,11 +238,11 @@ export function useMapController({
   }, [activeTab, isMapFullscreen, mapReady]);
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return undefined;
+    if (!mapContainerNode || mapRef.current) return undefined;
     ensurePmtilesProtocol();
     const map = new maplibregl.Map({
-      container: mapContainerRef.current,
-      style: buildMapStyle(),
+      container: mapContainerNode,
+      style: buildMapStyle({ clusterCompanies: clusterCompaniesRef.current }),
       center: [104, 38.2],
       zoom: 3.1,
       minZoom: 3.1,
@@ -211,7 +257,7 @@ export function useMapController({
     map.addControl(new ZoomToolbarControl(), 'bottom-right');
     map.addControl(new AttributionToggleControl(), 'bottom-right');
     map.on('styleimagemissing', (event) => {
-      if (['contacted-check', 'bank-badge', 'credit-shield'].includes(event.id))
+      if (['contacted-check', 'bank-badge', 'credit-shield', 'marketing-flag'].includes(event.id))
         registerBankMarkerImages(map);
     });
     map.on('load', () => {
@@ -289,7 +335,7 @@ export function useMapController({
     const resizeObserver = new ResizeObserver(() => {
       map.resize();
     });
-    resizeObserver.observe(mapContainerRef.current);
+    resizeObserver.observe(mapContainerNode);
     setTimeout(() => {
       map.resize();
     }, 0);
@@ -302,7 +348,7 @@ export function useMapController({
         delete window.__icMap;
       }
     };
-  }, [setActiveOverlap, setActiveRelation, setSelectedName]);
+  }, [mapContainerNode, setActiveOverlap, setActiveRelation, setSelectedName]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -313,15 +359,49 @@ export function useMapController({
     );
   }, [districtName, mapReady]);
 
+  // 顶栏区域切换：选中省后按底图短名过滤高亮图层（provinces.geojson 的 properties.name）。
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady || !map.getLayer(MAP_LAYER_IDS.provinceHighlightFill)) return;
+    const shortName = provinceShortName(provinceName);
+    map.setFilter(
+      MAP_LAYER_IDS.provinceHighlightFill,
+      shortName ? ['==', ['get', 'name'], shortName] : ['==', ['get', 'name'], '__none__'],
+    );
+  }, [provinceName, mapReady]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
+    // 聚合模式变化（行业切换导致营销开/关）：重建 companies 源与图层，再灌回当前数据。
+    if (clusterCompaniesRef.current === clusterCompanies) return;
+    clusterCompaniesRef.current = clusterCompanies;
+    rebuildCompanyLayers(map, clusterCompanies);
+    const companySource = map.getSource(MAP_SOURCE_IDS.companies);
+    if (companySource)
+      companySource.setData({ type: 'FeatureCollection', features: visibleFeaturesRef.current });
+    const overlapSource = map.getSource(MAP_SOURCE_IDS.companyOverlaps);
+    if (overlapSource)
+      overlapSource.setData({ type: 'FeatureCollection', features: overlapFeaturesRef.current });
+  }, [clusterCompanies, mapReady]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    visibleFeaturesRef.current = visibleFeatures;
+    overlapFeaturesRef.current = overlapFeatures;
     const companySource = map.getSource(MAP_SOURCE_IDS.companies);
     if (companySource)
       companySource.setData({ type: 'FeatureCollection', features: visibleFeatures });
     const overlapSource = map.getSource(MAP_SOURCE_IDS.companyOverlaps);
     if (overlapSource)
       overlapSource.setData({ type: 'FeatureCollection', features: overlapFeatures });
+    const flagSource = map.getSource(MAP_SOURCE_IDS.companyMarketingFlags);
+    if (flagSource)
+      flagSource.setData({
+        type: 'FeatureCollection',
+        features: marketingFlagFeatures,
+      });
     const locationByName = new Map(
       data.companies.map((company) => [normalize(company.name), company]),
     );
@@ -335,7 +415,39 @@ export function useMapController({
     const relationSource = map.getSource(MAP_SOURCE_IDS.relations);
     if (relationSource)
       relationSource.setData({ type: 'FeatureCollection', features: relationshipFeatures });
-  }, [data.companies, mapReady, overlapFeatures, relationsForSelected, visibleFeatures]);
+  }, [
+    data.companies,
+    mapReady,
+    marketingFlagFeatures,
+    overlapFeatures,
+    relationsForSelected,
+    visibleFeatures,
+  ]);
+
+  // 顶栏区域切换：聚焦到选中省份（按底图短名找省界要素）。
+  const focusProvince = (fullName) => {
+    const shortName = provinceShortName(fullName);
+    const feature = (provinceRegions || []).find((item) => item.properties?.name === shortName);
+    if (!feature || !mapRef.current) return;
+    const coordinates = [];
+    const collect = (value) => {
+      if (!Array.isArray(value)) return;
+      if (value.length >= 2 && typeof value[0] === 'number' && typeof value[1] === 'number')
+        coordinates.push(value);
+      else value.forEach(collect);
+    };
+    collect(feature.geometry?.coordinates);
+    if (!coordinates.length) return;
+    const lngs = coordinates.map(([lng]) => lng);
+    const lats = coordinates.map(([, lat]) => lat);
+    mapRef.current.fitBounds(
+      [
+        [Math.min(...lngs), Math.min(...lats)],
+        [Math.max(...lngs), Math.max(...lats)],
+      ],
+      { padding: 64, duration: 700, maxZoom: 9.5 },
+    );
+  };
 
   const focusDistrict = (name) => {
     const feature = shanghaiDistricts.find((item) => item.properties?.name === name);
@@ -360,5 +472,5 @@ export function useMapController({
     );
   };
 
-  return { mapContainerRef, mapReady, mapRef, focusDistrict };
+  return { mapContainerRef, mapReady, mapRef, focusDistrict, focusProvince };
 }

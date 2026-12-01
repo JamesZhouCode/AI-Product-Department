@@ -2112,5 +2112,4 @@ export const SEGMENT_FACTS_C = {
 };
 
 // 2026-10 新口径：二级环节「储能变流器 PCS」更名为「储能变流器」，新旧标签同指一个知识库。
-SEGMENT_FACTS_C['电池与核心部件|储能变流器'] =
-  SEGMENT_FACTS_C['电池与核心部件|储能变流器 PCS'];
+SEGMENT_FACTS_C['电池与核心部件|储能变流器'] = SEGMENT_FACTS_C['电池与核心部件|储能变流器 PCS'];

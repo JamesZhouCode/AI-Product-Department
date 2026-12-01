@@ -10,7 +10,7 @@ const outDir = path.resolve(
 mkdirSync(outDir, { recursive: true });
 const browser = await chromium.launch({ headless: true, channel: 'msedge' });
 const page = await browser.newPage({ viewport: { width: 1720, height: 960 } });
-// 预置营销事件：让阿里巴巴(广州)处于「有效营销」(engaged/绿) 状态，复现用户截图场景。
+// 预置营销事件：让阿里巴巴(广州)处于「有效营销」(account/绿) 状态，复现用户截图场景。
 await page.addInitScript(() => {
   window.localStorage.setItem(
     'industry-marketing-events-v3',

@@ -118,15 +118,12 @@ export default function CompanyRelationsPanel({ entity }) {
   if (failed || !entity) return null;
   if (!detail) return null;
 
-  const hasEquity = Boolean(
-    detail.controller || detail.topHolder || detail.shareholders?.length,
-  );
+  const hasEquity = Boolean(detail.controller || detail.topHolder || detail.shareholders?.length);
   const hasTrade = Boolean(detail.customers?.length || detail.suppliers?.length);
   if (!hasEquity && !hasTrade) return null;
 
   const holders = open ? detail.shareholders : (detail.shareholders || []).slice(0, 5);
-  const concentrationRisk =
-    (detail.customerCr5 ?? 0) >= 50 || (detail.supplierCr5 ?? 0) >= 50;
+  const concentrationRisk = (detail.customerCr5 ?? 0) >= 50 || (detail.supplierCr5 ?? 0) >= 50;
 
   return (
     <>
@@ -209,8 +206,8 @@ export default function CompanyRelationsPanel({ entity }) {
             side="s"
           />
           <p className="trade-note">
-            仅列交易金额最高的前 {Math.max(detail.customers.length, detail.suppliers.length, 1)} 家；
-            交易对手不在算力链清单内，故不进入链上关系图。
+            仅列交易金额最高的前 {Math.max(detail.customers.length, detail.suppliers.length, 1)}{' '}
+            家； 交易对手不在算力链清单内，故不进入链上关系图。
           </p>
         </div>
       )}

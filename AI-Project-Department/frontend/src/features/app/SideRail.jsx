@@ -62,7 +62,12 @@ const TOOLS = [
           strokeWidth="1.6"
           strokeLinejoin="round"
         />
-        <path d="M9 10.4h7M9 13.6h7M9 16.8h4.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        <path
+          d="M9 10.4h7M9 13.6h7M9 16.8h4.4"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+        />
       </svg>
     ),
   },
@@ -98,8 +103,6 @@ const TOOLS = [
     ),
   },
 ];
-
-const TOOLBOX_KEY = 'toolbox';
 
 export default function SideRail({ value = 'atlas', onChange }) {
   // 工具箱弹出面板：点击工具箱图标开合；点击面板外区域自动收起。

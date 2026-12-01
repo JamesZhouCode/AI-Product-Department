@@ -89,6 +89,28 @@
   background: #f7f9fb;
   border-color: #dfe7ed;
 }
+/* 企业资质行：高新技术 / 专精特新等，来自企业信息表 7 个「（是/否）」列。 */
+.qual-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+}
+.qual-row-label {
+  color: #7089a0;
+  font-size: 9px;
+  font-weight: 700;
+}
+.qual-chip {
+  padding: 3px 7px;
+  color: #7a4a12;
+  background: #fdf4e6;
+  border: 1px solid #f0dcbb;
+  border-radius: 4px;
+  font-size: 9px;
+  white-space: nowrap;
+}
 .tag-edit-button {
   margin-left: auto;
   padding: 4px 7px;
@@ -187,142 +209,87 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
-.visit-priority-card {
-  --priority-color: #1769e0;
-  --priority-soft: #f3f8ff;
-  --priority-line: #cfe0f5;
-  --priority-ink: #245b9c;
+.company-profile-card {
   margin-top: 15px;
   padding: 12px;
-  background: linear-gradient(145deg, #ffffff 0%, var(--priority-soft) 100%);
-  border: 1px solid var(--priority-line);
+  background: linear-gradient(145deg, #ffffff 0%, #f3f8ff 100%);
+  border: 1px solid #cfe0f5;
   border-radius: 8px;
   box-shadow: 0 6px 18px rgba(31, 63, 88, 0.08);
 }
-.visit-priority-card.priority-high {
-  --priority-color: #d4573c;
-  --priority-soft: #fff7f2;
-  --priority-line: #f0d6ca;
-  --priority-ink: #a14731;
-}
-.visit-priority-card.priority-medium {
-  --priority-color: #d58928;
-  --priority-soft: #fffaf1;
-  --priority-line: #efdfbd;
-  --priority-ink: #98631d;
-}
-.visit-priority-card.priority-pending {
-  --priority-color: #8797a5;
-  --priority-soft: #f7f9fb;
-  --priority-line: #dfe7ed;
-  --priority-ink: #637789;
-}
-.visit-priority-head {
+.company-profile-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
 }
-.visit-priority-heading {
+.company-profile-heading {
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.visit-priority-heading strong {
+.company-profile-heading strong {
   color: var(--ink);
   font-size: 12px;
   letter-spacing: -0.02em;
 }
-.visit-priority-score {
-  display: flex;
-  align-items: baseline;
-  gap: 2px;
-  color: #91a0ad;
-  white-space: nowrap;
-}
-.visit-priority-score-value {
-  color: var(--priority-ink);
-  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
-  font-size: 28px;
-  line-height: 0.9;
-  letter-spacing: -0.06em;
-}
-.visit-priority-score span {
-  font-size: 8px;
-}
-.visit-priority-meter {
-  height: 6px;
-  margin-top: 11px;
-  overflow: hidden;
-  background: rgba(135, 151, 165, 0.14);
-  border-radius: 99px;
-}
-.visit-priority-meter span {
-  display: block;
-  height: 100%;
-  min-width: 7px;
-  background: var(--priority-color);
-  border-radius: inherit;
-  transition: width 0.25s ease;
-}
-.visit-priority-summary {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-}
-.visit-priority-summary b {
-  color: var(--priority-ink);
-  font-size: 10px;
-}
-.visit-priority-summary span {
-  min-width: 0;
+.company-profile-head small {
   color: #8a9aa8;
   font-size: 8px;
-  text-align: right;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
 }
-.visit-priority-factors {
+.company-profile-list {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
+  gap: 9px;
   margin-top: 11px;
 }
-.visit-priority-factors > div {
+.company-profile-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr);
+  gap: 5px 8px;
+  align-items: start;
+}
+.company-profile-label {
+  padding-top: 1px;
+  color: #245b9c;
+  font-size: 9px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.company-profile-value {
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 8px;
-  background: rgba(255, 255, 255, 0.68);
-  border: 1px solid rgba(151, 171, 188, 0.25);
-  border-radius: 5px;
-}
-.visit-priority-factors span {
-  color: #7890a1;
-  font-size: 8px;
-}
-.visit-priority-factors strong {
-  color: var(--ink);
-  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
-  font-size: 18px;
-  line-height: 1;
-}
-.visit-priority-factors small {
-  min-height: 20px;
+  color: #3b5368;
+  font-size: 9.5px;
+  line-height: 1.55;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
   overflow: hidden;
-  color: #8798a5;
-  font-size: 8px;
-  line-height: 1.35;
-  text-overflow: ellipsis;
 }
-.visit-priority-note {
-  margin: 9px 0 0;
-  color: #98a6b1;
-  font-size: 8px;
-  line-height: 1.35;
+.company-profile-value.is-expanded {
+  display: block;
+  overflow: visible;
+}
+.company-profile-value em {
+  color: #9aa8b4;
+  font-style: normal;
+}
+.company-profile-toggle {
+  grid-column: 2;
+  justify-self: start;
+  padding: 0;
+  color: #1a63b8;
+  font-size: 9px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.company-profile-toggle:hover {
+  text-decoration: underline;
 }
 .detail-location-note {
   margin: 8px 0 0;
@@ -354,28 +321,6 @@
   font-weight: 560;
   overflow-wrap: anywhere;
   word-break: break-word;
-}
-.bank-relation-field {
-  min-width: 0;
-}
-.bank-relation-select {
-  width: 100%;
-  height: 28px;
-  padding: 0 7px;
-  color: #31566f;
-  background: #f7fbff;
-  border: 1px solid #c9dcf3;
-  border-radius: 5px;
-  outline: 0;
-  font-size: 10px;
-}
-.bank-relation-select:hover {
-  border-color: #a9c8ed;
-  background: #ffffff;
-}
-.bank-relation-select:focus {
-  border-color: #79aeee;
-  box-shadow: 0 0 0 3px rgba(23, 105, 224, 0.08);
 }
 .detail-section {
   margin-top: 21px;
@@ -812,4 +757,132 @@
   color: #93a3b1;
   font-size: 8.5px;
   line-height: 1.55;
+}
+
+/* 股东信息：前 10 大股东，按持股比例排序；地图关系线不画股东数据。 */
+.shareholders-card {
+  margin-top: 12px;
+  padding: 12px;
+  background: linear-gradient(145deg, #ffffff 0%, #f6f9fc 100%);
+  border: 1px solid #d7e2ec;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(31, 63, 88, 0.06);
+}
+.shareholders-list {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.shareholder-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 6px;
+  background: rgba(255, 255, 255, 0.86);
+  border: 1px solid #e4ecf3;
+  border-radius: 6px;
+}
+.shareholder-rank {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  display: grid;
+  place-items: center;
+  background: #eef4fb;
+  color: #4a7ab0;
+  font-size: 9px;
+  font-weight: 700;
+  border-radius: 4px;
+}
+.shareholder-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shareholder-body b {
+  color: var(--ink);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.shareholder-body small {
+  color: #7f93a4;
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
+/* 资本市场波动（上传的资本市场波动表）：营销记录之上的事件列表 */
+.capital-market-card {
+  margin-top: 12px;
+  padding: 12px;
+  background: linear-gradient(145deg, #ffffff 0%, #f5f9fd 100%);
+  border: 1px solid #d7e2ec;
+  border-left: 3px solid #1769e0;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(31, 63, 88, 0.06);
+}
+.capital-market-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.capital-market-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid #e4ecf3;
+  border-radius: 6px;
+}
+.capital-market-type {
+  flex: none;
+  min-width: 46px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(23, 105, 224, 0.1);
+  color: #1769e0;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+.capital-market-body {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.capital-market-body b {
+  color: #24384a;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.capital-market-body small {
+  color: #7b8b9a;
+  font-size: 10px;
+}
+
+/* 参与重大项目（上传的项目信息表）：与资本卡片同构，用暖色条区分 */
+.major-project-card {
+  margin-top: 12px;
+  padding: 12px;
+  background: linear-gradient(145deg, #ffffff 0%, #fdf7ef 100%);
+  border: 1px solid #ecdfcc;
+  border-left: 3px solid #ba7517;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(88, 63, 31, 0.06);
+}
+.major-project-type {
+  flex: none;
+  min-width: 46px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(186, 117, 23, 0.12);
+  color: #9a5f10;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
 }

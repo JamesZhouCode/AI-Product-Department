@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import './MapFilterRail.css';
 import { isListedCompany } from './mapTags';
 
@@ -26,9 +27,7 @@ export default function MapFilterRail({
   data,
   filters,
   marketingEnabled,
-  marketingStatusColors,
-  onMarketingChange,
-  onMarketingReset,
+  marketingStats,
   onSearchChange,
   activeFilterCount,
   onClearFilters,
@@ -41,27 +40,31 @@ export default function MapFilterRail({
   onCityChange,
   onDistrictChange,
   onFocusDistrict,
-  onBankImport,
 }) {
   const listedCompanyCount = data.companies.filter(isListedCompany).length;
-  // 快捷筛选：全部企业 / 已营销 / 未营销 / 商机跟进 / 已合作。
-  const quickMarketingFilters = marketingEnabled
-    ? [
-        { key: 'all', label: '全部企业', statuses: [] },
-        { key: 'marketed', label: '已营销', statuses: ['touched', 'engaged', 'opportunity', 'partner'] },
-        { key: 'unmarketed', label: '未营销', statuses: ['none'] },
-        { key: 'opportunity', label: '商机跟进', statuses: ['opportunity'] },
-        { key: 'partner', label: '已合作', statuses: ['partner'] },
-      ]
-    : [];
+  const coveragePercent = marketingStats ? Math.round(marketingStats.coverage * 100) : 0;
+  // 覆盖率不足 1% 但有已营销企业时显示「<1%」，避免四舍五入成 0% 被误读为没有数据。
+  const coverageLabel =
+    marketingStats && marketingStats.marketed > 0 && coveragePercent === 0
+      ? '<1'
+      : `${coveragePercent}`;
+  // 搜索框本地草稿态：onSearchChange 带 250ms 防抖（filters.search 延迟更新），
+  // 直接用 filters.search 作受控值会导致打字丢字，这里立即回显、外部清空时同步。
+  const [searchDraft, setSearchDraft] = useState(filters.search);
+  useEffect(() => {
+    setSearchDraft(filters.search);
+  }, [filters.search]);
 
   return (
     <aside className="left-rail">
       <label className="search-box">
         <span>⌕</span>
         <input
-          value={filters.search}
-          onChange={(event) => onSearchChange(event.target.value)}
+          value={searchDraft}
+          onChange={(event) => {
+            setSearchDraft(event.target.value);
+            onSearchChange(event.target.value);
+          }}
           placeholder="搜索企业、环节、技术"
         />
         <kbd>⌘ K</kbd>
@@ -118,67 +121,32 @@ export default function MapFilterRail({
           disabled={!filters.province || (!isDirectMunicipality && !filters.city)}
         />
       </div>
-      {marketingEnabled && marketingStatusColors && (
-        <div className="filter-section filter-marketing">
+      {marketingEnabled && marketingStats && (
+        <div className="filter-section marketing-stats-card" aria-label="营销统计">
           <div className="filter-section-title">
-            <b>营销状态</b>
-            {filters.marketing.length ? (
-              <button className="filter-reset" onClick={onMarketingReset}>
-                全部状态
-              </button>
-            ) : (
-              <span>全部状态</span>
-            )}
+            <b>营销统计</b>
+            <span>随筛选联动</span>
           </div>
-          <div className="marketing-quick-row" role="group" aria-label="营销状态快捷筛选">
-            {quickMarketingFilters.map((quick) => {
-              const active =
-                quick.statuses.length === filters.marketing.length &&
-                quick.statuses.every((status) => filters.marketing.includes(status));
-              return (
-                <button
-                  key={quick.key}
-                  className={active ? 'active' : ''}
-                  onClick={() => {
-                    // 快捷筛选：先清空再按需逐个加入（复用多选切换逻辑）。
-                    onMarketingReset();
-                    quick.statuses.forEach((status) => onMarketingChange(status));
-                  }}
-                >
-                  {quick.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="marketing-status-row" role="group" aria-label="营销状态多选">
-            {marketingStatusColors.map((status) => {
-              const active = filters.marketing.includes(status.key);
-              return (
-                <button
-                  key={status.key}
-                  className={`marketing-chip ${active ? 'active' : ''}`}
-                  style={{ '--chip-color': status.color }}
-                  aria-pressed={active}
-                  onClick={() => onMarketingChange(status.key)}
-                >
-                  <i aria-hidden="true" />
-                  {status.label}
-                </button>
-              );
-            })}
+          <div className="marketing-stats-grid">
+            <div className="stat">
+              <span>企业总数</span>
+              <b>{marketingStats.total.toLocaleString('zh-CN')}</b>
+            </div>
+            <div className="stat">
+              <span>已营销</span>
+              <b className="marketed">{marketingStats.marketed.toLocaleString('zh-CN')}</b>
+            </div>
+            <div className="stat">
+              <span>未营销</span>
+              <b>{marketingStats.unmarketed.toLocaleString('zh-CN')}</b>
+            </div>
+            <div className="stat">
+              <span>营销覆盖率</span>
+              <b className="coverage">{coverageLabel}%</b>
+            </div>
           </div>
         </div>
       )}
-      <div className="import-card">
-        <div>
-          <b>导入银行内部数据</b>
-          <p>Excel · 客户 / 授信标识</p>
-        </div>
-        <label className="import-button">
-          导入
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={onBankImport} />
-        </label>
-      </div>
     </aside>
   );
 }

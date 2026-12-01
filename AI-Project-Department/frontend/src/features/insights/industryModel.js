@@ -157,15 +157,16 @@ function classificationEntriesFor(company) {
   return [{ chain: secondaryFieldFor(company), sector: company.sector || '' }];
 }
 
-function secondaryDefinitionsFor(industry) {
-  return chainPaletteFor(industry).map((group) => ({
+function secondaryDefinitionsFor(industry, paletteOverride) {
+  const groups = paletteOverride || chainPaletteFor(industry);
+  return groups.map((group) => ({
     ...group,
     label: group.legendLabel || group.label,
-    code: group.atlas?.code || '',
+    code: group.atlas?.code || group.code || '',
     axisLabel: group.atlas?.axisLabel || group.label,
     side: group.atlas?.side || 'top',
     note: group.atlas?.note || '二级产业链',
-    sectors: group.atlas?.sectors || [],
+    sectors: group.atlas?.sectors || group.sectors || [],
   }));
 }
 
@@ -183,8 +184,19 @@ function hasIndustryPalette(industryGroup) {
   return Object.prototype.hasOwnProperty.call(CHAIN_PALETTES, industryGroup);
 }
 
-function classificationEntriesForGroup(company, group, selectedIndustry, usePalette) {
+function classificationEntriesForGroup(
+  company,
+  group,
+  selectedIndustry,
+  usePalette,
+  paletteOverride,
+) {
   return classificationEntriesFor(company).filter((classification) => {
+    // 管理员上传的数据自带环节定义：按上传时生成的别名精确匹配，避免落到「待研判」。
+    if (paletteOverride) {
+      const aliases = group.aliases?.length ? group.aliases : [group.label];
+      return aliases.some((alias) => normalize(alias) === normalize(classification.chain));
+    }
     if (usePalette) {
       return chainGroupFor(classification.chain, selectedIndustry) === group.id;
     }
@@ -195,14 +207,21 @@ function classificationEntriesForGroup(company, group, selectedIndustry, usePale
   });
 }
 
-function companyBelongsToGroup(company, group, selectedIndustry, usePalette) {
-  return classificationEntriesForGroup(company, group, selectedIndustry, usePalette).length > 0;
+function companyBelongsToGroup(company, group, selectedIndustry, usePalette, paletteOverride) {
+  return (
+    classificationEntriesForGroup(company, group, selectedIndustry, usePalette, paletteOverride)
+      .length > 0
+  );
 }
 
-function sectorValuesForGroup(company, group, selectedIndustry, usePalette) {
-  return classificationEntriesForGroup(company, group, selectedIndustry, usePalette).map(
-    (classification) => classification.sector || '细分环节待补齐',
-  );
+function sectorValuesForGroup(company, group, selectedIndustry, usePalette, paletteOverride) {
+  return classificationEntriesForGroup(
+    company,
+    group,
+    selectedIndustry,
+    usePalette,
+    paletteOverride,
+  ).map((classification) => classification.sector || '细分环节待补齐');
 }
 
 function companyTokens(company) {
@@ -232,6 +251,11 @@ export function buildIndustrySnapshot(data, selectedIndustry = '集成电路') {
     (company) => industryGroupFor(industryForCompany(company)) === industryGroup,
   );
   const scopeCompanies = industryCompanies;
+  // 全量口径（含非上市）：链驱动行业（储能/算力/集成电路）之外的行业没有入链数据，
+  // 周报顶部「全部企业」统计卡用这个口径与链驱动行业对齐。
+  const totalCompanies = (data.companies || []).filter(
+    (company) => industryGroupFor(industryForCompany(company)) === industryGroup,
+  ).length;
   const industryNames = new Set(industryCompanies.map((company) => normalize(company.name)));
   const scopeNames = new Set(scopeCompanies.map((company) => normalize(company.name)));
   const relations = (data.relations || []).filter(
@@ -281,13 +305,14 @@ export function buildIndustrySnapshot(data, selectedIndustry = '集成电路') {
   const peers = Array.from(peerCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .map(([label, count]) => ({ label, count }));
-  const usePalette = hasIndustryPalette(industryGroup);
+  const paletteOverride = data.atlasPalette || null;
+  const usePalette = Boolean(paletteOverride) || hasIndustryPalette(industryGroup);
   const secondaryDefinitions = usePalette
-    ? secondaryDefinitionsFor(selectedIndustry)
+    ? secondaryDefinitionsFor(selectedIndustry, paletteOverride)
     : buildFallbackSecondaryDefinitions(industryCompanies);
   const secondaryStats = secondaryDefinitions.map((group) => {
     const groupCompanies = industryCompanies.filter((company) =>
-      companyBelongsToGroup(company, group, selectedIndustry, usePalette),
+      companyBelongsToGroup(company, group, selectedIndustry, usePalette, paletteOverride),
     );
     const groupNames = new Set(groupCompanies.map((company) => normalize(company.name)));
     const groupRelations = industryRelations.filter(
@@ -296,8 +321,10 @@ export function buildIndustrySnapshot(data, selectedIndustry = '集成电路') {
     );
     const groupSectorCounts = new Map();
     groupCompanies.forEach((company) => {
-      new Set(sectorValuesForGroup(company, group, selectedIndustry, usePalette)).forEach(
-        (sector) => groupSectorCounts.set(sector, (groupSectorCounts.get(sector) || 0) + 1),
+      new Set(
+        sectorValuesForGroup(company, group, selectedIndustry, usePalette, paletteOverride),
+      ).forEach((sector) =>
+        groupSectorCounts.set(sector, (groupSectorCounts.get(sector) || 0) + 1),
       );
     });
     const topSector =
@@ -338,6 +365,7 @@ export function buildIndustrySnapshot(data, selectedIndustry = '集成电路') {
     story,
     technologies,
     topCompanies,
+    totalCompanies,
     verified,
   };
 }
@@ -367,23 +395,26 @@ function buildFallbackSecondaryDefinitions(companies) {
 
 export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路') {
   const industryGroup = industryGroupFor(selectedIndustry);
-  const usePalette = hasIndustryPalette(industryGroup);
+  const paletteOverride = data.atlasPalette || null;
+  const usePalette = Boolean(paletteOverride) || hasIndustryPalette(industryGroup);
   const industryCompanies = (data.companies || []).filter(
     (company) => industryGroupFor(industryForCompany(company)) === industryGroup,
   );
-  const companies = industryCompanies.filter(isListedCompany);
+  // 管理员上传的数据源整体作为图谱样本：上传表里的企业无论是否上市都进图，
+  // 避免非上市企业被既有「仅上市样本」口径过滤后图谱出现空环节。
+  const companies = paletteOverride ? industryCompanies : industryCompanies.filter(isListedCompany);
   const companyNames = new Set(companies.map((company) => normalize(company.name)));
   const relations = (data.relations || []).filter(
     (relation) =>
       companyNames.has(normalize(relation.from)) && companyNames.has(normalize(relation.to)),
   );
   const definitions = usePalette
-    ? secondaryDefinitionsFor(selectedIndustry)
+    ? secondaryDefinitionsFor(selectedIndustry, paletteOverride)
     : buildFallbackSecondaryDefinitions(companies);
   const secondary = definitions
     .map((group) => {
       const groupCompanies = companies.filter((company) =>
-        companyBelongsToGroup(company, group, selectedIndustry, usePalette),
+        companyBelongsToGroup(company, group, selectedIndustry, usePalette, paletteOverride),
       );
       const groupNames = new Set(groupCompanies.map((company) => normalize(company.name)));
       const groupSectors = group.sectors.length
@@ -391,7 +422,7 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
         : Array.from(
             new Set(
               groupCompanies.flatMap((company) =>
-                sectorValuesForGroup(company, group, selectedIndustry, usePalette),
+                sectorValuesForGroup(company, group, selectedIndustry, usePalette, paletteOverride),
               ),
             ),
           );
@@ -400,18 +431,26 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
           // 一级环节缺二级环节时，sector 为空的企业回落到「细分环节待补齐」节点；
           // 此时需按「无 sector」匹配，否则这些企业会被 `=== sector` 过滤掉而消失。
           const sectorCompanies = groupCompanies.filter((company) =>
-            sectorValuesForGroup(company, group, selectedIndustry, usePalette).some(
-              (value) => value === sector,
-            ),
+            sectorValuesForGroup(
+              company,
+              group,
+              selectedIndustry,
+              usePalette,
+              paletteOverride,
+            ).some((value) => value === sector),
           );
           // 该环节若只有非上市客户池企业，图谱节点保留但标注「暂无上市样本」，
           // 避免清单里声明的环节在图上凭空消失、导致环节数与产业链目录不一致。
           const customerCount = industryCompanies.filter(
             (company) =>
               !isListedCompany(company) &&
-              sectorValuesForGroup(company, group, selectedIndustry, usePalette).some(
-                (value) => value === sector,
-              ),
+              sectorValuesForGroup(
+                company,
+                group,
+                selectedIndustry,
+                usePalette,
+                paletteOverride,
+              ).some((value) => value === sector),
           ).length;
           const sectorNames = new Set(sectorCompanies.map((company) => normalize(company.name)));
           return {
@@ -475,7 +514,12 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
   // 全量口径统计（含非上市）：供图谱页头部展示企业总数、上中下游分布与头中尾分档。
   // 上中下游优先取数据分片 positions 的权威 companyCount；分片无该字段时按一级环节说明里的
   // 「上游 / 中游 / 下游」前缀归集企业（如存储/算力分片带 positions，生物医药/AI 走归集）。
-  const positionKeys = { 上游: 'upstream', 中游: 'midstream', 下游: 'downstream', 需求侧: 'downstream' };
+  const positionKeys = {
+    上游: 'upstream',
+    中游: 'midstream',
+    下游: 'downstream',
+    需求侧: 'downstream',
+  };
   const positionCounts = { upstream: 0, midstream: 0, downstream: 0 };
   const rawPositions = Array.isArray(data.positions) ? data.positions : [];
   const hasPositionData = rawPositions.some((item) => positionKeys[item.label]);
@@ -492,7 +536,7 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
       const key = match && positionKeys[match[1]];
       if (!key) return;
       industryCompanies.forEach((company) => {
-        if (companyBelongsToGroup(company, group, selectedIndustry, usePalette)) {
+        if (companyBelongsToGroup(company, group, selectedIndustry, usePalette, paletteOverride)) {
           positionIds[key].add(company.id);
         }
       });

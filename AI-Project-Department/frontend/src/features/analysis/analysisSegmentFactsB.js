@@ -1427,5 +1427,4 @@ export const SEGMENT_FACTS_B = {
 };
 
 // 2026-10 新口径：二级环节「能量管理系统 EMS」更名为「能量管理系统」，新旧标签同指一个知识库。
-SEGMENT_FACTS_B['电池与核心部件|能量管理系统'] =
-  SEGMENT_FACTS_B['电池与核心部件|能量管理系统 EMS'];
+SEGMENT_FACTS_B['电池与核心部件|能量管理系统'] = SEGMENT_FACTS_B['电池与核心部件|能量管理系统 EMS'];

@@ -7,6 +7,8 @@
   --atlas-soft: #f3f7f9;
   min-height: 0;
   flex: 1;
+  /* 只允许纵向滚动：横向溢出会连带整页右移，把最右的环节列推出窗口。 */
+  overflow-x: clip;
   overflow-y: auto;
   padding: 28px 34px 22px;
   color: var(--atlas-ink);
@@ -283,7 +285,8 @@
   overflow-x: auto;
 }
 .ic-atlas-graph {
-  min-width: 1080px;
+  /* 不再强制 1080px 最小宽度：列宽不足时由网格换行，而不是横向溢出被裁掉。 */
+  min-width: 0;
   padding: 14px 20px 16px;
   background-color: #fcfdfd;
   background-image:
@@ -947,9 +950,13 @@
 
 /* The graph is one complete process route on desktop; the cards are columns, not split lanes. */
 .ic-atlas-stage-row {
+  /* 列数由页面按一级环节数量注入（--atlas-cols），7 个环节始终并排一行、
+     等分可用宽度；不再写死最小宽度，所以不会溢出到窗口外被裁掉。 */
+  --atlas-cols: 6;
   min-height: 0;
   align-items: start;
   padding: 16px 0 10px;
+  grid-template-columns: repeat(var(--atlas-cols), minmax(0, 1fr));
 }
 .ic-atlas-stage-card {
   height: fit-content;
@@ -1024,11 +1031,13 @@
   padding: 16px 24px 18px;
   background: #f6f9fa;
 }
+/* 工具栏与画布铺满可用宽度：之前固定 1500px 居中，宽屏上左侧空出一大块、
+   右侧反而被裁掉；改成随窗口伸展，比例才正常。 */
 .ic-atlas-toolbar,
 .ic-atlas-graph-shell {
-  width: min(1500px, 100%);
-  margin-right: auto;
-  margin-left: auto;
+  width: 100%;
+  margin-right: 0;
+  margin-left: 0;
 }
 .ic-atlas-toolbar {
   display: flex;
@@ -1037,6 +1046,31 @@
   min-height: 42px;
   padding: 0 2px 12px;
   border-bottom: 1px solid #d9e4eb;
+}
+.ic-atlas-region-notice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 9px 14px;
+  border: 1px solid #bcd9f5;
+  border-radius: 8px;
+  background: #f1f7ff;
+  color: #35506b;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ic-atlas-region-notice b {
+  color: #12334c;
+}
+.ic-atlas-region-notice em {
+  color: #7c8aa0;
+  font-style: normal;
+}
+.ic-atlas-region-notice em.is-warning {
+  color: #a8630a;
 }
 .ic-atlas-toolbar-summary {
   margin-left: 0;
@@ -1081,11 +1115,25 @@
   min-height: 0;
   flex: 1;
   overflow: auto;
+  /* 需要横滚时给出细窄但常显的滚动条，避免「内容被裁掉又找不到滚动」的情况。 */
+  scrollbar-width: thin;
+  scrollbar-color: #c2d2dc transparent;
+}
+.ic-atlas-graph-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.ic-atlas-graph-scroll::-webkit-scrollbar-thumb {
+  background: #c9d7e0;
+  border-radius: 8px;
+}
+.ic-atlas-graph-scroll::-webkit-scrollbar-thumb:hover {
+  background: #a9bdcb;
 }
 .ic-atlas-graph {
+  min-width: 0;
   min-height: 100%;
-  display: flex;
-  align-items: center;
+  display: block;
 }
 .ic-atlas-graph > .ic-atlas-stage-row {
   width: 100%;
@@ -1098,6 +1146,16 @@
   font-size: 6px;
   font-style: normal;
   white-space: nowrap;
+}
+/* 窗口不够宽时（7 列每列不足 140px）改为画布内横向滚动兜底，
+   避免把环节标题压成竖排单字——滚动条只在画布内，不会把整页撑宽。 */
+@media (max-width: 1200px) {
+  .ic-atlas-stage-row {
+    grid-template-columns: repeat(var(--atlas-cols), minmax(140px, 1fr));
+    /* 列宽锁死 140px，总宽显式给出，避免 max-content 把列撑到几千像素。 */
+    width: calc(var(--atlas-cols) * 140px + (var(--atlas-cols) - 1) * 12px);
+    min-width: 100%;
+  }
 }
 @media (max-width: 860px) {
   .ic-atlas-page {
@@ -1124,7 +1182,7 @@
     min-height: 0;
     padding-bottom: 10px;
   }
-.ic-atlas-toolbar-summary {
+  .ic-atlas-toolbar-summary {
     font-size: 12px;
   }
   .ic-atlas-graph-shell {

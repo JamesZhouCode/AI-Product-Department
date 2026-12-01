@@ -2,7 +2,7 @@ import { chainPaletteFor } from '../../chainPalette';
 import { MARKETING_STATUSES, MARKETING_STATUS_ORDER } from '../marketing/marketingModel';
 import '../marketing/marketing.css';
 import { relationDirection, relationPeer } from './mapFeatures';
-import MapTagStrip from './MapTagStrip';
+import MapTagFilterBar from './MapTagFilterBar';
 import './MapStage.css';
 
 export default function MapStage({
@@ -12,8 +12,11 @@ export default function MapStage({
   dataError,
   dataWarning,
   onTagChange,
+  tagFilterGroups = [],
   marketingEnabled,
-  marketingStats,
+  marketingGroup = null,
+  marketingFilter = [],
+  onMarketingChange,
   isMapFullscreen,
   onToggleFullscreen,
   selectedEntity,
@@ -27,9 +30,8 @@ export default function MapStage({
   const activeRelationDirection = activeRelation ? relationDirection(activeRelation) : null;
   const activeRelationPeer =
     activeRelation && selectedEntity ? relationPeer(activeRelation, selectedEntity.name) : '';
-  // 图例跟随当前一级链，只展示这条链的二级链配色。
+  // 图例跟随当前一级链，只展示这条链的二级链配色；营销插旗模式下改为营销旗图例。
   const chainPalette = chainPaletteFor(activeIndustry);
-  const coveragePercent = marketingStats ? Math.round(marketingStats.coverage * 100) : 0;
 
   return (
     <section
@@ -38,49 +40,14 @@ export default function MapStage({
       }`}
     >
       <div ref={mapContainerRef} className="map-canvas" />
-      <MapTagStrip
+      <MapTagFilterBar
+        groups={tagFilterGroups}
         activeTag={activeTag}
-        onChange={onTagChange}
-        hasSelectedEntity={Boolean(selectedEntity)}
+        onTagChange={onTagChange}
+        marketingGroup={marketingEnabled ? marketingGroup : null}
+        marketingFilter={marketingFilter}
+        onMarketingChange={onMarketingChange}
       />
-      {marketingEnabled && marketingStats && (
-        <div
-          className="map-marketing-stats"
-          role="status"
-          aria-label={`营销统计：图谱企业总数 ${marketingStats.total}，已营销 ${marketingStats.marketed}，未营销 ${marketingStats.unmarketed}，营销覆盖率 ${coveragePercent}%`}
-        >
-          <div className="stat">
-            <span>图谱企业总数</span>
-            <b>{marketingStats.total.toLocaleString('zh-CN')}</b>
-          </div>
-          <i className="divider" />
-          <div className="stat">
-            <span>已营销</span>
-            <b>{marketingStats.marketed.toLocaleString('zh-CN')}</b>
-          </div>
-          <div className="stat">
-            <span>未营销</span>
-            <b>{marketingStats.unmarketed.toLocaleString('zh-CN')}</b>
-          </div>
-          <div className="stat">
-            <span>营销覆盖率</span>
-            <b className="coverage">{coveragePercent}%</b>
-          </div>
-          <i className="divider" />
-          <div className="marketing-legend-inline">
-            {MARKETING_STATUS_ORDER.map((key) => (
-              <span key={key}>
-                <i
-                  className="legend-dot-marketing"
-                  style={{ '--dot-color': MARKETING_STATUSES[key].color }}
-                  aria-hidden="true"
-                />
-                {MARKETING_STATUSES[key].label}
-              </span>
-            ))}
-          </div>
-        </div>
-      )}
       {dataWarning && (
         <div className="map-data-notice warning" role="status">
           {dataWarning}
@@ -168,14 +135,33 @@ export default function MapStage({
       )}
       <div className="map-bottom-left">
         <div className="map-legend">
-          <div className="legend-row legend-row-colors">
-            {chainPalette.map((group) => (
-              <span key={group.id}>
-                <i className="legend-dot chain" style={{ '--legend-color': group.color }} />
-                {group.legendLabel}
+          {marketingEnabled ? (
+            <div className="legend-row legend-row-colors">
+              {MARKETING_STATUS_ORDER.filter((key) => key !== 'none').map((key) => (
+                <span key={key}>
+                  <i
+                    className="legend-flag"
+                    style={{ '--flag-color': MARKETING_STATUSES[key].color }}
+                    aria-hidden="true"
+                  />
+                  {MARKETING_STATUSES[key].label}
+                </span>
+              ))}
+              <span>
+                <i className="legend-dot legend-dot-unmarketed" aria-hidden="true" />
+                未营销
               </span>
-            ))}
-          </div>
+            </div>
+          ) : (
+            <div className="legend-row legend-row-colors">
+              {chainPalette.map((group) => (
+                <span key={group.id}>
+                  <i className="legend-dot chain" style={{ '--legend-color': group.color }} />
+                  {group.legendLabel}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="legend-row legend-row-relations">
             <span>
               <i className="legend-line supply" />

@@ -37,21 +37,34 @@ const creditCompanyFilter = [
   ['!', ['get', 'overlapMember']],
   ['==', ['get', 'bankRelation'], 'credit'],
 ];
-// 营销光环：仅非聚合、非同坐标、且营销状态非「未营销」的企业点。
-const marketingRingFilter = [
-  'all',
-  ['!', ['has', 'point_count']],
-  ['!', ['get', 'overlapMember']],
-  ['!=', ['get', 'marketingStatus'], 'none'],
-];
-// 营销状态 → 光环描边色（未营销不出现在该图层）。
-const marketingRingColorExpression = [
+// 营销旗子：旗子要素由独立的 companyMarketingFlags 源提供（多旗模式：一个企业
+// 达成多个营销阶段时按状态各出一面旗），按营销状态染色、按 flagIndex 横向展开。
+const marketingFlagFilter = ['!=', ['get', 'marketingStatus'], 'none'];
+// 营销状态 → 旗子颜色（未营销不出现在该图层）。同一枚 SDF 旗形图，按状态染色。
+const marketingColorExpression = [
   'match',
   ['get', 'marketingStatus'],
   ...Object.entries(MARKETING_STATUSES)
     .filter(([key]) => key !== 'none')
     .flatMap(([key, meta]) => [key, meta.color]),
   'rgba(0,0,0,0)',
+];
+// 多旗展开位置：最高档旗（flagIndex 0）插在企业点位上，低档旗向右侧依次排开。
+const marketingFlagOffsetExpression = [
+  'match',
+  ['get', 'flagIndex'],
+  0,
+  ['literal', [0, 0]],
+  1,
+  ['literal', [11, 0]],
+  2,
+  ['literal', [22, 0]],
+  3,
+  ['literal', [33, 0]],
+  // 第五面旗（已营销 + 已开户 + 已存款 + 已贷款 + 中收全达成）。
+  4,
+  ['literal', [44, 0]],
+  ['literal', [0, 0]],
 ];
 // 聚合气泡营销覆盖率 → 外环描边色（灰→蓝→绿→紫）。
 const clusterCoverageColorExpression = [
@@ -79,40 +92,44 @@ const clusterCountTextExpression = [
     [
       'concat',
       '\n',
-      ['to-string', ['round', ['*', 100, ['/', ['get', 'marketingCount'], ['max', ['get', 'point_count'], 1]]]]],
+      [
+        'to-string',
+        ['round', ['*', 100, ['/', ['get', 'marketingCount'], ['max', ['get', 'point_count'], 1]]]],
+      ],
       '%',
     ],
     '',
   ],
 ];
 
-// 城市注记按人口分三档，避免低层级堆满名字。
+// 城市注记按人口分三档，避免低层级堆满名字。省名（province-label）z3 起全量显示，
+// 城市名统一晚于省名出现：最小缩放只有省级名字，放大后才逐级出现大城市→中小城市。
 const cityLabelLayers = [
   {
     id: MAP_LAYER_IDS.cityLabelMajor,
-    minzoom: 3,
+    minzoom: 5.5,
     filter: ['all', ['>=', ['get', 'pop'], 3000000], ['!=', ['get', 'taiwan'], 1]],
     size: 12.5,
     color: '#3d566b',
   },
   {
     id: MAP_LAYER_IDS.cityLabelMedium,
-    minzoom: 5,
+    minzoom: 6.5,
     filter: ['all', ['>=', ['get', 'pop'], 800000], ['!=', ['get', 'taiwan'], 1]],
     size: 11,
     color: '#557086',
   },
   {
     id: MAP_LAYER_IDS.cityLabelMinor,
-    minzoom: 7.2,
+    minzoom: 8,
     filter: ['all', ['<', ['get', 'pop'], 800000], ['!=', ['get', 'taiwan'], 1]],
     size: 10,
     color: '#6b8398',
   },
-  // 台湾岛城市点单独一档：低层级只显示省名「台湾」，放大后才出现城市名。
+  // 台湾岛城市点单独一档：省名「台湾」由 provinces 源提供，此处只出城市名。
   {
     id: MAP_LAYER_IDS.cityLabelTaiwan,
-    minzoom: 6.2,
+    minzoom: 7.5,
     filter: ['==', ['get', 'taiwan'], 1],
     size: 11,
     color: '#557086',
@@ -140,7 +157,288 @@ const cityLabelLayers = [
   },
 }));
 
-export function buildMapStyle() {
+// companies 数据源工厂：clusterCompanies=false 时不聚合（每个企业都是独立点位，
+// 用于算力产业「插旗营销」模式——缩放时不收敛成聚合圈）。
+export function companiesSourceDef(clusterCompanies = true) {
+  return {
+    type: 'geojson',
+    data: { type: 'FeatureCollection', features: [] },
+    cluster: clusterCompanies,
+    clusterMaxZoom: 9,
+    clusterRadius: 42,
+    // 聚合时同步汇总营销企业数（marketingWeight 由 feature 注入，未营销为 0），
+    // 用于气泡第二行的营销覆盖率与外环配色。
+    clusterProperties: {
+      marketingCount: ['+', ['to-number', ['get', 'marketingWeight']]],
+    },
+  };
+}
+
+// 同坐标企业合并气泡（橙色圆 + 数量）。minZoom 可按聚合模式调整：
+// 聚合模式下低层级由聚合圈兜底，z9 起才显示气泡；不聚合模式需全程显示（minZoom 3），
+// 否则同坐标企业在低层级会既不进聚合圈也不进点位图层，出现空白。
+export function overlapLayers(minZoom = 9) {
+  return [
+    {
+      id: MAP_LAYER_IDS.companyOverlapHalo,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companyOverlaps,
+      // 必须与 companyClusters 的 clusterMaxZoom(9) 衔接：z>9 聚合已失效，
+      // 而 companyPoints 等图层用 ['!', ['get','overlapMember']] 排除了同坐标企业，
+      // 此处若设 14，z10–13 就没有任何图层渲染这些点（整段空白带）。
+      // 取 9（而非 10）是为了不留 z9.01–9.99 的缝隙：clusterMaxZoom 是浮点比较，
+      // z=9 恰好也在其中，仅在该点会与聚合圈短暂共存，可忽略。
+      minzoom: minZoom,
+      paint: {
+        'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 20, 16],
+        'circle-color': '#ef9026',
+        'circle-opacity': 0.16,
+        'circle-stroke-width': 0,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companyOverlaps,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companyOverlaps,
+      minzoom: minZoom,
+      paint: {
+        'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 11, 9],
+        'circle-color': '#f5a038',
+        'circle-opacity': 0.98,
+        'circle-stroke-color': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          '#b8650f',
+          '#ffffff',
+        ],
+        'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.4, 1.8],
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companyOverlapCount,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companyOverlaps,
+      minzoom: minZoom,
+      layout: {
+        'text-field': ['get', 'count'],
+        'text-size': 10,
+        'text-font': ['Noto Sans Medium'],
+        'text-allow-overlap': true,
+      },
+      paint: { 'text-color': '#5b340a', 'text-halo-color': '#fff4df', 'text-halo-width': 0.4 },
+    },
+  ];
+}
+// 挂在 companies 源（含营销旗子的独立 companyMarketingFlags 源）上的企业图层工厂。
+// clusterCompanies=false 为营销插旗模式：企业点位统一为蓝色，不再按产业链环节分色。
+// 行业切换重建数据源时必须用本工厂重新生成图层定义，不能复用 map.getStyle() 里的
+// 旧定义——否则先打开其他行业再切进营销行业时，点位仍是首次建样式的旧配色。
+export function companyLayerDefs(clusterCompanies = true) {
+  const pointColor = clusterCompanies ? chainColorExpression : '#1769e0';
+  return [
+    {
+      id: MAP_LAYER_IDS.companyClusters,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companies,
+      filter: ['has', 'point_count'],
+      paint: {
+        'circle-color': '#e4f5f4',
+        'circle-radius': ['step', ['get', 'point_count'], 14, 20, 18, 80, 23, 250, 28],
+        'circle-opacity': 0.94,
+        'circle-stroke-color': '#0b918e',
+        'circle-stroke-width': 1.8,
+      },
+    },
+    {
+      // 聚合气泡外圈营销覆盖率环：半径比气泡大 3px，颜色随覆盖率灰→蓝→绿→紫渐变。
+      // 只有区域内存在已营销企业时才绘制，避免满屏空环。
+      id: MAP_LAYER_IDS.companyClusterCoverage,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companies,
+      filter: ['all', ['has', 'point_count'], ['>', ['get', 'marketingCount'], 0]],
+      paint: {
+        'circle-radius': ['step', ['get', 'point_count'], 17, 20, 21, 80, 26, 250, 31],
+        'circle-color': 'rgba(255,255,255,0)',
+        'circle-stroke-color': clusterCoverageColorExpression,
+        'circle-stroke-width': 3.4,
+        'circle-stroke-opacity': 0.95,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companyClusterCount,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      filter: ['has', 'point_count'],
+      layout: {
+        'text-field': clusterCountTextExpression,
+        'text-size': 10,
+        'text-font': ['Noto Sans Medium'],
+        'text-line-height': 1.15,
+      },
+      paint: { 'text-color': '#075c5b', 'text-halo-color': '#ffffff', 'text-halo-width': 0.8 },
+    },
+    {
+      id: MAP_LAYER_IDS.companyHalo,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companies,
+      filter: circleCompanyFilter,
+      paint: {
+        'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 18, 8],
+        'circle-color': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          // 选中柔光晕跟随点位统一色（插旗模式下为蓝色）。
+          pointColor,
+          '#0c9b91',
+        ],
+        'circle-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.16, 0.12],
+        'circle-stroke-width': 0,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companySelectedRing,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companies,
+      filter: ['all', ...circleCompanyFilter.slice(1), ['==', ['get', 'selected'], true]],
+      paint: {
+        'circle-radius': 13,
+        'circle-color': 'rgba(255,255,255,0)',
+        // 选中环跟随点位统一色（插旗模式下为蓝色，不再按环节/营销状态变色）。
+        'circle-stroke-color': pointColor,
+        'circle-stroke-width': 2,
+        'circle-stroke-opacity': 0.9,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companyPoints,
+      type: 'circle',
+      source: MAP_SOURCE_IDS.companies,
+      filter: circleCompanyFilter,
+      paint: {
+        'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 7, 5],
+        // 企业点统一颜色（插旗模式下为蓝色），不再按产业链环节分色。
+        'circle-color': pointColor,
+        'circle-opacity': 1,
+        'circle-stroke-color': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          pointColor,
+          '#ffffff',
+        ],
+        'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.5, 1.8],
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.contactedCompanyCheck,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      minzoom: 5,
+      filter: contactedCompanyFilter,
+      layout: {
+        'icon-image': 'contacted-check',
+        'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.9, 0.78],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 3, 2],
+      },
+      paint: { 'icon-color': '#ffffff', 'icon-opacity': 1 },
+    },
+    {
+      id: MAP_LAYER_IDS.bankCompanySymbol,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      minzoom: 5,
+      filter: bankCompanyFilter,
+      layout: {
+        'icon-image': 'bank-badge',
+        'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.98, 0.78],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 2, 1],
+      },
+      paint: {
+        'icon-color': pointColor,
+        'icon-halo-color': ['case', ['boolean', ['get', 'selected'], false], pointColor, '#ffffff'],
+        'icon-halo-width': ['case', ['boolean', ['get', 'selected'], false], 1.4, 1],
+        'icon-halo-blur': 0.1,
+        'icon-opacity': 1,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.bankCreditBadge,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      minzoom: 5,
+      filter: creditCompanyFilter,
+      layout: {
+        'icon-image': 'credit-shield',
+        'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.96, 0.82],
+        'icon-offset': [8, -8],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+      },
+      paint: {
+        'icon-color': '#d39b2b',
+        'icon-halo-color': '#ffffff',
+        'icon-halo-width': 1.15,
+        'icon-halo-blur': 0.1,
+        'icon-opacity': 0.98,
+      },
+    },
+    {
+      // 营销插旗（客户营销点亮）：一枚 SDF 旗形图按营销状态染色，
+      // 旗杆底端锚在企业点位上（bottom-left），视觉上是「在企业头上插旗」。
+      // 多旗模式：一个企业达成多个营销阶段时插多面旗，最高档旗插在点位上，
+      // 低档旗按 flagIndex 向右侧依次展开。旗子可点击（COMPANY_INTERACTIVE_MAP_LAYERS）。
+      id: MAP_LAYER_IDS.companyMarketingFlag,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companyMarketingFlags,
+      minzoom: 3,
+      filter: marketingFlagFilter,
+      layout: {
+        'icon-image': 'marketing-flag',
+        'icon-size': ['case', ['boolean', ['get', 'selected'], false], 1.3, 1.1],
+        'icon-anchor': 'bottom-left',
+        'icon-offset': marketingFlagOffsetExpression,
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': [
+          'case',
+          ['boolean', ['get', 'selected'], false],
+          ['-', 4, ['get', 'flagIndex']],
+          ['-', 2, ['get', 'flagIndex']],
+        ],
+      },
+      paint: {
+        'icon-color': marketingColorExpression,
+        'icon-opacity': 1,
+      },
+    },
+    {
+      id: MAP_LAYER_IDS.companyLabel,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      minzoom: 5,
+      filter: ['all', ['!', ['has', 'point_count']], ['!', ['get', 'overlapMember']]],
+      layout: {
+        'text-field': ['get', 'mapLabel'],
+        'text-size': 11,
+        'text-font': ['Noto Sans Medium'],
+        'text-offset': [0, 1.15],
+        'text-anchor': 'top',
+        'text-allow-overlap': false,
+      },
+      paint: {
+        'text-color': '#21394f',
+        'text-halo-color': '#ffffff',
+        'text-halo-width': 1.7,
+        'text-halo-blur': 0.25,
+      },
+    },
+  ];
+}
+
+export function buildMapStyle({ clusterCompanies = true } = {}) {
   const publicRoot = publicUrl('');
   return {
     version: 8,
@@ -158,6 +456,12 @@ export function buildMapStyle() {
         type: 'geojson',
         data: `${publicRoot}data/basemap/cities.geojson`,
       },
+      // 省名标注点（34 个省级行政区，含台湾/港澳）：取自阿里 DataV GeoAtlas
+      // 省级中心（国内口径，此前企业坐标兜底同源），只做名称标注、不画省界。
+      [MAP_SOURCE_IDS.provinces]: {
+        type: 'geojson',
+        data: `${publicRoot}data/basemap/provinces.geojson`,
+      },
       // OSM 全国街道级矢量底图（Planetiler 生成，OpenMapTiles schema）。
       // ODbL 许可：地图角落须显示 © OpenStreetMap contributors。
       // 有意不引入 OSM 的 boundary 与 place(city/state/country) 图层：
@@ -165,7 +469,8 @@ export function buildMapStyle() {
       [MAP_SOURCE_IDS.osmBasemap]: {
         type: 'vector',
         url: `pmtiles://${publicRoot}map/osm-china.pmtiles`,
-        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        attribution:
+          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       },
       // 国界与省界沿用国内口径数据（含台湾、港澳、南海诸岛）。
       [MAP_SOURCE_IDS.chinaBoundaries]: {
@@ -178,17 +483,11 @@ export function buildMapStyle() {
       },
       // Keep overview clusters only below the street-detail threshold. At z10+
       // every mapped company feature is rendered individually.
-      [MAP_SOURCE_IDS.companies]: {
+      [MAP_SOURCE_IDS.companies]: companiesSourceDef(clusterCompanies),
+      // 营销旗子独立数据源：一企多旗（每面旗一个要素），与点位/聚合源解耦。
+      [MAP_SOURCE_IDS.companyMarketingFlags]: {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
-        cluster: true,
-        clusterMaxZoom: 9,
-        clusterRadius: 42,
-        // 聚合时同步汇总营销企业数（marketingWeight 由 feature 注入，未营销为 0），
-        // 用于气泡第二行的营销覆盖率与外环配色。
-        clusterProperties: {
-          marketingCount: ['+', ['to-number', ['get', 'marketingWeight']]],
-        },
       },
       [MAP_SOURCE_IDS.companyOverlaps]: {
         type: 'geojson',
@@ -388,6 +687,15 @@ export function buildMapStyle() {
           'text-halo-width': 1.2,
         },
       },
+      // 顶栏区域切换的省份高亮：选中省后该省范围着色（filter 由 useMapController 按短名切换）。
+      // 位置与上海区高亮一致（OSM 底图之上、企业图层之下），放大后高亮不会被路网盖住。
+      {
+        id: MAP_LAYER_IDS.provinceHighlightFill,
+        type: 'fill',
+        source: MAP_SOURCE_IDS.provinces,
+        filter: ['==', ['get', 'name'], '__none__'],
+        paint: { 'fill-color': '#1769e0', 'fill-opacity': 0.12 },
+      },
       {
         id: MAP_LAYER_IDS.shanghaiDistrictFill,
         type: 'fill',
@@ -405,6 +713,28 @@ export function buildMapStyle() {
           'line-color': '#3589d8',
           'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.75, 13, 1.7],
           'line-opacity': 0.6,
+        },
+      },
+      // 省级行政区名称标注（34 个，含台湾/港澳）：全国视图起即完整出现，
+      // allow-overlap 保证不被城市名/企业标注挤掉；排在城市名之前（省名更大、层级更高）。
+      {
+        id: MAP_LAYER_IDS.provinceLabel,
+        type: 'symbol',
+        source: MAP_SOURCE_IDS.provinces,
+        minzoom: 3,
+        layout: {
+          'text-field': ['get', 'name'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 3, 13, 6, 15, 9, 16],
+          'text-font': ['Noto Sans Regular'],
+          'text-letter-spacing': 0.35,
+          'text-allow-overlap': true,
+          'text-ignore-placement': true,
+        },
+        paint: {
+          'text-color': '#1d3a52',
+          'text-halo-color': '#ffffff',
+          'text-halo-width': 1.8,
+          'text-halo-blur': 0.2,
         },
       },
       ...cityLabelLayers,
@@ -458,264 +788,8 @@ export function buildMapStyle() {
           'line-dasharray': [1.5, 1.5],
         },
       },
-      {
-        id: MAP_LAYER_IDS.companyClusters,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: ['has', 'point_count'],
-        paint: {
-          'circle-color': '#e4f5f4',
-          'circle-radius': ['step', ['get', 'point_count'], 14, 20, 18, 80, 23, 250, 28],
-          'circle-opacity': 0.94,
-          'circle-stroke-color': '#0b918e',
-          'circle-stroke-width': 1.8,
-        },
-      },
-      {
-        // 聚合气泡外圈营销覆盖率环：半径比气泡大 3px，颜色随覆盖率灰→蓝→绿→紫渐变。
-        // 只有区域内存在已营销企业时才绘制，避免满屏空环。
-        id: MAP_LAYER_IDS.companyClusterCoverage,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: ['all', ['has', 'point_count'], ['>', ['get', 'marketingCount'], 0]],
-        paint: {
-          'circle-radius': [
-            'step',
-            ['get', 'point_count'],
-            17,
-            20,
-            21,
-            80,
-            26,
-            250,
-            31,
-          ],
-          'circle-color': 'rgba(255,255,255,0)',
-          'circle-stroke-color': clusterCoverageColorExpression,
-          'circle-stroke-width': 3.4,
-          'circle-stroke-opacity': 0.95,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyClusterCount,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companies,
-        filter: ['has', 'point_count'],
-        layout: {
-          'text-field': clusterCountTextExpression,
-          'text-size': 10,
-          'text-font': ['Noto Sans Medium'],
-          'text-line-height': 1.15,
-        },
-        paint: { 'text-color': '#075c5b', 'text-halo-color': '#ffffff', 'text-halo-width': 0.8 },
-      },
-      {
-        id: MAP_LAYER_IDS.companyHalo,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: circleCompanyFilter,
-        paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 18, 8],
-          'circle-color': [
-            'case',
-            ['boolean', ['get', 'selected'], false],
-            // 选中柔光晕与选中环同规则：有营销状态时跟随营销色，避免绿环外再泛红晕。
-            [
-              'case',
-              ['!=', ['get', 'marketingStatus'], 'none'],
-              marketingRingColorExpression,
-              chainColorExpression,
-            ],
-            '#0c9b91',
-          ],
-          'circle-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.16, 0.12],
-          'circle-stroke-width': 0,
-        },
-      },
-      {
-        // 营销状态外环（双层视觉编码第二层）：环色代表营销阶段，节点本色仍为产业链环节色。
-        // 未营销企业不渲染本图层；密集点位靠 overlap 聚合与 cluster 收敛，不额外闪烁。
-        id: MAP_LAYER_IDS.companyMarketingRing,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: marketingRingFilter,
-        paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 15, 10],
-          'circle-color': 'rgba(255,255,255,0)',
-          'circle-stroke-color': marketingRingColorExpression,
-          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 4.2, 3.4],
-          'circle-stroke-opacity': 0.95,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companySelectedRing,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: ['all', ...circleCompanyFilter.slice(1), ['==', ['get', 'selected'], true]],
-        paint: {
-          'circle-radius': 13,
-          'circle-color': 'rgba(255,255,255,0)',
-          // 选中环默认跟随产业链环节色；企业已有营销状态时改用营销状态色，
-          // 避免红点（环节色）外再套一圈环节色描边，与营销光环撞色产生「红+绿」双环。
-          'circle-stroke-color': [
-            'case',
-            ['!=', ['get', 'marketingStatus'], 'none'],
-            marketingRingColorExpression,
-            chainColorExpression,
-          ],
-          'circle-stroke-width': ['case', ['!=', ['get', 'marketingStatus'], 'none'], 3, 2],
-          'circle-stroke-opacity': 0.9,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyPoints,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companies,
-        filter: circleCompanyFilter,
-        paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 7, 5],
-          'circle-color': chainColorExpression,
-          'circle-opacity': 1,
-          'circle-stroke-color': [
-            'case',
-            ['boolean', ['get', 'selected'], false],
-            chainColorExpression,
-            '#ffffff',
-          ],
-          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.5, 1.8],
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.contactedCompanyCheck,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companies,
-        minzoom: 5,
-        filter: contactedCompanyFilter,
-        layout: {
-          'icon-image': 'contacted-check',
-          'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.9, 0.78],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 3, 2],
-        },
-        paint: { 'icon-color': '#ffffff', 'icon-opacity': 1 },
-      },
-      {
-        id: MAP_LAYER_IDS.bankCompanySymbol,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companies,
-        minzoom: 5,
-        filter: bankCompanyFilter,
-        layout: {
-          'icon-image': 'bank-badge',
-          'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.98, 0.78],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-          'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 2, 1],
-        },
-        paint: {
-          'icon-color': chainColorExpression,
-          'icon-halo-color': [
-            'case',
-            ['boolean', ['get', 'selected'], false],
-            chainColorExpression,
-            '#ffffff',
-          ],
-          'icon-halo-width': ['case', ['boolean', ['get', 'selected'], false], 1.4, 1],
-          'icon-halo-blur': 0.1,
-          'icon-opacity': 1,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.bankCreditBadge,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companies,
-        minzoom: 5,
-        filter: creditCompanyFilter,
-        layout: {
-          'icon-image': 'credit-shield',
-          'icon-size': ['case', ['boolean', ['get', 'selected'], false], 0.96, 0.82],
-          'icon-offset': [8, -8],
-          'icon-allow-overlap': true,
-          'icon-ignore-placement': true,
-        },
-        paint: {
-          'icon-color': '#d39b2b',
-          'icon-halo-color': '#ffffff',
-          'icon-halo-width': 1.15,
-          'icon-halo-blur': 0.1,
-          'icon-opacity': 0.98,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyLabel,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companies,
-        minzoom: 5,
-        filter: ['all', ['!', ['has', 'point_count']], ['!', ['get', 'overlapMember']]],
-        layout: {
-          'text-field': ['get', 'mapLabel'],
-          'text-size': 11,
-          'text-font': ['Noto Sans Medium'],
-          'text-offset': [0, 1.15],
-          'text-anchor': 'top',
-          'text-allow-overlap': false,
-        },
-        paint: {
-          'text-color': '#21394f',
-          'text-halo-color': '#ffffff',
-          'text-halo-width': 1.7,
-          'text-halo-blur': 0.25,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyOverlapHalo,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companyOverlaps,
-        // 必须与 companyClusters 的 clusterMaxZoom(9) 衔接：z>9 聚合已失效，
-        // 而 companyPoints 等图层用 ['!', ['get','overlapMember']] 排除了同坐标企业，
-        // 此处若设 14，z10–13 就没有任何图层渲染这些点（整段空白带）。
-        // 取 9（而非 10）是为了不留 z9.01–9.99 的缝隙：clusterMaxZoom 是浮点比较，
-        // z=9 恰好也在其中，仅在该点会与聚合圈短暂共存，可忽略。
-        minzoom: 9,
-        paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 20, 16],
-          'circle-color': '#ef9026',
-          'circle-opacity': 0.16,
-          'circle-stroke-width': 0,
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyOverlaps,
-        type: 'circle',
-        source: MAP_SOURCE_IDS.companyOverlaps,
-        minzoom: 9,
-        paint: {
-          'circle-radius': ['case', ['boolean', ['get', 'selected'], false], 11, 9],
-          'circle-color': '#f5a038',
-          'circle-opacity': 0.98,
-          'circle-stroke-color': [
-            'case',
-            ['boolean', ['get', 'selected'], false],
-            '#b8650f',
-            '#ffffff',
-          ],
-          'circle-stroke-width': ['case', ['boolean', ['get', 'selected'], false], 2.4, 1.8],
-        },
-      },
-      {
-        id: MAP_LAYER_IDS.companyOverlapCount,
-        type: 'symbol',
-        source: MAP_SOURCE_IDS.companyOverlaps,
-        minzoom: 9,
-        layout: {
-          'text-field': ['get', 'count'],
-          'text-size': 10,
-          'text-font': ['Noto Sans Medium'],
-          'text-allow-overlap': true,
-        },
-        paint: { 'text-color': '#5b340a', 'text-halo-color': '#fff4df', 'text-halo-width': 0.4 },
-      },
+      ...companyLayerDefs(clusterCompanies),
+      ...overlapLayers(),
     ],
   };
 }

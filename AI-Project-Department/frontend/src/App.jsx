@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { INDUSTRY_OPTIONS } from './chainPalette';
 import { IndustryFlowPage, IntegratedCircuitFishbonePage, WeeklyReportPage } from './insightPages';
 import AnalysisPage from './features/analysis/AnalysisPage';
@@ -11,11 +11,15 @@ import ChainAssistantPage from './features/assistant/ChainAssistantPage';
 import { useAppData } from './features/app/useAppData';
 import MapWorkspace from './features/map/MapWorkspace';
 import { useMapWorkspace } from './features/map/useMapWorkspace';
+import { filterCompaniesByRegionScope } from './features/map/regionScopeFilter';
 import EcoPage from './features/eco/EcoPage';
 import useFollowedCompanies from './features/eco/useFollowedCompanies';
+import LandingHub from './features/landing/LandingHub';
 import './features/app/AppShell.css';
 
 function App() {
+  // 落地页（对公智能经营平台）→ 点击「产业驱动链」进入产业链工作台。
+  const [entered, setEntered] = useState(false);
   // 左侧导航：全景链图（现有全部功能）/ 工具箱（小工具聚合，当前全部开发中）。
   const [workspace, setWorkspace] = useState('atlas');
   // 打开页面默认落在「产业建链 · 产业图谱」。
@@ -24,6 +28,8 @@ function App() {
   // 默认进入「储能产业」，与授信 tab 的完整数据口径对齐。
   const defaultIndustry = INDUSTRY_OPTIONS.includes('储能产业') ? '储能产业' : INDUSTRY_OPTIONS[0];
   const [activeIndustry, setActiveIndustry] = useState(defaultIndustry);
+  // 管理员上传 Excel 后递增，驱动数据源重读并刷新所有依赖 data 的页面。
+  const [atlasDataVersion, setAtlasDataVersion] = useState(0);
   // 图谱 → 分析 / 分析 → 图谱 的双向联动定位。
   const [analysisFocus, setAnalysisFocus] = useState({ level1: '', level2: '' });
   const [atlasFocusLevel2, setAtlasFocusLevel2] = useState('');
@@ -37,11 +43,12 @@ function App() {
     industryOptions,
     loading,
     marketingRecords,
+    provinceRegions,
     setBankRelationOverrides,
     setMarketingRecords,
     shanghaiDistricts,
     updateCompanyTags,
-  } = useAppData(activeIndustry);
+  } = useAppData(activeIndustry, atlasDataVersion);
   const mapWorkspace = useMapWorkspace({
     activeTab,
     activeIndustry,
@@ -49,6 +56,7 @@ function App() {
     data,
     marketingRecords,
     onIndustryChange: setActiveIndustry,
+    provinceRegions,
     setBankRelationOverrides,
     setMarketingRecords,
     shanghaiDistricts,
@@ -58,6 +66,18 @@ function App() {
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, []);
+
+  // 顶栏区域筛选：严格按企业数据的「省」字段过滤（管理员上传 Excel 的省列），
+  // 只用于产业图谱卡片；地图仍走自身的 visibleCompanies 口径。
+  const regionProvince = mapWorkspace.filters.province;
+  const regionScope = useMemo(
+    () => filterCompaniesByRegionScope(data.companies, regionProvince),
+    [data.companies, regionProvince],
+  );
+  const atlasData = useMemo(
+    () => ({ ...data, companies: regionScope.scopedCompanies }),
+    [data, regionScope],
+  );
 
   const handleIndustryChange = (industry) => {
     mapWorkspace.changeIndustry(industry);
@@ -92,6 +112,9 @@ function App() {
     if (tab) handleTabChange(tab);
   };
 
+  // 落地页：仅作 UI 演示，点击「产业驱动链」跳转百核千链工作台。
+  if (!entered) return <LandingHub onEnterIndustry={() => setEntered(true)} />;
+
   return (
     <div className="app-frame">
       <SideRail value={workspace} onChange={setWorkspace} />
@@ -110,6 +133,7 @@ function App() {
           industryOptions={industryOptions}
           onIndustryChange={handleIndustryChange}
           onTabChange={handleTabChange}
+          onAtlasDataSourceChange={() => setAtlasDataVersion((version) => version + 1)}
           ecoCount={followed.count}
           {...mapWorkspace.headerProps}
         />
@@ -138,12 +162,13 @@ function App() {
         )}
         {!isAssistant && activeTab === 'fishbone' && (
           <IntegratedCircuitFishbonePage
-            data={data}
+            data={atlasData}
             selectedIndustry={activeIndustry}
             companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
             focusLevel2={atlasFocusLevel2}
             onViewAnalysis={openAnalysis}
             followed={followed}
+            regionScope={regionScope}
           />
         )}
         {!isAssistant && activeTab === 'report' && (

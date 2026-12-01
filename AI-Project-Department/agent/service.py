@@ -1,239 +1,331 @@
-"""链知智答后端（单机演示，标准库实现，零依赖）。
+"""产业链图谱 · 管理员上传数据服务（标准库 HTTP + SQLite，零第三方依赖）。
 
-启动：
-    python agent/service.py            # 默认 127.0.0.1:8787
+路由：
+  GET    /api/health                      库状态 + 各产业组统计（兼容链知智答探测）
+  PUT    /api/atlas/file?industry=&name=&kind=   上传 Excel 原件（raw body），同名覆盖
+  POST   /api/atlas/file/<id>/data        写入解析结果 {"data": {...}, "details": {...}}
+  GET    /api/atlas/data?industry=        合并后的数据源（后上传者覆盖先上传者）
+  GET    /api/atlas/files?industry=       文件清单
+  GET    /api/atlas/file/<id>/content     下载 Excel 原件
+  DELETE /api/atlas/file/<id>             删除单个文件（其企业/关系/详情同时消失）
+  DELETE /api/atlas/group?industry=       清空某产业组全部上传数据（恢复默认数据源）
 
-前端开发服务器通过 vite proxy 把 /api 转发到这里；服务不可用时前端自动回退本地规则引擎。
+启动：python agent/service.py（默认 127.0.0.1:8787）
 """
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
-import threading
+import re
+import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
-import answer as answer_engine
-import static_site
-import tools
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-PORT = int(os.getenv("AGENT_PORT", "8787"))
-HOST = os.getenv("AGENT_HOST", "127.0.0.1")
-# 并发处理线程上限：内网信创服务器的线程/进程上限往往很小（512 甚至更低），
-# 无上限建线程会把整站拖死，这里默认 64 个处理线程 + 快速失败。
-MAX_WORKERS = int(os.getenv("AGENT_MAX_THREADS", "64"))
-DB_FILE = tools.DB_FILE
+from atlas_store import AtlasStore, normalize_group, utc_now  # noqa: E402
 
-# 内网单进程部署：把前端 dist 挂到同一端口。不设置则只提供 API（开发时走 vite）。
-WEB_ROOT = os.getenv("WEB_ROOT", "").strip()
-SITE = static_site.StaticSite(Path(WEB_ROOT)) if WEB_ROOT else None
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
+HOST = os.environ.get("AGENT_HOST") or "127.0.0.1"
+PORT = int(os.environ.get("AGENT_PORT") or "8787")
+MAX_BODY = 512 * 1024 * 1024
+# 设置后上传/删除需带 X-Atlas-Token；默认内网演示不校验。
+TOKEN = os.environ.get("ATLAS_TOKEN") or ""
 
-ALLOWED_ORIGINS = {
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-    "http://127.0.0.1:4173",
+# /api/health 返回的产业组标签（code 即 industryGroupFor 的六个组 id）。
+INDUSTRY_LABELS = {
+    "integrated-circuit": "集成电路",
+    "power": "电力装备（含储能）",
+    "storage": "储能产业",
+    "biomed": "生物医药",
+    "ai": "人工智能",
+    "compute": "算力产业",
 }
 
-
-def industries() -> list[dict]:
-    conn = tools.connect()
-    rows = conn.execute(
-        "select code, label, company_count, counts_json, imported_at from industry order by code"
-    ).fetchall()
-    conn.close()
-    return [
-        {
-            "code": row["code"],
-            "label": row["label"],
-            "companyCount": row["company_count"],
-            "importedAt": row["imported_at"],
-        }
-        for row in rows
-    ]
+_FILE_ID_RE = re.compile(r"^/api/atlas/file/(\d+)(/data|/content)?$")
 
 
-class BoundedThreadingHTTPServer(ThreadingHTTPServer):
-    """有并发上限的多线程 HTTP 服务。
-
-    标准库 ThreadingHTTPServer 为每个连接新建线程且不设上限。HTTP/1.1 长连接下
-    线程会被客户端长期占用，在内网信创服务器（线程/进程上限常为 512 或更低）上
-    很容易触到上限，抛 `RuntimeError: can't start new thread`——现象是端口可连、
-    页面却一直无响应。这里用信号量限制并发处理线程，满了立刻回 503，
-    保证服务整体可用而不是被拖死。
-    """
-
-    daemon_threads = True
-    allow_reuse_address = True
-    request_queue_size = 128
-
-    def __init__(self, *args, max_workers: int = MAX_WORKERS, **kwargs):
-        super().__init__(*args, **kwargs)
-        self._slots = threading.BoundedSemaphore(max(4, max_workers))
-        self.max_workers = max(4, max_workers)
-
-    def process_request(self, request, client_address):  # noqa: D102
-        if not self._slots.acquire(blocking=False):
-            try:
-                request.sendall(
-                    b"HTTP/1.1 503 Service Unavailable\r\n"
-                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
-                )
-            except OSError:
-                pass
-            finally:
-                self.shutdown_request(request)
-            return
-        try:
-            super().process_request(request, client_address)
-        except RuntimeError:
-            # 系统层面已无法再建线程：释放配额并断开，避免 sv 抛栈刷屏
-            self._slots.release()
-            self.shutdown_request(request)
-
-    def process_request_thread(self, request, client_address):  # noqa: D102
-        try:
-            super().process_request_thread(request, client_address)
-        finally:
-            self._slots.release()
-
-
-class Handler(BaseHTTPRequestHandler):
-    server_version = "ChainAgent/0.1"
-    # HTTP/1.1 长连接：前端一次加载会发几十个静态资源请求，避免每次重建连接。
-    # 但长连接会让线程被客户端长期占用，所以必须有空闲超时把线程回收。
+class AtlasServiceHandler(BaseHTTPRequestHandler):
+    server_version = "AtlasDataService/1.0"
     protocol_version = "HTTP/1.1"
-    timeout = 30  # 秒；socket 空闲 30s 后断开，释放线程
+    store: AtlasStore = None  # 由 serve() 注入
 
-    def log_message(self, fmt: str, *args):  # noqa: N802
-        print(f"[agent] {self.address_string()} {fmt % args}")
+    # ---- 基础工具 ---------------------------------------------------------
 
-    def _cors(self) -> None:
-        origin = self.headers.get("Origin")
-        if origin in ALLOWED_ORIGINS:
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Vary", "Origin")
-        else:
-            self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+    def log_message(self, fmt, *args):  # 精简日志：时间 + 请求行
+        sys.stdout.write("[%s] %s\n" % (utc_now(), fmt % args))
 
-    def _json(self, payload: dict | list, status: int = 200) -> None:
+    def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        # 合并数据源含数万条关系，未压缩可达上百 MB；浏览器自带解压，
+        # 压缩后通常只剩 1/5 ~ 1/10，首屏拉取时间大幅下降。
+        accepts_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        compressed = accepts_gzip and len(body) >= 4096
+        if compressed:
+            body = gzip.compress(body, 6)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
-        self._cors()
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
-    def _file(self, body: bytes, content_type: str, filename: str) -> None:
-        """二进制下载（Excel 导出）：带 RFC 5987 中文/ASCII 双写文件名。"""
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
+    def _send_bytes(self, status, body, file_name):
+        from urllib.parse import quote
+
+        safe_name = re.sub(r'["\\\r\n]', "", file_name)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
+        # HTTP 头只允许 latin-1：ASCII 兜底名 + RFC 5987 编码的 UTF-8 原名（quote 后纯 ASCII）。
+        ascii_fallback = safe_name.encode("ascii", "ignore").decode() or "download.xlsx"
         self.send_header(
-            "Content-Disposition", f"attachment; filename=\"{filename}\"; filename*=UTF-8''{filename}"
+            "Content-Disposition",
+            'attachment; filename="%s"; filename*=UTF-8\'\'%s'
+            % (ascii_fallback, quote(safe_name)),
         )
-        self._cors()
         self.end_headers()
         self.wfile.write(body)
 
-    def do_OPTIONS(self) -> None:  # noqa: N802
-        self.send_response(204)
-        self._cors()
-        self.end_headers()
+    def _read_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return b""
+        if length > MAX_BODY:
+            raise ValueError(f"请求体过大（{length} 字节，上限 {MAX_BODY}）")
+        chunks = []
+        remaining = length
+        while remaining > 0:
+            chunk = self.rfile.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def _check_token(self):
+        """ATLAS_TOKEN 未设置时放行；设置后要求请求头匹配。"""
+        if not TOKEN:
+            return True
+        provided = self.headers.get("X-Atlas-Token") or ""
+        if provided == TOKEN:
+            return True
+        self._send_json(401, {"error": "缺少或错误的 X-Atlas-Token"})
+        return False
+
+    def _query(self):
         parsed = urlparse(self.path)
-        query = parse_qs(parsed.query)
-        industry = (query.get("industry") or ["ES"])[0]
+        params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
+        return parsed.path, params
 
+    # ---- 路由 -------------------------------------------------------------
+
+    def do_GET(self):
+        path, params = self._query()
         try:
-            if parsed.path == "/api/health":
-                self._json(
-                    {
-                        "ok": True,
-                        "database": str(DB_FILE),
-                        "industries": industries(),
-                    }
-                )
-                return
-            if parsed.path == "/api/chain/stats":
-                self._json(tools.chain_stats(industry))
-                return
-            if parsed.path == "/api/companies":
-                keyword = (query.get("q") or [""])[0]
-                if not keyword:
-                    self._json({"facts": [], "citations": []})
-                    return
-                self._json(tools.company_lookup(industry, keyword))
-                return
-            if parsed.path == "/api/doc/search":
-                keyword = (query.get("q") or [""])[0]
-                self._json(tools.search_docs(keyword, code=industry))
-                return
-            if SITE is not None and not parsed.path.startswith("/api/"):
-                if SITE.serve(self, parsed.path):
-                    return
-            self._json({"error": "not found"}, status=404)
-        except (BrokenPipeError, ConnectionResetError):
-            # 浏览器提前断开（切换页面/拖动地图）属正常现象，不当作错误
-            return
-        except Exception:  # noqa: BLE001
+            if path == "/api/health":
+                return self._handle_health()
+            if path == "/api/atlas/data":
+                return self._handle_data(params)
+            if path == "/api/atlas/files":
+                return self._handle_files(params)
+            match = _FILE_ID_RE.match(path)
+            if match and match.group(2) == "/content":
+                return self._handle_file_content(int(match.group(1)))
+            return self._send_json(404, {"error": f"未知路径 {path}"})
+        except Exception as failure:  # noqa: BLE001 —— 统一兜底返回 JSON 错误
             traceback.print_exc()
-            self._json({"error": "internal error"}, status=500)
+            return self._send_json(500, {"error": str(failure)})
 
-    def do_HEAD(self) -> None:  # noqa: N802
-        if SITE is not None and not urlparse(self.path).path.startswith("/api/"):
-            try:
-                if SITE.serve(self, urlparse(self.path).path):
-                    return
-            except (BrokenPipeError, ConnectionResetError):
-                return
-        self.send_response(405)
-        self.send_header("Content-Length", "0")
-        self.end_headers()
-
-    def do_POST(self) -> None:  # noqa: N802
-        parsed = urlparse(self.path)
-        if parsed.path != "/api/assistant/chat":
-            self._json({"error": "not found"}, status=404)
-            return
+    def do_PUT(self):
+        path, params = self._query()
         try:
-            length = int(self.headers.get("Content-Length") or 0)
-            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            question = (payload.get("question") or "").strip()
-            industry = (payload.get("industry") or "ES").strip()
-            if not question:
-                self._json({"error": "question is required"}, status=400)
-                return
-            self._json(answer_engine.answer(question, industry))
-        except Exception:  # noqa: BLE001
+            if path == "/api/atlas/file":
+                return self._handle_upload(params)
+            return self._send_json(404, {"error": f"未知路径 {path}"})
+        except Exception as failure:  # noqa: BLE001
             traceback.print_exc()
-            self._json({"error": "internal error"}, status=500)
+            return self._send_json(500, {"error": str(failure)})
+
+    def do_POST(self):
+        path, _ = self._query()
+        try:
+            match = _FILE_ID_RE.match(path)
+            if match and match.group(2) == "/data":
+                return self._handle_payload(int(match.group(1)))
+            return self._send_json(404, {"error": f"未知路径 {path}"})
+        except Exception as failure:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json(500, {"error": str(failure)})
+
+    def do_DELETE(self):
+        path, params = self._query()
+        try:
+            if path == "/api/atlas/group":
+                return self._handle_delete_group(params)
+            match = _FILE_ID_RE.match(path)
+            if match and not match.group(2):
+                return self._handle_delete(int(match.group(1)))
+            return self._send_json(404, {"error": f"未知路径 {path}"})
+        except Exception as failure:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json(500, {"error": str(failure)})
+
+    # ---- 处理器 -----------------------------------------------------------
+
+    def _handle_health(self):
+        stats = self.store.group_stats()
+        industries = []
+        for code, label in INDUSTRY_LABELS.items():
+            entry = stats.get(code)
+            industries.append(
+                {
+                    "code": code,
+                    "label": label,
+                    "fileCount": entry["files"] if entry else 0,
+                    "companyCount": entry["companies"] if entry else 0,
+                }
+            )
+        total = sum(item["companyCount"] for item in industries)
+        return self._send_json(
+            200,
+            {
+                "status": "ok",
+                "service": "atlas-data",
+                "generatedAt": utc_now(),
+                "industries": industries,
+                "atlas": {"files": sum(i["fileCount"] for i in industries), "companies": total},
+            },
+        )
+
+    def _handle_upload(self, params):
+        if not self._check_token():
+            return None
+        industry = params.get("industry") or ""
+        name = unquote(params.get("name") or "")
+        if not industry or not name:
+            return self._send_json(400, {"error": "缺少 industry 或 name 参数"})
+        body = self._read_body()
+        file_id = self.store.upsert_file(
+            industry,
+            name,
+            unquote(params.get("kind") or ""),
+            body,
+            payload=None,
+        )
+        return self._send_json(
+            200,
+            {
+                "fileId": file_id,
+                "fileName": name,
+                "size": len(body),
+                "overwritten": True,
+                "message": "原件已落库（同名文件已覆盖）",
+            },
+        )
+
+    def _handle_payload(self, file_id):
+        if not self._check_token():
+            return None
+        body = self._read_body()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as failure:
+            return self._send_json(400, {"error": f"payload 不是合法 JSON：{failure}"})
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+            return self._send_json(400, {"error": "payload 需包含 data 对象"})
+        if not self.store.write_payload(file_id, payload):
+            return self._send_json(404, {"error": f"文件 {file_id} 不存在，请先上传原件"})
+        merged = self.store.read_merged_by_file_id(file_id)
+        return self._send_json(
+            200,
+            {
+                "fileId": file_id,
+                "saved": True,
+                "industryId": merged["industryId"] if merged else None,
+                "message": "解析数据已落库（整包覆盖）",
+            },
+        )
+
+    def _handle_data(self, params):
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        # trim=1：按展示口径裁剪（关系只留链内、详情不随包），首屏专用。
+        trim = str(params.get("trim") or "").lower() in ("1", "true", "yes")
+        merged = self.store.read_merged(industry, trim=trim)
+        if not merged:
+            return self._send_json(200, {"version": 3, "industryId": normalize_group(industry), "data": None})
+        return self._send_json(200, merged)
+
+    def _handle_files(self, params):
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        return self._send_json(
+            200, {"industryId": normalize_group(industry), "files": self.store.list_files(industry)}
+        )
+
+    def _handle_file_content(self, file_id):
+        record = self.store.read_file_content(file_id)
+        if not record:
+            return self._send_json(404, {"error": f"文件 {file_id} 不存在"})
+        name, content = record
+        return self._send_bytes(200, content, name)
+
+    def _handle_delete(self, file_id):
+        if not self._check_token():
+            return None
+        group = self.store.file_group(file_id)
+        if not group or not self.store.delete_file(file_id):
+            return self._send_json(404, {"error": f"文件 {file_id} 不存在"})
+        merged = self.store.read_merged(group)
+        files = (merged or {}).get("files") or []
+        companies = ((merged or {}).get("data") or {}).get("companies") or []
+        return self._send_json(
+            200,
+            {
+                "deleted": True,
+                "fileId": file_id,
+                "industryId": group,
+                "remainingFiles": len(files),
+                "companyCount": len(companies),
+                "cleared": bool((merged or {}).get("cleared")),
+            },
+        )
+
+    def _handle_delete_group(self, params):
+        if not self._check_token():
+            return None
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        deleted = self.store.delete_group(industry)
+        return self._send_json(200, {"deleted": deleted, "industryId": normalize_group(industry)})
 
 
-
-def main() -> None:
-    if not DB_FILE.exists():
-        raise SystemExit(f"数据库不存在：{DB_FILE}\n先运行：python agent/ingest.py")
-    server = BoundedThreadingHTTPServer((HOST, PORT), Handler)
-    print(f"链知智答后端已启动：http://{HOST}:{PORT}（并发处理线程上限 {server.max_workers}）")
-    print(f"数据库：{DB_FILE}")
-    print("回答生成：确定性模板（未接入大模型）")
-    if SITE is not None:
-        if SITE.available:
-            print(f"静态前端：{SITE.root}（同端口托管）")
-        else:
-            print(f"[警告] WEB_ROOT={SITE.root} 下没有 index.html，页面将无法打开")
+def serve():
+    store = AtlasStore(DB_PATH)
+    AtlasServiceHandler.store = store
+    server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
+    server.daemon_threads = True
+    print(f"atlas-data 服务已启动：http://{HOST}:{PORT}  (db: {DB_PATH})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\n已停止")
+        pass
+    finally:
+        server.server_close()
+        store.close()
 
 
 if __name__ == "__main__":
-    main()
+    serve()

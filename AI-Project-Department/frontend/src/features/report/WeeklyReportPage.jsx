@@ -1,14 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { chainLabelFor, industryGroupFor } from '../../chainPalette';
+import { chainLabelFor } from '../../chainPalette';
 import { buildIndustrySnapshot, getWeekRange, shorten } from '../insights/industryModel';
-import { analyzeCompanyRecent } from './companyRecent';
-import {
-  CATEGORY_META,
-  SENTIMENT_META,
-  buildSentimentDigest,
-  companyAliases,
-} from './sentimentModel';
-import { buildStorageWeeklyModel, describeCompany } from './storageWeeklyModel';
+import { CATEGORY_META, SENTIMENT_META, buildSentimentDigest } from './sentimentModel';
+import { buildStorageWeeklyModel } from './storageWeeklyModel';
 import './report.css';
 
 // 周报走「链驱动」分支的行业：储能产业（7 个一级环节）、算力产业（4 个一级环节）
@@ -18,9 +12,12 @@ const CHAIN_URL_BY_INDUSTRY = {
   储能产业: 'data/industries/storage-chain.json',
   算力产业: 'data/industries/compute-chain.json',
 };
-// 舆情与企业近况快照目前只有储能版；算力产业无对应抓取源，按「暂无舆情库」如实标注。
-const STORAGE_SENTIMENT_URL = 'data/industries/storage-weekly-sentiment.json';
-const STORAGE_COMPANY_DIGEST_URL = 'data/industries/storage-company-digest.json';
+// 舆情快照：储能走公开源抓取；算力与集成电路走检索整理快照，三者共用同一套 8 维度研判版式。
+const SENTIMENT_URL_BY_INDUSTRY = {
+  集成电路: 'data/industries/ic-weekly-sentiment.json',
+  储能产业: 'data/industries/storage-weekly-sentiment.json',
+  算力产业: 'data/industries/compute-weekly-sentiment.json',
+};
 
 function chainUrlFor(industry) {
   return CHAIN_URL_BY_INDUSTRY[industry] || CHAIN_URL_BY_INDUSTRY['储能产业'];
@@ -28,8 +25,7 @@ function chainUrlFor(industry) {
 
 // 链数据体积较大（1.7—3MB），按会话常驻缓存，来回切换 tab 不重复请求。
 const chainCache = new Map();
-let storageSentimentCache = null;
-let storageCompanyDigestCache = null;
+const sentimentCache = new Map();
 
 function useChainData(industry, enabled) {
   const url = chainUrlFor(industry);
@@ -68,27 +64,31 @@ function useChainData(industry, enabled) {
 }
 
 /**
- * 舆情快照（由 scripts/prepare-storage-sentiment.mjs 抓取生成）。
- * 抓取失败或文件缺失时静默回落，不影响产业链正文；因此不向外抛错误态。
+ * 行业舆情快照（储能由 scripts/prepare-storage-sentiment.mjs 抓取，
+ * 算力/集成电路由 scripts/prepare-industry-sentiment.mjs 检索整理）。
+ * 文件缺失时静默回落，不影响产业链正文；因此不向外抛错误态。
  */
-function useStorageSentimentData(enabled) {
-  const [payload, setPayload] = useState(storageSentimentCache);
+function useIndustrySentimentData(industry, enabled) {
+  const url = SENTIMENT_URL_BY_INDUSTRY[industry];
+  const [payload, setPayload] = useState(() => (enabled ? sentimentCache.get(url) || null : null));
 
   useEffect(() => {
-    if (!enabled) return undefined;
-    if (storageSentimentCache) {
-      setPayload(storageSentimentCache);
+    if (!enabled || !url) return undefined;
+    const cached = sentimentCache.get(url);
+    if (cached) {
+      setPayload(cached);
       return undefined;
     }
     let cancelled = false;
-    fetch(new URL(STORAGE_SENTIMENT_URL, document.baseURI).href)
+    setPayload(null);
+    fetch(new URL(url, document.baseURI).href)
       .then((response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return response.json();
       })
       .then((data) => {
         if (cancelled) return;
-        storageSentimentCache = data;
+        sentimentCache.set(url, data);
         setPayload(data);
       })
       .catch(() => {
@@ -97,43 +97,7 @@ function useStorageSentimentData(enabled) {
     return () => {
       cancelled = true;
     };
-  }, [enabled]);
-
-  return payload;
-}
-
-/**
- * 企业近况快照（由 scripts/prepare-company-digest.mjs 抓取生成）。
- * 与舆情快照一样属于「有则更好」的数据：缺失时「重点关注企业」仍可用，
- * 只是每家企业显示「暂无」近况。
- */
-function useStorageCompanyDigest(enabled) {
-  const [payload, setPayload] = useState(storageCompanyDigestCache);
-
-  useEffect(() => {
-    if (!enabled) return undefined;
-    if (storageCompanyDigestCache) {
-      setPayload(storageCompanyDigestCache);
-      return undefined;
-    }
-    let cancelled = false;
-    fetch(new URL(STORAGE_COMPANY_DIGEST_URL, document.baseURI).href)
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      })
-      .then((data) => {
-        if (cancelled) return;
-        storageCompanyDigestCache = data;
-        setPayload(data);
-      })
-      .catch(() => {
-        if (!cancelled) setPayload(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [enabled]);
+  }, [enabled, url]);
 
   return payload;
 }
@@ -155,30 +119,6 @@ function regionLabelFor(company) {
 }
 
 /* ---------------- 通用版式（非储能行业回落分支） ---------------- */
-
-function FocusCompany({ company, index }) {
-  const signal =
-    company.coreTechnology || company.products || company.procurement || '核心信息待补充';
-  return (
-    <article className="focus-card">
-      <span className="focus-rank">{String(index + 1).padStart(2, '0')}</span>
-      <div className="focus-body">
-        <div className="focus-title">
-          <b>{company.name}</b>
-          <span>上市企业</span>
-        </div>
-        <small>
-          {chainLabelFor(company.chain, company.primaryIndustry)} ·{' '}
-          {company.sector || '细分环节待补齐'} · {regionLabelFor(company)}
-        </small>
-        <p>{shorten(signal, 54)}</p>
-      </div>
-      <span className="focus-arrow" aria-hidden="true">
-        ↗
-      </span>
-    </article>
-  );
-}
 
 function ChainScanRow({ stat, maxCount }) {
   return (
@@ -205,21 +145,11 @@ function ChainScanRow({ stat, maxCount }) {
   );
 }
 
-function SignalPill({ token, accent }) {
-  return (
-    <span className="report-signal-pill" style={{ '--signal-accent': accent }}>
-      {token.label}
-      <b>{token.count}</b>
-    </span>
-  );
-}
-
 function GenericReport({ model, weekRange }) {
   const story = model.story;
   const chainStats = model.secondaryStats.filter((stat) => stat.count > 0);
   const linkedChainCount = chainStats.filter((stat) => stat.relationCount > 0).length;
-  const maxChainCount = Math.max(1, ...chainStats.map((stat) => stat.count));
-  const focusCompanies = model.topCompanies.slice(0, 4);
+  const focusCompanies = model.topCompanies.slice(0, 8);
   const signalTokens = model.technologies.slice(0, 8);
   const topPeers = model.peers.slice(0, 3);
   const topChain = chainStats[0];
@@ -231,37 +161,6 @@ function GenericReport({ model, weekRange }) {
   const relationBreakdown = ['供应', '经销', '股权']
     .map((type) => `${type} ${model.counts[type] || 0}`)
     .join(' · ');
-
-  const insights = [
-    {
-      label: '网络结构',
-      title: topPeers.length
-        ? `关系连接集中在 ${topPeers[0].label} 等节点`
-        : '上市企业关系网络仍待补齐',
-      body: `${model.companies.length} 家上市企业形成 ${model.relations.length} 条企业内关系，${relationBreakdown}。`,
-      metric: `${model.relations.length} 条关系`,
-      tone: 'blue',
-    },
-    {
-      label: '链路焦点',
-      title: topChain ? `${topChain.label}是当前最密集的观察入口` : '二级链路待形成观察入口',
-      body: topChain
-        ? `覆盖 ${topChain.count} 家上市企业，主要落在“${topChain.topSector}”；可优先结合企业关系和区域分布继续下钻。`
-        : '当前产业链暂无可用的二级链路统计。',
-      metric: topChain ? `${topChain.count} 家上市企业` : '待补',
-      tone: 'orange',
-    },
-    {
-      label: '技术信号',
-      title: topTechnology ? `“${topTechnology.label}”是高频字段信号` : '技术与产品字段待补充',
-      body: topSector
-        ? `高频技术/产品词与“${topSector.label}”共同构成当前企业画像入口，适合用于客户沟通前的快速预判。`
-        : '从企业技术、产品和采购品字段中继续提取可行动信号。',
-      metric: topTechnology ? `${topTechnology.count} 家提及` : '待补',
-      tone: 'teal',
-    },
-  ];
-
   // 链路交叉提示按本产业链自己的环节名生成，避免写死其他行业的环节（如集成电路的「封测」）。
   const crossChainHint = model.stages.length
     ? `从跨链路连接处寻找${model.stages
@@ -269,6 +168,29 @@ function GenericReport({ model, weekRange }) {
         .map((stage) => stage.label)
         .join('、')}之间的协同机会。`
     : '从跨链路连接处寻找上下游环节之间的协同机会。';
+
+  // 与储能周报同款版式：主题分布用二级链路企业数充当，维度版块复用统一结构。
+  const themeRows = toThemeRows(
+    chainStats.map((stat) => ({ label: stat.label, count: stat.count })),
+  );
+  const lead = `本周报以${model.label}企业画像为准：${model.totalCompanies} 家企业（其中上市 ${model.companies.length} 家）、${model.relations.length} 条企业关系（${relationBreakdown}），覆盖 ${chainStats.length} 条二级链路，用于快速定位链路入口、关系节点与拜访线索。`;
+
+  const companyItems = focusCompanies.map((company) => ({
+    id: company.id,
+    name: company.name,
+    tierLabel: '',
+    detail: [
+      chainLabelFor(company.chain, company.primaryIndustry),
+      company.sector || '细分环节待补齐',
+      regionLabelFor(company),
+    ]
+      .filter(Boolean)
+      .join(' · '),
+    highlight: shorten(
+      company.coreTechnology || company.products || company.procurement || '核心信息待补充',
+      54,
+    ),
+  }));
 
   return (
     <>
@@ -278,146 +200,145 @@ function GenericReport({ model, weekRange }) {
           <div className="report-title-row">
             <div>
               <h1>{model.label}</h1>
-              <p>
-                {weekRange} <b>·</b> 从企业关系、链路结构和技术字段中提取本周观察重点
-              </p>
+              <p>{weekRange}</p>
+            </div>
+          </div>
+          <div className="report-stat-strip">
+            <div className="report-stat">
+              <span>全部企业</span>
+              <b>
+                {model.totalCompanies}
+                <em>家</em>
+              </b>
+            </div>
+            <div className="report-stat">
+              <span>上市企业</span>
+              <b>
+                {model.companies.length}
+                <em>家</em>
+              </b>
             </div>
           </div>
         </div>
       </section>
 
-      <section className="report-grid report-grid-main">
-        <article className="report-panel report-brief">
-          <SectionHeading eyebrow="01 / WEEKLY READOUT" title="本周研判" chip="数据摘要" />
-          <div className="report-brief-lead">
-            <span>一句话判断</span>
-            <h2>{story.headline}</h2>
-            <p>
-              当前页面以上市企业、企业关系和画像字段为依据，帮助客户经理快速找到链路入口、关系节点和下一步补充方向。
-            </p>
-          </div>
-          <div className="report-insight-list">
-            {insights.map((item) => (
-              <article className={`report-insight-row ${item.tone}`} key={item.label}>
-                <div>
-                  <span>{item.label}</span>
-                  <h3>{item.title}</h3>
-                  <p>{item.body}</p>
-                </div>
-                <strong>{item.metric}</strong>
-              </article>
-            ))}
-          </div>
-        </article>
-
-        <aside className="report-panel report-focus">
+      <section className="report-band">
+        <article className="report-panel report-brief report-readout">
           <SectionHeading
-            eyebrow="02 / COMPANY WATCH"
-            title="上市企业观察"
-            chip="优先关注"
-            tone="warm"
-          />
-          <p className="panel-intro">
-            按研究字段完整度排序，先看清楚企业做什么，再结合地图位置和上下游关系安排走访。
-          </p>
-          <div className="focus-list">
-            {focusCompanies.length ? (
-              focusCompanies.map((company, index) => (
-                <FocusCompany company={company} index={index} key={company.id} />
-              ))
-            ) : (
-              <div className="report-empty">当前产业链暂无可展示企业。</div>
-            )}
-          </div>
-        </aside>
-      </section>
-
-      <section className="report-grid report-grid-secondary">
-        <article className="report-panel report-chain-panel">
-          <SectionHeading
-            eyebrow="03 / CHAIN SCAN"
-            title="二级链路扫描"
-            chip="企业分布"
+            eyebrow="01 / WEEKLY READOUT"
+            title="本周研判"
+            chip={`${model.label} · 数据摘要`}
             tone="green"
           />
-          <p className="panel-intro">看企业集中在哪些二级链路，以及这些链路当前承载了多少关系。</p>
-          <div className="chain-scan-list">
-            {chainStats.map((stat) => (
-              <ChainScanRow key={stat.id} stat={stat} maxCount={maxChainCount} />
-            ))}
-          </div>
-        </article>
 
-        <article className="report-panel report-signal-panel">
-          <SectionHeading
-            eyebrow="04 / SIGNAL DESK"
-            title="技术与产品信号"
-            chip="字段热词"
-            tone="purple"
-          />
-          <div className="signal-block">
-            <span className="signal-block-label">高频技术 / 产品词</span>
-            <div className="report-signal-cloud">
-              {(signalTokens.length ? signalTokens : [{ label: '待补技术字段', count: 0 }]).map(
-                (token, index) => (
-                  <SignalPill key={`${token.label}-${index}`} token={token} accent={story.accent} />
-                ),
-              )}
+          <div className="readout-top">
+            <div className="report-brief-lead">
+              <h2>{story.headline}</h2>
+              <p>{lead}</p>
+            </div>
+            <div className="signal-block">
+              <span className="signal-block-label">
+                主题分布（{chainStats.length} 条二级链路 · 覆盖 {model.companies.length}{' '}
+                家上市企业）
+              </span>
+              <ThemeBars categories={themeRows} total={model.companies.length} />
             </div>
           </div>
-          <div className="signal-block signal-block-lower">
-            <span className="signal-block-label">高频细分环节</span>
-            <div className="sector-chip-list">
-              {(model.sectors.length
-                ? model.sectors.slice(0, 5)
-                : [{ label: '细分环节待补齐', count: 0 }]
-              ).map((sector) => (
-                <span key={sector.label}>
-                  {sector.label}
-                  <b>{sector.count}</b>
-                </span>
-              ))}
-            </div>
-          </div>
-        </article>
-      </section>
 
-      <section className="report-panel report-action-panel">
-        <SectionHeading eyebrow="05 / NEXT MOVES" title="链上可以挖掘的信息" chip="下一步线索" />
-        <div className="report-action-grid">
-          <article className="report-action-card">
-            <span>01</span>
-            <div>
-              <b>关系节点</b>
-              <strong>
-                {topPeers.length
-                  ? topPeers.map((peer) => `${peer.label}（${peer.count}）`).join(' · ')
-                  : '关系待补齐'}
-              </strong>
-              <small>优先查看高频企业与供应、经销关系，寻找可转化的上下游名单。</small>
-            </div>
-          </article>
-          <article className="report-action-card">
-            <span>02</span>
-            <div>
-              <b>链路交叉</b>
-              <strong>
-                {linkedChainCount
-                  ? `${linkedChainCount} 条二级链路已出现关系连接`
-                  : '二级链路连接待补齐'}
-              </strong>
-              <small>{crossChainHint}</small>
-            </div>
-          </article>
-          <article className="report-action-card">
-            <span>03</span>
-            <div>
-              <b>画像补全</b>
-              <strong>{profileGapCount} 家上市企业的技术或产品字段仍有缺口</strong>
-              <small>进入企业详情补充关键字段，下一版周报即可形成更稳定的客户判断。</small>
-            </div>
-          </article>
-        </div>
+          <div className="signal-block readout-companies">
+            <span className="signal-block-label">
+              重点关注上市企业（{Math.min(focusCompanies.length, 8)} 家）
+            </span>
+            <CompanyChips
+              companies={focusCompanies.slice(0, 8).map((company) => ({
+                id: company.id,
+                name: company.name,
+                count: company.evidence?.length || 0,
+                title: [chainLabelFor(company.chain, company.primaryIndustry), company.sector]
+                  .filter(Boolean)
+                  .join(' · '),
+              }))}
+              emptyText="当前行业暂无可展示企业。"
+            />
+          </div>
+
+          <div className="dimension-list">
+            <CompaniesDimension
+              tone="blue"
+              summary={`${model.companies.length} 家上市企业按画像完整度排序，其中 ${profileGapCount} 家技术或产品字段待补充，优先走访画像完整的企业。`}
+              recap={`主要覆盖${model.sectors
+                .slice(0, 3)
+                .map((sector) => `「${sector.label}」`)
+                .join(
+                  '、',
+                )}等细分环节；${topPeers.length ? `关系节点集中在 ${topPeers.map((peer) => peer.label).join('、')}。` : '关系网络待补齐。'}`}
+              items={companyItems}
+            />
+
+            <StatDimension
+              tone="orange"
+              label="链路结构"
+              countLabel={`${chainStats.length} 条二级链路`}
+              summary={`${chainStats.length} 条二级链路中，${linkedChainCount} 条已形成关系连接；企业最密集的是「${topChain?.label || '待补'}」（${topChain?.count || 0} 家）。`}
+              recap={`高频细分环节为${model.sectors
+                .slice(0, 3)
+                .map((sector) => `「${sector.label}」`)
+                .join('、')}；可优先结合企业关系和区域分布继续下钻。${crossChainHint}`}
+            >
+              <div className="chain-scan-list">
+                {chainStats.map((stat) => (
+                  <ChainScanRow
+                    stat={stat}
+                    maxCount={Math.max(1, ...chainStats.map((row) => row.count))}
+                    key={stat.id}
+                  />
+                ))}
+              </div>
+            </StatDimension>
+
+            <StatDimension
+              tone="teal"
+              label="技术与产品信号"
+              countLabel={`${signalTokens.length} 个高频词`}
+              summary={
+                topTechnology
+                  ? `「${topTechnology.label}」是高频字段信号（${topTechnology.count} 家企业提及），高频技术/产品词与「${topSector?.label || '细分环节'}」共同构成画像入口。`
+                  : '技术与产品字段待补充，补充后可形成字段热词信号。'
+              }
+              recap={
+                signalTokens.length
+                  ? `高频词包括${signalTokens
+                      .slice(0, 3)
+                      .map((token) => `「${token.label}」`)
+                      .join('、')}等；${topSector ? `环节上以「${topSector.label}」居多。` : ''}`
+                  : '暂无可用技术信号。'
+              }
+            >
+              <div className="report-signal-cloud">
+                {(signalTokens.length ? signalTokens : [{ label: '待补技术字段', count: 0 }]).map(
+                  (token, index) => (
+                    <span
+                      className="report-signal-pill"
+                      style={{ '--signal-accent': story.accent }}
+                      key={`${token.label}-${index}`}
+                    >
+                      {token.label}
+                      <b>{token.count}</b>
+                    </span>
+                  ),
+                )}
+              </div>
+            </StatDimension>
+          </div>
+
+          <footer className="readout-source">
+            <span>
+              数据来源：${model.label}上市企业画像（${model.companies.length} 家上市企业 · $
+              {model.relations.length} 条企业关系 · ${chainStats.length} 条二级链路）
+            </span>
+            <span>实时新闻源接入位已预留 · 当前版本不请求外部资讯服务</span>
+          </footer>
+        </article>
       </section>
 
       <footer className="report-footer">
@@ -430,15 +351,124 @@ function GenericReport({ model, weekRange }) {
 
 /* ---------------- 通用小组件 ---------------- */
 
-/** 展开 / 收起按钮：仅在「展示条数 < 总条数」时出现。 */
+/** 展开 / 收起按钮：仅在「展示条数 < 总条数」时出现，置于版块右上角。 */
 function MoreButton({ total, shown, expanded, onToggle, label = '' }) {
   if (total <= shown) return null;
   return (
     <button type="button" className="more-btn" onClick={onToggle} aria-expanded={expanded}>
-      {expanded ? '收起' : `展开全部 ${total} 条`}
+      {expanded ? '收起' : '更多'}
       {label ? <em>{label}</em> : null}
       <i aria-hidden="true">{expanded ? '▲' : '▼'}</i>
     </button>
+  );
+}
+
+/** 主题分布条的配色轮换（无舆情分类可用的行业按顺序取色）。 */
+const THEME_TONE_CYCLE = ['blue', 'teal', 'orange', 'purple', 'green', 'gray'];
+
+/** 把 {label, count} 行映射成 ThemeBars 需要的分类行。 */
+function toThemeRows(rows) {
+  const total = Math.max(
+    1,
+    (rows || []).reduce((sum, row) => sum + (row.count || 0), 0),
+  );
+  return (rows || []).map((row, index) => ({
+    key: row.label,
+    label: row.label,
+    tone: THEME_TONE_CYCLE[index % THEME_TONE_CYCLE.length],
+    count: row.count || 0,
+    share: Math.round(((row.count || 0) / total) * 100),
+  }));
+}
+
+/**
+ * 通用维度版块：与舆情维度版块同构——左栏「一句话总结 + 内容小结」，
+ * 右栏自定义列表内容；供无舆情快照的行业（链驱动回落分支与通用行业分支）复用。
+ */
+function StatDimension({ tone, label, countLabel, summary, recap, children }) {
+  return (
+    <section className={`readout-dimension tone-${tone}`}>
+      <header className="dimension-head">
+        <b>{label}</b>
+        {countLabel ? <span>{countLabel}</span> : null}
+      </header>
+      <div className="dimension-body">
+        <div className="dimension-aside">
+          <p className="dimension-summary">{summary}</p>
+          <p className="dimension-recap">
+            <span>内容小结</span>
+            {recap}
+          </p>
+        </div>
+        <div className="dimension-news">{children}</div>
+      </div>
+    </section>
+  );
+}
+
+/** 上市企业观察行：画像摘要样式与舆情条目对齐。 */
+function CompanyListRow({ item }) {
+  return (
+    <article className="news-row tone-gray">
+      <i className="news-dot" style={{ background: '#5a6b7b' }} />
+      <div className="news-body">
+        <span className="news-title">{item.name}</span>
+        {item.highlight ? <p className="news-summary">{item.highlight}</p> : null}
+        <div className="news-meta">
+          {item.tierLabel ? <span className="news-tag tag-blue">{item.tierLabel}</span> : null}
+          {item.detail ? <span>{item.detail}</span> : null}
+        </div>
+      </div>
+    </article>
+  );
+}
+
+/** 上市企业观察维度：左栏总结 + 右栏企业行（默认 4 条，「更多」展开）。 */
+function CompaniesDimension({ tone, summary, recap, items, visible = 4 }) {
+  const [expanded, setExpanded] = useState(false);
+  const shown = expanded ? items : items.slice(0, visible);
+  return (
+    <StatDimension
+      tone={tone}
+      label="上市企业观察"
+      countLabel={`${items.length} 家`}
+      summary={summary}
+      recap={recap}
+    >
+      <div className="news-list">
+        {shown.length ? (
+          shown.map((item) => <CompanyListRow item={item} key={item.id || item.name} />)
+        ) : (
+          <span className="report-empty-inline">当前行业暂无可展示企业。</span>
+        )}
+      </div>
+      <MoreButton
+        total={items.length}
+        shown={visible}
+        expanded={expanded}
+        onToggle={() => setExpanded((value) => !value)}
+      />
+    </StatDimension>
+  );
+}
+
+/** 重点企业胶囊行：舆情命中企业与观察名单共用。 */
+function CompanyChips({ companies, emptyText = '暂无命中企业。' }) {
+  if (!companies.length) {
+    return <p className="report-empty-inline">{emptyText}</p>;
+  }
+  return (
+    <div className="company-chips">
+      {companies.map((company) => (
+        <span className="company-chip" key={company.id || company.name} title={company.title}>
+          <b>{company.name}</b>
+          {company.tierLabel ? (
+            <em className={`tier-chip tier-${company.tier}`}>{company.tierLabel}</em>
+          ) : null}
+          {company.count != null ? <i>{company.count}</i> : null}
+        </span>
+      ))}
+    </div>
   );
 }
 
@@ -456,50 +486,93 @@ function shortDate(value) {
   return match ? `${Number(match[2])}月${Number(match[3])}日` : '本期';
 }
 
-/** 情绪概览：指数 + 正/中/负堆叠条。 */
-function SentimentGauge({ sentiment }) {
-  const total = Math.max(1, sentiment.total);
-  return (
-    <div className="sentiment-gauge">
-      <div className="sentiment-gauge-head">
-        <div>
-          <span className="sentiment-gauge-label">行业情绪指数</span>
-          <b className="sentiment-gauge-value">{sentiment.index}</b>
-          <em>/ 100</em>
-        </div>
-        <span
-          className={`sentiment-mood tone-${sentiment.index >= 62 ? 'pos' : sentiment.index >= 46 ? 'mid' : 'neg'}`}
-        >
-          {sentiment.mood}
-        </span>
-      </div>
-      <div
-        className="sentiment-track"
-        role="img"
-        aria-label={`正面 ${sentiment.positive} 条、中性 ${sentiment.neutral} 条、负面 ${sentiment.negative} 条，共 ${sentiment.total} 条`}
-      >
-        {SENTIMENT_META.map((meta) =>
-          sentiment[meta.key] ? (
-            <span
-              key={meta.key}
-              className={`sentiment-seg seg-${meta.tone}`}
-              style={{ width: `${(sentiment[meta.key] / total) * 100}%` }}
-            />
-          ) : null,
-        )}
-      </div>
-      <div className="sentiment-legend">
-        {SENTIMENT_META.map((meta) => (
-          <span key={meta.key}>
-            <i style={{ background: meta.color }} />
-            {meta.label}
-            <b>{sentiment[meta.key]}</b>
-            <em>{Math.round((sentiment[meta.key] / total) * 100)}%</em>
-          </span>
-        ))}
-      </div>
-    </div>
+/**
+ * 本周研判的资讯维度：名称与 sentimentModel 的 CATEGORY_META 对应，
+ * 顺序即版面顺序；资本运作（capital）并入「企业动态」，避免漏新闻。
+ */
+const READOUT_DIMENSIONS = [
+  { key: 'policy', label: '政策机制' },
+  { key: 'bidding', label: '招投标' },
+  { key: 'safety', label: '安全风险' },
+  { key: 'price', label: '价格成本' },
+  { key: 'overseas', label: '出海海外' },
+  { key: 'capacity', label: '产能项目' },
+  { key: 'company', label: '企业动态' },
+  { key: 'tech', label: '技术产品' },
+];
+
+function latestFirst(items) {
+  return [...(items || [])].sort((a, b) =>
+    String(b.publishedAt || '').localeCompare(String(a.publishedAt || '')),
   );
+}
+
+/** 维度的一句话总结：条数 + 最新报道标题；安全风险直接用风险提示文案。 */
+function dimensionSummary(items, fallback = '') {
+  if (fallback) return fallback;
+  if (!items.length) return '本期该维度暂无有效条目。';
+  const latest = latestFirst(items)[0];
+  const sources = new Set(items.map((item) => item.source).filter(Boolean)).size;
+  const title = String(latest?.title || '')
+    .replace(/^《|》$/g, '')
+    .slice(0, 32);
+  return `本期 ${items.length} 条${title ? `，最新《${title}》（${shortDate(latest.publishedAt)}）` : ''}${
+    sources > 1 ? `，来自 ${sources} 个来源` : ''
+  }。`;
+}
+
+/**
+ * 维度内容小结：规则化聚合各条新闻的关键词、涉及企业与代表报道，
+ * 放在每个维度版块新闻列表的下方，概括本期该维度的内容而非仅报条数。
+ */
+function dimensionRecap(items) {
+  if (!items.length) return '本期该维度暂无有效条目。';
+
+  const keywordCount = new Map();
+  items.forEach((item) => {
+    (item.keywords || []).forEach((word) => {
+      if (word && word.length >= 2) keywordCount.set(word, (keywordCount.get(word) || 0) + 1);
+    });
+  });
+  const topKeywords = [...keywordCount.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([word]) => `「${word}」`);
+
+  const companyCount = new Map();
+  items.forEach((item) => {
+    (item.companies || []).forEach((name) => {
+      if (name) companyCount.set(name, (companyCount.get(name) || 0) + 1);
+    });
+  });
+  const topCompanies = [...companyCount.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 3)
+    .map(([name]) => name);
+
+  const parts = [];
+  if (topKeywords.length) parts.push(`内容围绕${topKeywords.join('、')}等主题展开`);
+  if (topCompanies.length) {
+    parts.push(
+      `涉及${topCompanies.join('、')}${
+        companyCount.size > topCompanies.length ? `等 ${companyCount.size} 家企业` : ''
+      }`,
+    );
+  }
+  if (!parts.length) {
+    // 关键词与企业均缺位时，退回用最新两条标题作代表。
+    const titles = latestFirst(items)
+      .slice(0, 2)
+      .map(
+        (item) =>
+          `《${String(item.title || '')
+            .replace(/^《|》$/g, '')
+            .slice(0, 24)}》`,
+      );
+    parts.push(`主要报道${titles.join('、')}`);
+  }
+  parts.push(`共 ${items.length} 条报道`);
+  return `${parts.join('，')}。`;
 }
 
 /** 单条舆情。标题可直接跳转原文，便于核实。 */
@@ -550,79 +623,42 @@ function ThemeBars({ categories, total }) {
   );
 }
 
-/** 舆情涉及的链上上市企业：直接给出梯位与环节，便于转成拜访线索。 */
-function CompanyChips({ companies }) {
-  if (!companies.length) {
-    return <p className="report-empty-inline">本期舆情未命中链上上市企业简称。</p>;
-  }
-  return (
-    <div className="company-chips">
-      {companies.map((company) => (
-        <span className="company-chip" key={company.name} title={company.level1}>
-          <b>{company.name}</b>
-          {company.tierLabel ? (
-            <em className={`tier-chip tier-${company.tier}`}>{company.tierLabel}</em>
-          ) : null}
-          <i>{company.count}</i>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** 主题分栏：默认展示前 visible 条，多于展示条数时给出「展开全部」按钮。 */
-function CategoryColumn({ title, hint, items, tone, total, visible = 4, withSummary = false }) {
+/** 舆情维度版块：左侧一句话总结，右侧该维度新闻（默认 4 条，可展开），底部内容小结。 */
+function DimensionBlock({ row, visible = 4 }) {
   const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? items : items.slice(0, visible);
+  const shown = expanded ? row.items : row.items.slice(0, visible);
   return (
-    <div className={`news-col col-${tone}`}>
-      <span className="signal-block-label">
-        {title}（{total} 条）
-      </span>
-      <small className="news-col-hint">{hint}</small>
-      <div className="news-list">
-        {items.length ? (
-          shown.map((item) => <NewsRow item={item} key={item.id} withSummary={withSummary} />)
-        ) : (
-          <span className="report-empty-inline">本期该主题暂无有效条目。</span>
-        )}
+    <section className={`readout-dimension tone-${row.tone}`}>
+      <header className="dimension-head">
+        <b>{row.label}</b>
+        <span>{row.count} 条</span>
+        <small>{row.hint}</small>
+        <MoreButton
+          total={row.items.length}
+          shown={visible}
+          expanded={expanded}
+          onToggle={() => setExpanded((value) => !value)}
+        />
+      </header>
+      <div className="dimension-body">
+        <div className="dimension-aside">
+          <p className="dimension-summary">{row.summary}</p>
+          <p className="dimension-recap">
+            <span>内容小结</span>
+            {row.recap}
+          </p>
+        </div>
+        <div className="dimension-news">
+          <div className="news-list">
+            {shown.length ? (
+              shown.map((item) => <NewsRow item={item} key={item.id} />)
+            ) : (
+              <span className="report-empty-inline">本期该维度暂无有效条目。</span>
+            )}
+          </div>
+        </div>
       </div>
-      <MoreButton
-        total={items.length}
-        shown={visible}
-        expanded={expanded}
-        onToggle={() => setExpanded((value) => !value)}
-      />
-    </div>
-  );
-}
-
-/** 技术与产品信号分栏（技术路线突破 / 新产品发布 / 产品价格与成本）。 */
-function SignalColumn({ column, visible = 4 }) {
-  const [expanded, setExpanded] = useState(false);
-  const shown = expanded ? column.items : column.items.slice(0, visible);
-  return (
-    <div className={`signal-col sig-${column.key}`}>
-      <div className="signal-col-head">
-        <i style={{ background: column.accent }} />
-        <span>{column.label}</span>
-        <b>{column.count}</b>
-      </div>
-      <small className="news-col-hint">{column.hint}</small>
-      <div className="news-list">
-        {column.items.length ? (
-          shown.map((item) => <NewsRow item={item} key={item.id} />)
-        ) : (
-          <span className="report-empty-inline">本期该信号暂无有效条目。</span>
-        )}
-      </div>
-      <MoreButton
-        total={column.items.length}
-        shown={visible}
-        expanded={expanded}
-        onToggle={() => setExpanded((value) => !value)}
-      />
-    </div>
+    </section>
   );
 }
 
@@ -631,58 +667,161 @@ function SignalColumn({ column, visible = 4 }) {
  * 有舆情快照时以舆情为主线、链上结构为印证；没有快照时回落到纯链上研判。
  */
 function WeeklyReadout({ model, sentiment, industry = '储能产业' }) {
-  const { readout } = model;
   const industryShort = String(industry).replace(/产业$/, '');
 
   if (!sentiment || !sentiment.meta.itemCount) {
+    // 与储能同款版式：链数据充当主题分布与维度内容（舆情快照未接入的行业）。
+    const scanRows = (model.scan?.rows || []).map((row) => ({
+      ...row,
+      topSector: row.topChild?.label || '',
+    }));
+    const scanTotal = scanRows.reduce((sum, row) => sum + (row.companyCount || 0), 0);
+    const productTokens = model.signals?.productTokens || [];
+    const watch = model.watch || [];
+    const insights = model.readout?.insights || [];
+    const listedTotal = model.masthead?.stats?.find((stat) => stat.key === 'listed')?.value ?? '—';
+
     return (
-      <article className="report-panel report-brief">
+      <article className="report-panel report-brief report-readout">
         <SectionHeading
           eyebrow="01 / WEEKLY READOUT"
           title="本周研判"
           chip={`${industryShort}链数据摘要`}
           tone="green"
         />
-        <div className="report-brief-lead">
-          <span>一句话判断</span>
-          <h2>{readout.headline}</h2>
-          <p>{readout.lead}</p>
+
+        <div className="readout-top">
+          <div className="report-brief-lead">
+            <h2>{model.readout.headline}</h2>
+            <p>{model.readout.lead}</p>
+          </div>
+          <div className="signal-block">
+            <span className="signal-block-label">
+              主题分布（{scanRows.length} 个一级环节 · 覆盖 {scanTotal} 家次）
+            </span>
+            <ThemeBars
+              categories={toThemeRows(
+                scanRows.map((row) => ({ label: row.label, count: row.companyCount })),
+              )}
+              total={scanTotal}
+            />
+          </div>
         </div>
-        <div className="report-insight-list">
-          {readout.insights.map((item) => (
-            <article className={`report-insight-row ${item.tone}`} key={item.label}>
-              <div>
-                <span>{item.label}</span>
-                <h3>{item.title}</h3>
-                <p>{item.body}</p>
-              </div>
-              <strong>{item.metric}</strong>
-            </article>
-          ))}
+
+        <div className="signal-block readout-companies">
+          <span className="signal-block-label">重点关注上市企业（{watch.length} 家）</span>
+          <CompanyChips
+            companies={watch.map((item) => ({
+              id: item.id,
+              name: item.name,
+              tier: item.tier,
+              tierLabel: item.tierLabel,
+              count: item.relationCount,
+              title: `${item.level1} · ${item.region}`,
+            }))}
+            emptyText="暂无观察名单。"
+          />
         </div>
-        <p className="report-panel-note">
-          舆情快照未就绪（可执行 <code>pnpm prepare:sentiment</code>{' '}
-          抓取），当前仅展示链上结构研判。
-        </p>
+
+        <div className="dimension-list">
+          <CompaniesDimension
+            tone="blue"
+            summary={`按画像完整度与关系数优先排序，共 ${listedTotal} 家上市企业在链，适合作为拜访名单起点。`}
+            recap={`涉及${watch
+              .slice(0, 3)
+              .map((item) => item.name)
+              .join('、')}等企业；画像信息越完整，越适合优先走访。`}
+            items={watch}
+          />
+
+          <StatDimension
+            tone="orange"
+            label="环节与梯队结构"
+            countLabel={`${scanRows.length} 个一级环节`}
+            summary={insights[0]?.title}
+            recap={insights[1]?.title}
+          >
+            <div className="chain-scan-list">
+              {scanRows.map((row) => (
+                <ChainScanRow stat={row} maxCount={model.scan?.maxCompanyCount || 1} key={row.id} />
+              ))}
+            </div>
+          </StatDimension>
+
+          <StatDimension
+            tone="teal"
+            label="技术与产品信号"
+            countLabel={`${productTokens.length} 个高频词`}
+            summary={
+              productTokens.length
+                ? `「${productTokens[0].label}」是当前最高频的技术/产品词（${productTokens[0].count} 家企业提及），可作为客户沟通前的快速预判。`
+                : '技术与产品字段待补充，补充后可形成字段热词与环节分布信号。'
+            }
+            recap={
+              productTokens.length
+                ? `高频词包括${productTokens
+                    .slice(0, 3)
+                    .map((token) => `「${token.label}」`)
+                    .join('、')}等，结合环节分布可定位重点企业。`
+                : '暂无可用技术信号。'
+            }
+          >
+            <div className="report-signal-cloud">
+              {(productTokens.length ? productTokens : [{ label: '待补技术字段', count: 0 }]).map(
+                (token, index) => (
+                  <span
+                    className="report-signal-pill"
+                    style={{ '--signal-accent': model.accent }}
+                    key={`${token.label}-${index}`}
+                  >
+                    {token.label}
+                    <b>{token.count}</b>
+                  </span>
+                ),
+              )}
+            </div>
+          </StatDimension>
+        </div>
+
+        <footer className="readout-source">
+          <span>
+            数据来源：{industryShort}链入链数据（{scanRows.length} 个一级环节 ·{' '}
+            {model.signals?.childNodeTotal ?? '—'} 个二级环节 · {listedTotal} 家上市企业）
+          </span>
+          <span>
+            舆情快照未就绪（可执行 <code>pnpm prepare:sentiment</code>{' '}
+            生成），当前以链上结构研判为主。
+          </span>
+        </footer>
       </article>
     );
   }
 
-  const {
-    meta,
-    sentiment: mood,
-    categories,
-    companies,
-    newsSummary,
-    top,
-    policy,
-    price,
-    bidding,
-    overseas,
-    risk,
-    riskNote,
-  } = sentiment;
-  const countOf = (key) => categories.find((row) => row.key === key)?.count ?? 0;
+  const { meta, categories, byCategory, signals, riskNote, companies } = sentiment;
+
+  // 八个维度：全量条目按分类分组；技术产品并入原「技术与产品信号」的信号条目，
+  // 企业动态并入资本运作条目，避免漏新闻。
+  const signalItems = (signals || []).flatMap((column) => column.items);
+  const dimensionRows = READOUT_DIMENSIONS.map(({ key, label }) => {
+    const categoryMeta = CATEGORY_BY_KEY.get(key);
+    let items = [...(byCategory?.[key] || [])];
+    if (key === 'tech') {
+      const seen = new Set(items.map((item) => item.id));
+      items = [...items, ...signalItems.filter((item) => !seen.has(item.id))];
+    }
+    if (key === 'company') items = [...items, ...(byCategory?.capital || [])];
+    items = latestFirst(items);
+    return {
+      key,
+      label,
+      tone: categoryMeta?.tone || 'gray',
+      hint: categoryMeta?.hint || '',
+      count: items.length,
+      summary: key === 'safety' ? dimensionSummary(items, riskNote) : dimensionSummary(items),
+      recap: dimensionRecap(items),
+      items,
+    };
+  });
 
   return (
     <article className="report-panel report-brief report-readout">
@@ -693,116 +832,42 @@ function WeeklyReadout({ model, sentiment, industry = '储能产业' }) {
         tone="green"
       />
 
-      <div className="report-brief-lead">
-        <span>本周总结 · 情绪判断</span>
-        <h2>{sentiment.headline}</h2>
-        <p>{sentiment.lead}</p>
-      </div>
-
-      {newsSummary ? (
-        <div className="brief-digest">
-          <div className="brief-digest-head">
-            <span className="signal-block-label">抓取内容总结</span>
-            <small>{newsSummary.count} 条主线 · 标题可跳原文</small>
-          </div>
-          <p className="brief-digest-overview">{newsSummary.overview}</p>
-          {newsSummary.points.length ? (
-            <ul className="brief-digest-list">
-              {newsSummary.points.map((point) => (
-                <li className={`brief-digest-item tone-${point.tone}`} key={point.key}>
-                  <b className="brief-digest-tag" title={point.phrase}>
-                    {point.label}
-                  </b>
-                  <span className="brief-digest-count">{point.count} 条</span>
-                  <div className="brief-digest-body">
-                    {point.lead ? (
-                      <a
-                        className="brief-digest-lead"
-                        href={point.lead.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        title={point.lead.title}
-                      >
-                        {point.lead.title}
-                      </a>
-                    ) : null}
-                    {point.more.length ? (
-                      <small className="brief-digest-more">
-                        {point.more.map((item, index) => (
-                          <span key={item.id}>
-                            {index > 0 ? <em>·</em> : null}
-                            <a href={item.url} target="_blank" rel="noreferrer" title={item.title}>
-                              {item.title}
-                            </a>
-                          </span>
-                        ))}
-                      </small>
-                    ) : null}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+      <div className="readout-top">
+        <div className="report-brief-lead">
+          <h2>{sentiment.headline}</h2>
+          <p>{sentiment.lead}</p>
         </div>
-      ) : null}
-
-      <div className="readout-grid">
-        <div className="readout-left">
-          <SentimentGauge sentiment={mood} />
-          <div className="signal-block">
-            <span className="signal-block-label">
-              主题分布（{categories.length} 类 · 舆情共 {meta.itemCount} 条）
-            </span>
-            <ThemeBars categories={categories} total={meta.itemCount} />
-          </div>
-          <div className="signal-block">
-            <span className="signal-block-label">舆情涉及的链上上市企业</span>
-            <CompanyChips companies={companies} />
-          </div>
-        </div>
-
-        <div className="readout-right">
-          <span className="signal-block-label">重点舆情（标题可跳原文）</span>
-          <div className="news-list">
-            {top.map((item) => (
-              <NewsRow item={item} key={item.id} withSummary />
-            ))}
-          </div>
+        <div className="signal-block">
+          <span className="signal-block-label">
+            主题分布（{categories.length} 类 · 舆情共 {meta.itemCount} 条）
+          </span>
+          <ThemeBars categories={categories} total={meta.itemCount} />
         </div>
       </div>
 
-      <div className="readout-split">
-        <CategoryColumn
-          title="政策与机制要点"
-          hint="规划、电价机制、并网规则、标准监管"
-          items={policy}
-          total={countOf('policy')}
-          tone="blue"
-        />
-        <CategoryColumn
-          title="价格与招投标"
-          hint="系统/EPC 单价、集采与框架采购"
-          items={[...price, ...bidding]}
-          total={countOf('price') + countOf('bidding')}
-          tone="orange"
-        />
-        <CategoryColumn
-          title="出海与海外订单"
-          hint="出口、海外长协、海外建厂与贸易壁垒"
-          items={overseas}
-          total={countOf('overseas')}
-          tone="purple"
-        />
+      <div className="signal-block readout-companies">
+        <span className="signal-block-label">舆情涉及产业链上的企业（{companies.length} 家）</span>
+        <div className="company-chips">
+          {companies.length ? (
+            companies.map((company) => (
+              <span className="company-chip" key={company.name} title={company.level1}>
+                <b>{company.name}</b>
+                {company.tierLabel ? (
+                  <em className={`tier-chip tier-${company.tier}`}>{company.tierLabel}</em>
+                ) : null}
+                <i>{company.count}</i>
+              </span>
+            ))
+          ) : (
+            <p className="report-empty-inline">本期舆情未命中链上上市企业简称。</p>
+          )}
+        </div>
       </div>
 
-      <div className="readout-risk">
-        <span className="signal-block-label">风险提示</span>
-        <p className="readout-risk-note">{riskNote}</p>
-        <div className="news-list">
-          {risk.map((item) => (
-            <NewsRow item={item} key={item.id} />
-          ))}
-        </div>
+      <div className="dimension-list">
+        {dimensionRows.map((row) => (
+          <DimensionBlock row={row} key={row.key} />
+        ))}
       </div>
 
       <footer className="readout-source">
@@ -819,321 +884,14 @@ function WeeklyReadout({ model, sentiment, industry = '储能产业' }) {
   );
 }
 
-/* ---------------- 模块 02：技术与产品信号（资讯快照） ---------------- */
-
-function TechSignalPanel({ sentiment, industry = '储能产业' }) {
-  const signals = sentiment?.signals || [];
-  const total = signals.reduce((sum, column) => sum + column.count, 0);
-
-  return (
-    <article className="report-panel report-signal-panel">
-      <SectionHeading
-        eyebrow="02 / SIGNAL DESK"
-        title="技术与产品信号"
-        chip={total ? `资讯快照 · ${total} 条信号` : '资讯快照'}
-        tone="purple"
-      />
-      <p className="panel-intro">
-        从本期抓取的{String(industry).replace(/产业$/, '')}
-        公开资讯里，按技术路线突破、新产品发布、产品价格与成本三类信号提炼，
-        标题可直接跳转原文核对；当前行业暂无舆情抓取源时，本节按链上信号呈现。
-      </p>
-      {total ? (
-        <div className="signal-columns">
-          {signals.map((column) => (
-            <SignalColumn column={column} key={column.key} />
-          ))}
-        </div>
-      ) : (
-        <div className="report-empty">
-          {String(industry).replace(/产业$/, '')}
-          暂无舆情资讯快照，技术信号一节暂无内容（储能版可执行 <code>
-            pnpm prepare:sentiment
-          </code>{' '}
-          抓取；算力产业的抓取源待接入）。
-        </div>
-      )}
-    </article>
-  );
-}
-
-/* ---------------- 模块 03：重点关注企业 ---------------- */
-
-const FOCUS_STORAGE_KEY = 'report.storage.focusCompanies';
-
-const ANALYSIS_MODE = {
-  snapshot: '企业近况快照',
-  local: '本期舆情快照',
-  none: '暂无',
-};
-
-function readFocusNames() {
-  try {
-    const raw = window.localStorage.getItem(FOCUS_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    return parsed.filter((name) => typeof name === 'string' && name);
-  } catch {
-    return null;
-  }
-}
-
-function FocusCompanyCard({ company, recent, analysis, onAnalyze, onRemove }) {
-  const state = analysis || { status: 'idle' };
-  return (
-    <article className="watch-card">
-      <header className="watch-head">
-        <div>
-          <b>{company.name}</b>
-          {company.tierLabel ? (
-            <span className={`tier-chip tier-${company.tier}`}>{company.tierLabel}</span>
-          ) : null}
-          <em className="watch-code">
-            {company.board}
-            {company.code ? ` ${company.code}` : ''}
-          </em>
-        </div>
-        <button
-          type="button"
-          className="watch-remove"
-          onClick={onRemove}
-          title="移除关注"
-          aria-label={`移除 ${company.name}`}
-        >
-          ×
-        </button>
-      </header>
-      <small className="watch-path">
-        {company.level1}
-        {company.level2 ? ` · ${company.level2}` : ''}
-      </small>
-      <div className="watch-recent">
-        <span className="watch-recent-label">最近情况</span>
-        <p>{recent || '暂无'}</p>
-      </div>
-      <div className="watch-actions">
-        <span className="watch-meta">
-          {typeof company.region === 'string' ? company.region : regionLabelFor(company)} · 关系{' '}
-          {company.relationCount}
-        </span>
-        <button
-          type="button"
-          className="watch-analyze"
-          onClick={onAnalyze}
-          disabled={state.status === 'loading'}
-        >
-          {state.status === 'loading' ? '分析中…' : '近况分析'}
-        </button>
-      </div>
-      {state.status === 'done' ? (
-        <div className={`watch-analysis mode-${state.mode}`}>
-          <div className="watch-analysis-head">
-            <span className="watch-mode">{ANALYSIS_MODE[state.mode] || '近况'}</span>
-            <em>{state.note}</em>
-          </div>
-          <p className="watch-analysis-summary">{state.summary || '暂无'}</p>
-          {state.items?.length ? (
-            <div className="news-list">
-              {state.items.slice(0, 4).map((item) => (
-                <NewsRow item={item} key={item.id} />
-              ))}
-            </div>
-          ) : (
-            <span className="report-empty-inline">暂无相关近况条目。</span>
-          )}
-        </div>
-      ) : null}
-    </article>
-  );
-}
-
-/** 添加关注企业：输入简称即时筛选链上企业清单。 */
-function CompanyPicker({ options, exclude, onAdd }) {
-  const [query, setQuery] = useState('');
-  const [open, setOpen] = useState(false);
-  const matches = useMemo(() => {
-    const keyword = query.trim();
-    if (!keyword) return [];
-    return options.filter((name) => name.includes(keyword) && !exclude.has(name)).slice(0, 8);
-  }, [query, options, exclude]);
-
-  const commit = (name) => {
-    if (!name) return;
-    onAdd(name);
-    setQuery('');
-    setOpen(false);
-  };
-
-  return (
-    <div className="company-picker">
-      <input
-        type="search"
-        value={query}
-        placeholder="添加关注企业（输入简称，如：宁德时代）"
-        aria-label="添加关注企业"
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setOpen(true);
-        }}
-        onFocus={() => setOpen(true)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter') commit(matches[0]);
-        }}
-      />
-      {open && query.trim() ? (
-        <div className="company-picker-list">
-          {matches.length ? (
-            matches.map((name) => (
-              <button
-                type="button"
-                key={name}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  commit(name);
-                }}
-              >
-                {name}
-              </button>
-            ))
-          ) : (
-            <span>没有匹配的链上企业</span>
-          )}
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function FocusCompaniesPanel({ chainCompanies, digest, corpusItems, fallbackNames }) {
-  const companyByName = useMemo(
-    () => new Map((chainCompanies || []).map((company) => [company.name, company])),
-    [chainCompanies],
-  );
-  const allNames = useMemo(
-    () =>
-      (chainCompanies || [])
-        .map((company) => company.name)
-        .filter(Boolean)
-        .sort((a, b) => a.localeCompare(b, 'zh-CN')),
-    [chainCompanies],
-  );
-
-  // 默认关注名单优先取「有近况快照」的企业；没有近况快照时回落到链上观察名单。
-  const defaults = useMemo(() => {
-    const rows = digest?.companies ? Object.values(digest.companies) : [];
-    if (rows.length) {
-      return rows
-        .sort(
-          (a, b) =>
-            String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) ||
-            (b.count || 0) - (a.count || 0),
-        )
-        .slice(0, 6)
-        .map((row) => row.name);
-    }
-    return fallbackNames || [];
-  }, [digest, fallbackNames]);
-
-  const [stored, setStored] = useState(() => readFocusNames());
-  const [analysis, setAnalysis] = useState({});
-  const names = stored ?? defaults;
-
-  useEffect(() => {
-    if (!stored) return;
-    try {
-      window.localStorage.setItem(FOCUS_STORAGE_KEY, JSON.stringify(stored));
-    } catch {
-      // 隐私模式下 localStorage 不可写：仅本次会话生效，不影响展示。
-    }
-  }, [stored]);
-
-  const recentByName = useMemo(() => {
-    const map = new Map();
-    Object.values(digest?.companies || {}).forEach((row) =>
-      map.set(row.name, row.summary || '暂无'),
-    );
-    return map;
-  }, [digest]);
-
-  const cards = useMemo(
-    () =>
-      names
-        .map((name) => companyByName.get(name) || describeCompany({ name }))
-        .filter((company) => company.name),
-    [names, companyByName],
-  );
-
-  const addCompany = (name) =>
-    setStored((previous) => {
-      const base = previous ?? defaults;
-      return base.includes(name) ? base : [...base, name];
-    });
-
-  const removeCompany = (name) =>
-    setStored((previous) => (previous ?? defaults).filter((item) => item !== name));
-
-  const analyze = async (name) => {
-    if (analysis[name]?.status === 'loading') return;
-    setAnalysis((previous) => ({ ...previous, [name]: { status: 'loading' } }));
-    let result;
-    try {
-      result = await analyzeCompanyRecent(name, {
-        aliases: companyAliases(companyByName.get(name) || { name }),
-        digest,
-        corpus: corpusItems,
-      });
-    } catch (error) {
-      result = { mode: 'none', items: [], summary: '暂无', note: error.message || '分析失败' };
-    }
-    setAnalysis((previous) => ({ ...previous, [name]: { status: 'done', ...result } }));
-  };
-
-  return (
-    <article className="report-panel report-watch-panel">
-      <SectionHeading
-        eyebrow="03 / KEY COMPANIES"
-        title="重点关注企业"
-        chip={`${cards.length} 家 · 可添加`}
-        tone="warm"
-      />
-      <div className="watch-toolbar">
-        <p className="panel-intro">
-          默认给出近期有公开资讯的企业；每家企业附「最近情况」摘要，点击「近况分析」可查看快照中的最新动态。
-        </p>
-        <CompanyPicker options={allNames} exclude={new Set(names)} onAdd={addCompany} />
-      </div>
-      <div className="watch-grid">
-        {cards.length ? (
-          cards.map((company) => (
-            <FocusCompanyCard
-              company={company}
-              recent={recentByName.get(company.name)}
-              analysis={analysis[company.name]}
-              onAnalyze={() => analyze(company.name)}
-              onRemove={() => removeCompany(company.name)}
-              key={company.name}
-            />
-          ))
-        ) : (
-          <div className="report-empty">尚未添加关注企业，可在上方输入企业简称添加。</div>
-        )}
-      </div>
-    </article>
-  );
-}
-
-function StorageReport({ model, sentiment, digest, chainCompanies, corpusItems }) {
-  const { masthead, watch, footer } = model;
-  const industryShort = String(masthead.industry || '储能产业').replace(/产业$/, '');
+function StorageReport({ model, sentiment }) {
+  const { masthead, footer } = model;
 
   return (
     <>
       <section className="report-masthead">
         <div className="report-masthead-main">
-          <div className="report-kicker">
-            本周产业链周报<span>{industryShort}链口径</span>
-          </div>
+          <div className="report-kicker">本周产业链周报</div>
           <div className="report-title-row">
             <div>
               <h1>{masthead.industry}</h1>
@@ -1158,21 +916,8 @@ function StorageReport({ model, sentiment, digest, chainCompanies, corpusItems }
         <WeeklyReadout model={model} sentiment={sentiment} industry={masthead.industry} />
       </section>
 
-      <section className="report-band">
-        <TechSignalPanel sentiment={sentiment} industry={masthead.industry} />
-      </section>
-
-      <section className="report-band">
-        <FocusCompaniesPanel
-          chainCompanies={chainCompanies}
-          digest={digest}
-          corpusItems={corpusItems}
-          fallbackNames={(watch || []).map((company) => company.name)}
-        />
-      </section>
-
       <footer className="report-footer">
-        <span>{footer.scope}</span>
+        <span>{sentiment ? footer.scope : footer.scopeChain || footer.scope}</span>
         <span>{footer.note}</span>
       </footer>
     </>
@@ -1184,7 +929,6 @@ function StorageReport({ model, sentiment, digest, chainCompanies, corpusItems }
 export default function WeeklyReportPage({ data, selectedIndustry = '集成电路' }) {
   // 走链驱动分支的行业：储能产业与算力产业（其余行业仍走通用的行业快照分支）。
   const isChainReport = Boolean(CHAIN_URL_BY_INDUSTRY[selectedIndustry]);
-  const isStorage = industryGroupFor(selectedIndustry) === 'storage';
   const model = useMemo(
     () => buildIndustrySnapshot(data, selectedIndustry),
     [data, selectedIndustry],
@@ -1194,9 +938,8 @@ export default function WeeklyReportPage({ data, selectedIndustry = '集成电�
     selectedIndustry,
     isChainReport,
   );
-  // 舆情与企业近况只有储能抓取源；算力产业如实标注「暂无舆情库」，不套用储能舆情。
-  const storageSentiment = useStorageSentimentData(isStorage);
-  const storageCompanyDigest = useStorageCompanyDigest(isStorage);
+  // 三个链驱动行业都有各自的舆情快照，共用储能的 8 维度研判版式。
+  const sentimentPayload = useIndustrySentimentData(selectedIndustry, isChainReport);
   const storageModel = useMemo(
     () =>
       isChainReport ? buildStorageWeeklyModel(storageChain, weekRange, selectedIndustry) : null,
@@ -1205,10 +948,10 @@ export default function WeeklyReportPage({ data, selectedIndustry = '集成电�
   // 舆情条目里的企业识别依赖链上企业清单，因此等链数据到位后再聚合研判。
   const sentimentDigest = useMemo(
     () =>
-      isStorage && storageSentiment
-        ? buildSentimentDigest(storageSentiment, { companies: storageChain?.companies || [] })
+      sentimentPayload
+        ? buildSentimentDigest(sentimentPayload, { companies: storageChain?.companies || [] })
         : null,
-    [isStorage, storageSentiment, storageChain],
+    [sentimentPayload, storageChain],
   );
 
   if (isChainReport && !storageModel) {
@@ -1216,9 +959,7 @@ export default function WeeklyReportPage({ data, selectedIndustry = '集成电�
       <main className="insight-page report-page">
         <section className="report-masthead">
           <div className="report-masthead-main">
-            <div className="report-kicker">
-              本周产业链周报<span>{selectedIndustry}链口径</span>
-            </div>
+            <div className="report-kicker">本周产业链周报</div>
             <div className="report-title-row">
               <div>
                 <h1>{model.label}</h1>
@@ -1243,13 +984,7 @@ export default function WeeklyReportPage({ data, selectedIndustry = '集成电�
   return (
     <main className="insight-page report-page">
       {storageModel ? (
-        <StorageReport
-          model={storageModel}
-          sentiment={sentimentDigest}
-          digest={storageCompanyDigest}
-          chainCompanies={storageChain?.companies || []}
-          corpusItems={storageSentiment?.items || []}
-        />
+        <StorageReport model={storageModel} sentiment={sentimentDigest} />
       ) : (
         <GenericReport model={model} weekRange={weekRange} />
       )}

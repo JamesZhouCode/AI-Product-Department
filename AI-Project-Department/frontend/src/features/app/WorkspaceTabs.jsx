@@ -27,7 +27,11 @@ export function WorkspaceGroupNav({ activeTab, onChange, ecoCount = 0 }) {
               aria-disabled={isDisabled || undefined}
               disabled={isDisabled || undefined}
               className={`nav-group-label ${isDisabled ? 'is-disabled' : ''}`}
-              title={isDisabled ? `${group.label}（${group.disabledTip || '开发中'}）` : `进入「${group.label}」`}
+              title={
+                isDisabled
+                  ? `${group.label}（${group.disabledTip || '开发中'}）`
+                  : `进入「${group.label}」`
+              }
               onClick={isDisabled ? undefined : () => onChange(group.tabs[0][0])}
             >
               {group.label}
@@ -58,6 +62,8 @@ const CHANGELOG = {
     '「智能决策」页签调整：「授信」更名「分层分类」；去除「行业 / 政策 / 周报」页签；新增「财报分析」页签（开发中）。',
     '新增「政策与报告」分组：聚合政策分析、每周汇报、行研报告三个页签。',
     '产业图谱页头部改为全量企业统计：企业总数、上游 / 中游 / 下游分布、一级与二级环节数。',
+    '地图拓客新增「营销插旗」模式（算力产业，以及上传了企业营销信息表的产业链）：不聚合、每个企业独立成点；以彩色旗子表示营销状态（蓝=已营销、绿=已开户、橙=已存款、红=已贷款、紫=中收），一个企业达成多个阶段时插多面旗（最高档旗插在企业点位上，低档旗向右依次展开）；插旗模式下企业点统一为蓝色，不再按环节分色。',
+    '营销状态改为管理员上传的《企业营销信息表》驱动：已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 + 各级别，表里没有的企业即未营销；原先按序号轮转的演示营销事件已全部移除。',
   ],
   data: [
     '数据更新日期 2026-11-20：储能产业链全量 2,457 家企业（上市 376 家、非上市 2,081 家）。',
