@@ -92,16 +92,55 @@ JSON 响应在客户端支持时自动 gzip（≥4 KB），合并数据源未压
 | --- | --- | --- |
 | `AGENT_PORT` | 监听端口 | 8787 |
 | `AGENT_HOST` | 监听地址 | 127.0.0.1 |
-| `ATLAS_DB` | 数据库文件路径 | `agent/data/atlas.db` |
+| `ATLAS_DB` | 产业链图谱数据库文件路径 | `agent/data/atlas.db` |
+| `FINREPORT_DB` | 财报数据库文件路径（按五页基础分析表模板建模） | `agent/data/finreport.db` |
 | `ATLAS_TOKEN` | 设置后上传/删除需带 `X-Atlas-Token` 头 | 不校验 |
+
+## 财报 SQLite 数据库与接口（`finreport.db`）
+
+财报模块严格按 `doc/基础分析表20261201.xlsx` 的 5 个 Sheet 建模（DDL 见 `agent/sql/finreport_schema.sql`）：
+- `fr_balance_sheet`（资产负债表 27 列 + 3 扩展列）、`fr_income_statement`（利润表 27 列）、`fr_cash_flow`（现金流量表 33 列 + 2 扩展列）
+- `fr_revenue_composition`（营业收入构成动态产品线/地区明细）、`fr_reconciliation_check`（Sheet 5 全部 13 条勾稽规则核验结果）
+- `fr_chain` / `fr_chain_segment` / `fr_company` / `fr_company_chain`（三链主归属与跨链协入隔离）、`fr_statement_note` / `fr_import_batch`、`v_company_period_kpi` 视图
+
+批量导入与单户导入：
+
+```bash
+# 从 v2 批量结果目录（如 output/v2/全量385家）按产业链主页同源口径重建库（推荐）
+python tools/import_finreport_db.py --v2-batch-dir /Users/matthew/projects/财报/output/v2/全量385家 --homepage-only --reset --preferred-chain ic
+
+# 增量同步 output/v2_*半年报 下全部最新 v2 半年报结果
+python tools/import_finreport_db.py --v2-sync
+
+# 仅以 output/v2_*半年报 目录重建纯净 v2 财报库
+python tools/import_finreport_db.py --v2-only
+
+# 导入单份五页/v2基础分析表 Excel（不传 --segment 时自动按主页清单匹配一二级环节与跨链）
+python tools/import_finreport_db.py --file path/to/公司_财报分析.xlsx --stock-code 688385
+```
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/finreport/chains?year=2025` | 轻量产业链目录、环节统计与 Schema（约 3 KB，不含全量企业列表） |
+| GET | `/api/finreport/chains/<chain>/overview?agg=avg\|med\|sum&segment=&includeCross=0\|1&year=2025` | SQL 下推单条产业链 9 项指标聚合与全链均值基准 |
+| GET | `/api/finreport/companies?chain=&segment=&includeCross=0\|1&q=&sort=&page=1&pageSize=30&cursor=&ids=` | 服务端真分页企业列表（延迟关联 Offset / Keyset 游标 / FTS5 / 批量对比 IDs，`pageSize <= 100`） |
+| GET | `/api/finreport/search?q=&chain=&limit=20&year=2025` | FTS5 倒排索引快捷检索（⌘K 与侧边栏专用，`limit <= 50`） |
+| GET | `/api/finreport/companies/<code>?year=2025` | 单户四表 + 完整现金流 + 半年报 + 勾稽摘要 + 同链上下户 |
+| GET | `/api/finreport/companies/<code>/checks?period=&status=&scope=&page=1&pageSize=50` | 单户 Sheet 5 勾稽校验明细（服务端分页） |
+| GET | `/api/finreport/index?year=2025` | 兼容接口：全量目录与 KPI 清单 |
+| PUT | `/api/finreport/workbook?stockCode=&chain=&segment=&name=` | 上传五页基础分析表 Excel 实时解析落库并刷新物化 KPI 与 FTS5 |
 
 ## 目录
 
 ```
 agent/
-├── atlas_store.py        # SQLite 存储层：按文件覆盖、合并读取、原件 BLOB
+├── atlas_store.py        # 产业链图谱 SQLite 存储层：按文件覆盖、合并读取、原件 BLOB
+├── finreport_store.py    # 财报 SQLite 存储层（纯标准库）：五页宽表 + 13 条勾稽 + 总览聚合
+├── finreport_parser.py   # 五页基础分析表（基础分析表20261201模板）Excel 解析器
+├── sql/
+│   └── finreport_schema.sql # 财报 SQLite DDL（11 张表 + v_company_period_kpi 视图）
 ├── service.py            # 标准库 HTTP 服务（ThreadingHTTPServer + WAL）
-├── data/                 # atlas.db（不入 Git）
+├── data/                 # atlas.db & finreport.db（不入 Git）
 └── tests/                # 存储层与 HTTP 端到端单测
 ```
 

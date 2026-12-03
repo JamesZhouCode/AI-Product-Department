@@ -49,4 +49,6 @@ outputs/service.log
 agent/data/chain.db
 agent/data/atlas.db
 agent/data/atlas.db-*
+agent/data/finreport.db
+agent/data/finreport.db-*
 frontend/.build-check/

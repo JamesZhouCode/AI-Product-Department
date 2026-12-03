@@ -21,7 +21,7 @@ export const NAV_GROUPS = [
     goal: '企业分层分类与授信评价，支撑授信决策',
     tabs: [
       ['credit', '分层分类'],
-      ['finreport', '财报分析', { disabled: true, tip: '开发中' }],
+      ['finreport', '财报分析'],
     ],
   },
   {

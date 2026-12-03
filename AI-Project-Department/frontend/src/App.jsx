@@ -4,6 +4,7 @@ import { IndustryFlowPage, IntegratedCircuitFishbonePage, WeeklyReportPage } fro
 import AnalysisPage from './features/analysis/AnalysisPage';
 import PolicyNewPage from './features/policyNew/PolicyNewPage';
 import CreditOverviewPage from './features/credit/CreditOverviewPage';
+import FinReportPage from './features/finreport/FinReportPage';
 import AppHeader from './features/app/AppHeader';
 import SideRail from './features/app/SideRail';
 import { NAV_GROUPS, tabDisabledOf } from './features/app/navGroups';
@@ -174,6 +175,9 @@ function App() {
         )}
         {!isAssistant && activeTab === 'credit' && (
           <CreditOverviewPage selectedIndustry={activeIndustry} followed={followed} />
+        )}
+        {!isAssistant && activeTab === 'finreport' && (
+          <FinReportPage selectedIndustry={activeIndustry} />
         )}
         {!isAssistant && activeTab === 'eco' && (
           <EcoPage followed={followed} onNavigate={handleTabChange} />
