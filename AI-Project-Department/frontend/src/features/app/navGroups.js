@@ -29,7 +29,7 @@ export const NAV_GROUPS = [
     label: '政策与报告',
     goal: '政策解读、每周汇报与行业研究报告',
     tabs: [
-      ['policy', '政策分析'],
+      ['policyNew', '政策分析'],
       ['report', '每周汇报'],
       ['analysis', '行研报告'],
     ],

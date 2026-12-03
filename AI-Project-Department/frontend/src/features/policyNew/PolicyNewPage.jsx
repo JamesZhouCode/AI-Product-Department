@@ -1,0 +1,268 @@
+// 政策分析 · 政策库。跟随右上角产业链切换，展示对应链政策；解读提前做好，点开看原文。
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { publicPath } from '../../shared/publicPaths';
+import { LEVELS, POLICIES } from './policyNewData';
+import PdfViewer from './PdfViewer';
+import './policyNew.css';
+
+const NATURES = ['支持鼓励', '准入约束', '市场机制', '安全监管', '金融工具'];
+const USAGES = ['合规底线', '现金流测算', '绿色认定', '风险缓释'];
+// 右上角产业链 → 政策链。无对应政策的产业链留空态。
+const CHAIN_BY_INDUSTRY = {
+  '储能产业': '储能',
+  '电力装备（含储能）': '储能',
+  '算力产业': '算力',
+  '集成电路': '集成电路',
+};
+const PAGE_SIZE = 10;
+
+// 原文路径统一在这里拼，后续换后端只改这一处。
+const pdfUrl = (name) => publicPath(`policies/${encodeURIComponent(name)}`);
+
+function Chip({ children, tone = '' }) {
+  return <span className={`pn-chip ${tone}`}>{children}</span>;
+}
+
+function PolicyCard({ policy, onOpen }) {
+  return (
+    <li className="pn-policy-card">
+      <button type="button" className="pn-policy-main" onClick={() => onOpen(policy)}>
+        <span className="pn-policy-head">
+          <b>{policy.title}</b>
+          <span className="pn-pdf-flag">原文附件</span>
+        </span>
+        <span className="pn-policy-meta">{policy.issuer} · {policy.docNo} · {policy.year}{(policy.regions || []).length ? ` · ${policy.regions.join('、')}` : ' · 全国适用'}</span>
+        <span className="pn-policy-brief">{policy.brief}</span>
+        <span className="pn-policy-tags">
+          <Chip tone="nature">{policy.nature}</Chip>
+          <Chip tone="usage">{policy.usage}</Chip>
+        </span>
+      </button>
+      <a className="pn-open-pdf" href={pdfUrl(policy.pdf)} target="_blank" rel="noreferrer" title="在新标签打开政策原文">
+        查看原文
+      </a>
+    </li>
+  );
+}
+
+function DetailPanel({ policy, onClose }) {
+  if (!policy) return null;
+  return (
+    <div className="pn-detail-backdrop" onClick={onClose} role="presentation">
+      <aside className="pn-detail" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="政策详情">
+        <header className="pn-detail-head">
+          <div>
+            <span className="pn-detail-eyebrow">{LEVELS.find((l) => l.key === policy.level)?.label}</span>
+            <h2>{policy.title}</h2>
+            <p>{policy.issuer} · {policy.docNo} · {policy.year}</p>
+          </div>
+          <button type="button" className="pn-detail-close" onClick={onClose} aria-label="关闭">×</button>
+        </header>
+        <div className="pn-detail-tags">
+          <Chip tone="nature">{policy.nature}</Chip>
+          <Chip tone="usage">{policy.usage}</Chip>
+        </div>
+        <section className="pn-detail-section pn-detail-brief">
+          <h3>简要解读</h3>
+          <p>{policy.brief}</p>
+        </section>
+        <section className="pn-detail-section">
+          <h3>政策要点</h3>
+          <ul>{policy.points.map((p, i) => <li key={i}>{p}</li>)}</ul>
+        </section>
+        <section className="pn-detail-section">
+          <h3>授信提示</h3>
+          <p>{policy.credit}</p>
+        </section>
+        <section className="pn-detail-section">
+          <h3>适用业务场景</h3>
+          <div className="pn-scenes">{policy.scenes.map((s, i) => <Chip key={i}>{s}</Chip>)}</div>
+        </section>
+        <section className="pn-detail-section">
+          <h3>口径与边界</h3>
+          <p>{policy.clauses}</p>
+        </section>
+        <section className="pn-detail-section pn-detail-source">
+          <h3>原文与来源</h3>
+          <PdfViewer url={pdfUrl(policy.pdf)} fileName={policy.title} />
+          {policy.source && !String(policy.source).startsWith('待') && (
+            <p className="pn-pdf-name">来源：{policy.source}</p>
+          )}
+        </section>
+      </aside>
+    </div>
+  );
+}
+
+// 层级分组：组内超过一页时显示翻页器，仅换本组卡片，整页仍连续下滚。
+// 省市切换放在「03 省市落地配套」分组头部，只作用于这一组。
+function LevelGroup({ group, province, setProvince, provinceOptions }) {
+  const [page, setPage] = useState(1);
+  const total = Math.max(1, Math.ceil(group.items.length / PAGE_SIZE));
+  const current = Math.min(page, total);
+  const items = group.items.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+  // 筛选导致条数变化时，把页码收敛回有效范围。
+  useEffect(() => { if (page > total) setPage(total); }, [page, total]);
+
+  return (
+    <div className="pn-level-group">
+      <div className="pn-level-head">
+        <b>{group.key.toString().padStart(2, '0')} {group.label}</b>
+        <span>{group.sub} · {group.items.length} 份</span>
+        {group.key === 3 && (
+          <div className="pn-level-region">
+            <span>落地省市</span>
+            <select
+              className="pn-level-region-select"
+              aria-label="落地省市"
+              value={province}
+              onChange={(e) => setProvince(e.target.value)}
+            >
+              <option value="">全部省市</option>
+              {provinceOptions.map((r) => <option value={r} key={r}>{r}</option>)}
+            </select>
+          </div>
+        )}
+      </div>
+      <ul className="pn-policy-list">
+        {items.map((p) => <PolicyCard key={p.id} policy={p} onOpen={group.onOpen} />)}
+      </ul>
+      {total > 1 && (
+        <div className="pn-group-pager">
+          <button type="button" disabled={current <= 1} onClick={() => setPage(current - 1)}>上一页</button>
+          <span>第 <b>{current}</b> / {total} 页</span>
+          <button type="button" disabled={current >= total} onClick={() => setPage(current + 1)}>下一页</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function PolicyNewPage({ selectedIndustry = '' }) {
+  const chain = CHAIN_BY_INDUSTRY[selectedIndustry] || '';
+  const chainPolicies = useMemo(() => POLICIES.filter((p) => p.chain === chain), [chain]);
+  const provinceOptions = useMemo(() => {
+    const set = new Set();
+    chainPolicies.filter((p) => p.level === 3).forEach((p) => (p.regions || []).forEach((r) => set.add(r)));
+    return [...set].sort((a, b) => a.localeCompare(b, 'zh'));
+  }, [chainPolicies]);
+
+  const [level, setLevel] = useState('all');
+  const [nature, setNature] = useState('');
+  const [usage, setUsage] = useState('');
+  const [province, setProvince] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [selected, setSelected] = useState(null);
+  const pageRef = useRef(null);
+
+  // 产业链切换：清掉旧链的筛选，回到列表顶部。
+  useEffect(() => {
+    setLevel('all'); setNature(''); setUsage(''); setProvince('');
+    setKeyword(''); setSelected(null);
+    if (pageRef.current) pageRef.current.scrollTop = 0;
+  }, [chain]);
+
+  const pdfCount = chainPolicies.filter((p) => p.pdf).length;
+
+  const filtered = useMemo(() => {
+    const kw = keyword.trim();
+    return chainPolicies.filter((p) => {
+      if (level !== 'all' && p.level !== Number(level)) return false;
+      if (nature && p.nature !== nature) return false;
+      if (usage && p.usage !== usage) return false;
+      // 省市切换只收窄 03 省市落地配套；国家顶层、区域监管、金融工具不受影响。
+      if (province && p.level === 3 && !(p.regions || []).includes(province)) return false;
+      if (kw && !`${p.title}${p.docNo}${p.issuer}${p.brief}`.includes(kw)) return false;
+      return true;
+    });
+  }, [chainPolicies, level, nature, usage, province, keyword]);
+
+  const grouped = LEVELS
+    .map((l) => ({ ...l, items: filtered.filter((p) => p.level === l.key), onOpen: setSelected }))
+    .filter((g) => g.items.length);
+
+  const resetFilters = () => {
+    setLevel('all'); setNature(''); setUsage(''); setProvince(''); setKeyword('');
+  };
+  const changeFilter = (setter, value) => setter(value);
+
+  return (
+    <main className="pn-page" ref={pageRef}>
+      <header className="pn-toolbar">
+        <div className="pn-title-lockup">
+          <span className="pn-canvas-eyebrow">POLICY LIBRARY</span>
+          <strong>政策分析</strong>
+        </div>
+        <div className="pn-toolbar-meta">
+          储能 · 算力 · 集成电路 · 授信视角解读 · 原文可回溯
+        </div>
+      </header>
+
+      <div className="pn-canvas">
+        <div className="pn-canvas-head">
+          <div className="pn-canvas-headline">
+            <div className="pn-canvas-title">
+              <span className="pn-canvas-eyebrow">POLICY LIBRARY</span>
+              <h2>{chain ? `${chain}政策库` : '政策库'}</h2>
+              <p>覆盖国家顶层、区域监管、省市配套与金融工具四类政策，逐条附授信解读与原文附件。</p>
+            </div>
+            <div className="pn-canvas-metrics">
+              <div><span>政策总量</span><b>{chainPolicies.length}</b></div>
+              <div><span>层级</span><b>{LEVELS.length}</b></div>
+              <div><span>原文附件</span><b>{pdfCount}</b></div>
+            </div>
+          </div>
+        </div>
+
+        <div className="pn-canvas-body">
+          <section id="pn-library" className="pn-panel pn-library">
+            {!chain ? (
+              <div className="pn-empty pn-chain-empty">当前产业链暂无政策收录。</div>
+            ) : (
+              <>
+                <div className="pn-filters">
+                  <input
+                    className="pn-search"
+                    type="search"
+                    placeholder="检索政策名称 / 文号 / 发文机构"
+                    value={keyword}
+                    onChange={(e) => changeFilter(setKeyword, e.target.value)}
+                  />
+                  <div className="pn-filter-group">
+                    <span>层级</span>
+                    <button type="button" className={String(level) === 'all' ? 'is-active' : ''} onClick={() => changeFilter(setLevel, 'all')}>全部</button>
+                    {LEVELS.map((l) => <button type="button" key={l.key} className={Number(level) === l.key ? 'is-active' : ''} onClick={() => changeFilter(setLevel, l.key)}>{l.label}</button>)}
+                  </div>
+                  <div className="pn-filter-group">
+                    <span>性质</span>
+                    {NATURES.map((n) => <button type="button" key={n} className={nature === n ? 'is-active' : ''} onClick={() => changeFilter(setNature, nature === n ? '' : n)}>{n}</button>)}
+                  </div>
+                  <div className="pn-filter-group">
+                    <span>用途</span>
+                    {USAGES.map((u) => <button type="button" key={u} className={usage === u ? 'is-active' : ''} onClick={() => changeFilter(setUsage, usage === u ? '' : u)}>{u}</button>)}
+                  </div>
+                  <button type="button" className="pn-reset" onClick={resetFilters}>清除筛选</button>
+                </div>
+
+                <div className="pn-result-count">检索结果 <b>{filtered.length}</b> 份</div>
+
+                {grouped.map((g) => (
+                  <LevelGroup
+                    key={g.key}
+                    group={g}
+                    province={province}
+                    setProvince={setProvince}
+                    provinceOptions={provinceOptions}
+                  />
+                ))}
+                {!grouped.length && <p className="pn-empty">当前筛选条件下暂无匹配政策，请调整筛选条件。</p>}
+              </>
+            )}
+          </section>
+        </div>
+      </div>
+
+      <DetailPanel policy={selected} onClose={() => setSelected(null)} />
+    </main>
+  );
+}

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { INDUSTRY_OPTIONS } from './chainPalette';
 import { IndustryFlowPage, IntegratedCircuitFishbonePage, WeeklyReportPage } from './insightPages';
 import AnalysisPage from './features/analysis/AnalysisPage';
-import PolicyPage from './features/policy/PolicyPage';
+import PolicyNewPage from './features/policyNew/PolicyNewPage';
 import CreditOverviewPage from './features/credit/CreditOverviewPage';
 import AppHeader from './features/app/AppHeader';
 import SideRail from './features/app/SideRail';
@@ -151,9 +151,7 @@ function App() {
             onNavigate={openFromAssistant}
           />
         )}
-        {!isAssistant && activeTab === 'policy' && (
-          <PolicyPage selectedIndustry={activeIndustry} onNavigate={handleTabChange} />
-        )}
+        {!isAssistant && activeTab === 'policyNew' && <PolicyNewPage selectedIndustry={activeIndustry} />}
         {!isAssistant && activeTab === 'flow' && (
           <IndustryFlowPage
             selectedIndustry={activeIndustry}

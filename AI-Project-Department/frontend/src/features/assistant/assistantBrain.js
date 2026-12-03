@@ -209,9 +209,9 @@ export function answerQuestion(question, context = {}) {
   // 8) 平台其他模块
   if (has('政策', '补贴', '文件', '规划')) {
     return navigateAnswer(
-      'policy',
-      `政策解读会按「${industry}」集合展示国家、省、地市、园区四级政策，并给出对企业的影响判断。`,
-      '政策库支持导入本地文件，示例政策仅用于演示口径。',
+      'policyNew',
+      `政策解读会按「${industry}」产业链展示国家、区域、省市配套与金融政策，并给出授信视角的解读。`,
+      '政策库按产业链切换，每条政策均可查看原文附件。',
       '打开政策解读',
     );
   }
