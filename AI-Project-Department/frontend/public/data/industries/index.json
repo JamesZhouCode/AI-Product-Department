@@ -1,25 +1,8 @@
 {
  "generatedAt": "2026-11-23",
  "schemaVersion": 2,
- "note": "按一级产业链分片的企业数据目录。集成电路沿用 public/data/companies.json，其余为 2026-09 新增；储能产业为电力装备的细分链，独立成片。",
+ "note": "按一级产业链分片的企业数据目录。平台只保留集成电路、储能产业、算力产业三条链；集成电路、算力产业只认管理员上传的数据（uploadOnly），储能产业为内置分片。",
  "industries": [
-  {
-   "id": "integrated-circuit",
-   "code": "IC",
-   "label": "集成电路",
-   "file": "companies.json",
-   "source": "《集成电路企业清单-按环节.xlsx》7 张环节分表（设计 1,864 / 材料 786 / 装备 713 / 制造 501 / 封测 246 / 配套 232 / 待研判 135，4,477 个主体 · 230 家上市）· 建链数据 ic-chain.json（7 个一级环节 / 18 个二级环节 · 关系边 332 条沿用 companies.json 公开关系）",
-   "status": "ready",
-   "chainFile": "industries/ic-chain.json"
-  },
-  {
-   "id": "power",
-   "code": "PE",
-   "label": "电力装备（含储能）",
-   "file": "industries/companies-power.json",
-   "source": "电力装备（含储能）.xlsx · sheet 模板 · A列行业分类 / B列客户名称",
-   "status": "ready"
-  },
   {
    "id": "storage",
    "code": "ES",
@@ -29,19 +12,11 @@
    "status": "ready"
   },
   {
-   "id": "biomed",
-   "code": "BM",
-   "label": "生物医药",
-   "file": "industries/companies-biomed.json",
-   "source": "生物医药20260814.xlsx · sheet 模板 · A列客户名称 / B列特色字段1",
-   "status": "ready"
-  },
-  {
-   "id": "ai",
-   "code": "AI",
-   "label": "人工智能",
-   "file": "industries/companies-ai.json",
-   "source": "人工智能20260624.xlsx · 风险部、审批部建议删除客户后去重 · C列细分领域",
+   "id": "integrated-circuit",
+   "code": "IC",
+   "label": "集成电路",
+   "uploadOnly": true,
+   "source": "内置企业清单与建链快照已删除，仅展示管理员上传的企业信息表数据",
    "status": "ready"
   },
   {

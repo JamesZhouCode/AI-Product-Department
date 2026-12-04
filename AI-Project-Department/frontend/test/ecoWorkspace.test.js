@@ -180,10 +180,7 @@ test('App 接线：关注状态单实例下放，生态经营有渲染分支，�
     app.includes('<EcoPage followed={followed} onNavigate={handleTabChange} />'),
     '生态经营未接关注状态',
   );
-  assert.ok(
-    app.includes('selectedIndustry={activeIndustry} followed={followed}'),
-    '授信页未接收关注状态',
-  );
+  assert.ok(/<CreditOverviewPage[\s\S]*?followed=\{followed\}/.test(app), '授信页未接收关注状态');
   assert.ok(
     /<IntegratedCircuitFishbonePage[\s\S]*?followed=\{followed\}/.test(app),
     '图谱页未接收关注状态',
@@ -213,10 +210,13 @@ test('图谱与授信的公司信息卡都有关注入口，且状态互通', ()
 
   const credit = read('features/credit/CreditOverviewPage.jsx');
   assert.ok(
-    credit.includes('followed.has(selectedCompany)') &&
-      credit.includes('followed.toggle(selectedCompany)'),
+    credit.includes('followed.has(') && credit.includes('followed.toggle('),
     '授信抽屉未接入关注状态',
   );
+
+  const tierDrawer = read('features/credit/TierProfileDrawer.jsx');
+  assert.ok(tierDrawer.includes('tier-follow-button'), '分层抽屉缺少关注按钮');
+  assert.ok(tierDrawer.includes('已关注') && tierDrawer.includes('☆ 关注'), '分层抽屉关注文案不全');
 
   const drawer = read('features/credit/CreditProfileDrawer.jsx');
   assert.ok(drawer.includes('credit-follow-button'), '授信抽屉缺少关注按钮');

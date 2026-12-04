@@ -188,3 +188,10 @@
   font-style: normal;
   line-height: 15px;
 }
+
+/* 切产业加载期间：导航整体置灰不可点，和居中进度遮罩一起表达「先别操作」。 */
+.side-rail.is-blocked {
+  opacity: 0.55;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}

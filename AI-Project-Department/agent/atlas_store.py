@@ -125,7 +125,178 @@ def project_event_key(event: dict) -> str:
 
 
 # 营销状态档位（与前端 marketingModel.js 的 MARKETING_STATUS_ORDER 一致）。
-MARKETING_REACH_ORDER = ["marketing", "account", "deposit", "loan", "fee"]
+MARKETING_REACH_ORDER = ["marketing", "account", "deposit", "loan", "fee", "settlement"]
+
+
+def chain_label_key(label) -> str:
+    """环节名归一：去空白与常见分隔符，用于骨架表与企业表对齐。"""
+    text = str(label or "").strip()
+    for token in (" ", "\u3000", "\t", "·", "•", "・", "-", "—", "_", "/", "、", ",", "，", ".", "。", "(", ")", "（", "）"):
+        text = text.replace(token, "")
+    return text
+
+
+def chain_order_rank(label, order: list):
+    """环节在骨架表里的位次：名称全等优先，差一两个字的写法用最长公共前缀兜底。"""
+    key = chain_label_key(label)
+    if not key:
+        return None
+    for index, item in enumerate(order):
+        if chain_label_key(item) == key:
+            return index
+    best = None
+    for index, item in enumerate(order):
+        other = chain_label_key(item)
+        shared = 0
+        while shared < len(key) and shared < len(other) and key[shared] == other[shared]:
+            shared += 1
+        # 至少 4 个字相同才算同一环节，避免「算力设备」和「算力服务」被串到一起。
+        if shared >= 4 and (best is None or index < best):
+            best = index
+    return best
+
+
+def order_by_chain_order(entries: list, order: list, label_key: str = "label") -> list:
+    """按骨架表序号重排环节列表；骨架表没列到的排在最后，保持原有先后。"""
+    if not entries or not order:
+        return entries
+    inf = float("inf")
+    decorated = []
+    for index, entry in enumerate(entries):
+        rank = chain_order_rank((entry or {}).get(label_key), order)
+        decorated.append((inf if rank is None else rank, index, entry))
+    decorated.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in decorated]
+
+
+def reorder_atlas_palette(palette: list, order: list) -> list:
+    """调色板跟着一级环节一起重排。
+
+    颜色跟着环节走（不重新分配，避免地图点位与图例变色），
+    展示用的编号与上下布局按新顺序重算，保证图谱左右两列仍然交替。
+    """
+    if not palette or not order:
+        return palette
+    ordered = order_by_chain_order(palette, order)
+    result = []
+    for index, group in enumerate(ordered):
+        item = dict(group or {})
+        code = f"{index + 1:02d}"
+        side = "top" if index % 2 == 0 else "bottom"
+        item["code"] = code
+        item["side"] = side
+        atlas = item.get("atlas")
+        if isinstance(atlas, dict):
+            item["atlas"] = {**atlas, "code": code, "side": side}
+        result.append(item)
+    return result
+
+
+def _common_subsequence_length(left: str, right: str) -> int:
+    """最长公共子序列长度：二级环节常有「载板 / 覆铜版」这类一字之差。"""
+    previous = [0] * (len(right) + 1)
+    for i in range(1, len(left) + 1):
+        current = [0] * (len(right) + 1)
+        for j in range(1, len(right) + 1):
+            if left[i - 1] == right[j - 1]:
+                current[j] = previous[j - 1] + 1
+            else:
+                current[j] = max(previous[j], current[j - 1])
+        previous = current
+    return previous[len(right)]
+
+
+def sector_similarity(left, right) -> float:
+    """二级环节名称相似度（0~1），用于把企业表的写法对到骨架表的序号上。"""
+    a = chain_label_key(left)
+    b = chain_label_key(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    shorter, longer = sorted((len(a), len(b)))
+    if a in b or b in a:
+        return shorter / longer
+    return _common_subsequence_length(a, b) / longer
+
+
+def order_sectors_by_skeleton(sectors: list, order: list) -> list:
+    """按骨架表的二级环节顺序重排；匹配不上的排最后，保持原有先后。"""
+    items = [str(item) for item in (sectors or []) if item]
+    refs = [str(item) for item in (order or []) if item]
+    if len(items) < 2 or not refs:
+        return items
+    decorated = []
+    for index, sector in enumerate(items):
+        best_rank = None
+        best_score = 0.0
+        for ref_index, ref in enumerate(refs):
+            score = sector_similarity(sector, ref)
+            if score > best_score + 1e-9:
+                best_score = score
+                best_rank = ref_index
+        rank = best_rank if best_score >= 0.45 else float("inf")
+        decorated.append((float("inf") if rank is None else rank, index, sector))
+    decorated.sort(key=lambda item: (item[0], item[1]))
+    return [item[2] for item in decorated]
+
+
+def skeleton_sectors_for(chain, chain_sectors: dict) -> list:
+    """按一级环节名找骨架表里的二级环节清单（差一两个字时用公共前缀兜底）。"""
+    if not chain_sectors:
+        return []
+    names = list(chain_sectors.keys())
+    rank = chain_order_rank(chain, names)
+    if rank is not None:
+        return chain_sectors[names[rank]] or []
+    return []
+
+
+def skeleton_tertiary_groups_for(chain, chain_tertiary: dict) -> dict:
+    """按一级环节名找骨架表里的「二级 → 三级」分组（集成电路专有三层结构）。"""
+    if not chain_tertiary or not isinstance(chain_tertiary, dict):
+        return {}
+    names = list(chain_tertiary.keys())
+    rank = chain_order_rank(chain, names)
+    if rank is None:
+        return {}
+    groups = chain_tertiary[names[rank]]
+    return groups if isinstance(groups, dict) else {}
+
+
+def skeleton_tertiary_for(chain, chain_tertiary: dict) -> list:
+    """骨架表里某个一级环节的三级环节清单（按二级分组顺序拉平）。"""
+    groups = skeleton_tertiary_groups_for(chain, chain_tertiary)
+    return [str(item) for items in groups.values() for item in (items or []) if item]
+
+
+def merge_chain_tertiary(target: dict, source: dict) -> dict:
+    """多张骨架表的三级结构合并：一级 / 二级同名合并，三级按出现顺序去重。"""
+    if not source or not isinstance(source, dict):
+        return target
+    for chain, groups in source.items():
+        if not chain or not isinstance(groups, dict):
+            continue
+        chain_key_value = chain_label_key(chain)
+        existing_chain = next(
+            (name for name in target if chain_label_key(name) == chain_key_value), chain
+        )
+        bucket = target.setdefault(existing_chain, {})
+        for parent, items in groups.items():
+            if not parent:
+                continue
+            parent_key = chain_label_key(parent)
+            existing_parent = next(
+                (name for name in bucket if chain_label_key(name) == parent_key), parent
+            )
+            values = bucket.setdefault(existing_parent, [])
+            for item in items or []:
+                if not item:
+                    continue
+                if any(chain_label_key(value) == chain_label_key(item) for value in values):
+                    continue
+                values.append(str(item))
+    return target
 
 
 def marketing_record_key(record: dict) -> str:
@@ -150,6 +321,7 @@ def marketing_state_from_record(record: dict) -> dict:
             ("deposit", "deposit"),
             ("loan", "loan"),
             ("fee", "fee"),
+            ("settlement", "settlement"),
         )
         if record.get(field)
     ]
@@ -162,9 +334,12 @@ def marketing_state_from_record(record: dict) -> dict:
         "deposit": bool(record.get("deposit")),
         "loan": bool(record.get("loan")),
         "fee": bool(record.get("fee")),
+        # 重点产品结算：企业营销信息表已有该列时才为真，缺列即 False。
+        "settlement": bool(record.get("settlement")),
         "depositLevel": str(record.get("depositLevel") or ""),
         "loanLevel": str(record.get("loanLevel") or ""),
         "feeLevel": str(record.get("feeLevel") or ""),
+        "settlementLevel": str(record.get("settlementLevel") or ""),
         "source": "企业营销信息表",
     }
 
@@ -264,6 +439,8 @@ class AtlasStore:
         # 合并结果缓存：关系表可达数十万行，每次请求重新 json.loads + 合并要数秒，
         # 而前端每次切页/刷新都会读一次。用「文件行指纹」做失效判断。
         self._merged_cache: dict = {}
+        # 链外供销关系索引缓存（选中企业时展开的对端，见 _offchain_index）。
+        self._offchain_cache: dict = {}
         # 分组统计缓存：/api/health 每次都要报企业数，若每次 json.loads 全部
         # payload（关系表几十 MB）要 2s 以上，前端 1.5s 健康探测会误判「未连接」。
         self._stats_cache = None
@@ -351,6 +528,7 @@ class AtlasStore:
                 )
                 self._conn.commit()
                 self._merged_cache.clear()
+                self._offchain_cache.clear()
                 self._stats_cache = None
                 return file_id
             except Exception:
@@ -367,6 +545,7 @@ class AtlasStore:
             )
             self._conn.commit()
             self._merged_cache.clear()
+            self._offchain_cache.clear()
             self._stats_cache = None
             return cur.rowcount > 0
 
@@ -404,6 +583,7 @@ class AtlasStore:
                 )
             self._conn.commit()
             self._merged_cache.clear()
+            self._offchain_cache.clear()
             self._stats_cache = None
             return True
 
@@ -423,6 +603,7 @@ class AtlasStore:
             )
             self._conn.commit()
             self._merged_cache.clear()
+            self._offchain_cache.clear()
             self._stats_cache = None
             return cur.rowcount
 
@@ -522,6 +703,13 @@ class AtlasStore:
             }
 
         companies: dict = {}
+        # 产业链骨架表给出的一级环节顺序（行业 / 序号 / 一级环节），
+        # 企业信息表本身只有元素出现顺序，骨架表才是权威排序。
+        chain_order: list = []
+        # 骨架表给出的二级环节顺序：一级环节名 → 二级环节（按序号）。
+        chain_sectors: dict = {}
+        # 骨架表给出的三级环节结构（集成电路）：一级环节 → {二级环节: [三级环节]}。
+        chain_tertiary: dict = {}
         relations: dict = {}
         capital_events: dict = {}
         project_events: dict = {}
@@ -549,6 +737,31 @@ class AtlasStore:
                 key = str(company.get("id") or company.get("name") or "")
                 if key:
                     companies[key] = company
+            for label in data.get("chainOrder") or []:
+                key = chain_label_key(label)
+                if not key:
+                    continue
+                if any(chain_label_key(item) == key for item in chain_order):
+                    continue
+                chain_order.append(str(label))
+            # 二级环节顺序同样以骨架表为准：同名一级环节内按首次出现的行序拼接。
+            for chain, sectors in (data.get("chainSectors") or {}).items():
+                key = chain_label_key(chain)
+                if not key:
+                    continue
+                target_name = next(
+                    (name for name in chain_sectors if chain_label_key(name) == key),
+                    str(chain),
+                )
+                target = chain_sectors.setdefault(target_name, [])
+                for sector in sectors or []:
+                    sector_key = chain_label_key(sector)
+                    if not sector_key:
+                        continue
+                    if any(chain_label_key(item) == sector_key for item in target):
+                        continue
+                    target.append(str(sector))
+            merge_chain_tertiary(chain_tertiary, data.get("chainTertiary") or {})
             for relation in data.get("relations") or []:
                 relations[relation_key(relation)] = relation
             for event in data.get("capitalEvents") or []:
@@ -682,6 +895,42 @@ class AtlasStore:
         counts["qualifiedCompanyCount"] = qualified_companies
         merged["counts"] = counts
 
+        # 一级环节排序：骨架表存在时按它的序号重排 levels 与调色板；
+        # 骨架表没列到的环节保持原有先后，排在后面。
+        if chain_order:
+            merged["chainOrder"] = chain_order
+            merged["levels"] = order_by_chain_order(merged.get("levels") or [], chain_order)
+            if merged.get("atlasPalette"):
+                merged["atlasPalette"] = reorder_atlas_palette(
+                    merged["atlasPalette"], chain_order
+                )
+        # 二级环节排序：骨架表有清单时，调色板（以及图谱展开）按它的行序排。
+        if chain_sectors:
+            merged["chainSectors"] = chain_sectors
+            for item in merged.get("atlasPalette") or []:
+                order = skeleton_sectors_for(item.get("label"), chain_sectors)
+                if not order:
+                    continue
+                item["sectors"] = order_sectors_by_skeleton(item.get("sectors") or [], order)
+                atlas = item.get("atlas")
+                if isinstance(atlas, dict):
+                    atlas["sectors"] = order_sectors_by_skeleton(
+                        atlas.get("sectors") or [], order
+                    )
+        # 三级环节（集成电路）：结构挂在链条上，调色板里的节点清单按骨架顺序重排。
+        if chain_tertiary:
+            merged["chainTertiary"] = chain_tertiary
+            for item in merged.get("atlasPalette") or []:
+                order = skeleton_tertiary_for(item.get("label"), chain_tertiary)
+                if not order:
+                    continue
+                for target in (item, item.get("atlas") if isinstance(item.get("atlas"), dict) else None):
+                    if not target:
+                        continue
+                    nodes = target.get("tertiarySectors") or []
+                    if nodes:
+                        target["tertiarySectors"] = order_sectors_by_skeleton(nodes, order)
+
         names = [item["fileName"] for item in file_summaries]
         latest_at = max(item["uploadedAt"] for item in file_summaries)
         result = {
@@ -709,6 +958,93 @@ class AtlasStore:
         if not row:
             return None
         return self.read_merged(row["industry_group"])
+
+    # ---- 链外供销关系（地图选中企业时展开） --------------------------------
+
+    def _offchain_index(self, industry_group):
+        """按「锚点企业在链、对端不在链」建索引并缓存。
+
+        trim 包为了首屏体积把这类关系全裁掉了（算力 10 万行 → 3 千行），
+        但选中企业时需要把它们画在点位周围，所以单独按产业组做一份精简索引：
+        {企业名: [关系(只留地图要用的字段)]}，写操作时整体失效。
+        """
+        group = normalize_group(industry_group)
+        cached = self._offchain_cache.get(group)
+        if cached is not None:
+            return cached
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM atlas_files"
+                " WHERE industry_group=? ORDER BY uploaded_at ASC, id ASC",
+                (group,),
+            ).fetchall()
+        if not rows:
+            return {}
+        company_names: set = set()
+        payloads = []
+        for row in rows:
+            data = (json.loads(row["payload_json"] or "{}").get("data") or {})
+            payloads.append(data)
+            for company in data.get("companies") or []:
+                name = str(company.get("name") or "").strip()
+                if name:
+                    company_names.add(name)
+        index: dict = {}
+        for data in payloads:
+            for relation in data.get("relations") or []:
+                if str(relation.get("relationType") or "") not in ("客户", "供应商"):
+                    continue
+                source = str(relation.get("from") or "").strip()
+                target = str(relation.get("to") or "").strip()
+                if not source or not target:
+                    continue
+                anchor = peer = ""
+                if source in company_names and target not in company_names:
+                    anchor, peer = source, target
+                elif target in company_names and source not in company_names:
+                    anchor, peer = target, source
+                else:
+                    continue
+                index.setdefault(anchor, []).append(
+                    {
+                        "id": relation.get("id"),
+                        "from": source,
+                        "to": target,
+                        "relationType": relation.get("relationType"),
+                        "relationLabel": relation.get("relationLabel") or "",
+                        "source": relation.get("source") or "",
+                        "sourceTable": relation.get("sourceTable") or "",
+                        "relDate": relation.get("relDate") or "",
+                        "depth": relation.get("depth"),
+                        "peer": peer,
+                    }
+                )
+        # 进程内缓存：任何写操作（上传 / 覆盖 / 删除）都会 clear，
+        # 不必每次请求都读几十 MB 的 payload 算指纹（warm 请求 ~0.6s → 亚毫秒级）。
+        with self._lock:
+            self._offchain_cache[group] = index
+        return index
+
+    def offchain_relations(self, industry_group, company_name, limit=600):
+        """某在链企业的链外供销关系（对端没有坐标，前端按固定半径环绕绘制）。
+
+        返回 {"company", "relations": [...], "peerCount", "total", "truncated"}；
+        企业不存在或没有链外对端时 relations 为空数组。
+        """
+        name = str(company_name or "").strip()
+        if not name:
+            return None
+        index = self._offchain_index(industry_group)
+        relations = index.get(name) or []
+        peers = {item["peer"] for item in relations}
+        limited = relations[: max(0, int(limit or 0))] if limit else relations
+        return {
+            "company": name,
+            "relations": limited,
+            "peerCount": len(peers),
+            "total": len(relations),
+            "truncated": len(limited) < len(relations),
+        }
 
     def group_stats(self):
         """各产业组的文件与企业总数（/api/health 用）。结果按写操作失效缓存。"""

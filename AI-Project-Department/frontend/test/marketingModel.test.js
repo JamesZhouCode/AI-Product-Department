@@ -212,7 +212,7 @@ test('多旗状态表：statusListMapFromEvents 按企业 ID 分组且跳过未�
   assert.deepEqual(lists.get('cp-C'), ['loan']);
 });
 
-test('营销状态档位含「中收」，顺序为 已营销 → 已开户 → 已存款 → 已贷款 → 中收', () => {
+test('营销状态档位含「中收」与「重点产品结算」，顺序为 已营销 → 已开户 → 已存款 → 已贷款 → 中收 → 重点产品结算', () => {
   assert.deepEqual(MARKETING_STATUS_ORDER, [
     'none',
     'marketing',
@@ -220,9 +220,31 @@ test('营销状态档位含「中收」，顺序为 已营销 → 已开户 → 
     'deposit',
     'loan',
     'fee',
+    'settlement',
   ]);
   assert.equal(MARKETING_STATUSES.fee.label, '中收');
   assert.equal(MARKETING_STATUSES.marketing.label, '已营销');
+  assert.equal(MARKETING_STATUSES.settlement.label, '重点产品结算');
+  assert.equal(MARKETING_STATUSES.settlement.rank, 6);
+});
+
+test('重点产品结算：营销表有此列时单独成一档，且为最高档', () => {
+  const withSettlement = buildMarketingState({
+    marketed: true,
+    account: true,
+    fee: true,
+    settlement: true,
+    settlementLevel: 'B',
+  });
+  assert.equal(withSettlement.status, 'settlement');
+  assert.deepEqual(withSettlement.statuses, ['settlement', 'fee', 'account', 'marketing']);
+  assert.equal(withSettlement.settlementLevel, 'B');
+  // 缺列（undefined / false）时不影响原有最高档
+  const withoutColumn = buildMarketingState({ marketed: true, fee: true });
+  assert.equal(withoutColumn.status, 'fee');
+  assert.deepEqual(withoutColumn.statuses, ['fee', 'marketing']);
+  assert.equal(withoutColumn.settlement, false);
+  assert.equal(marketingProfileFromState(withSettlement).levels.settlement, 'B');
 });
 
 test('企业营销信息表记录 → buildMarketingState：多阶段并存，中收最高档', () => {

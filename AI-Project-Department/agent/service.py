@@ -28,32 +28,34 @@ from urllib.parse import parse_qs, unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from atlas_store import AtlasStore, normalize_group, utc_now  # noqa: E402
+from finreport_store import FinReportStore, normalize_chain_code  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
+FINREPORT_DB_PATH = os.environ.get("FINREPORT_DB") or str(BASE_DIR / "data" / "finreport.db")
 HOST = os.environ.get("AGENT_HOST") or "127.0.0.1"
 PORT = int(os.environ.get("AGENT_PORT") or "8787")
 MAX_BODY = 512 * 1024 * 1024
 # 设置后上传/删除需带 X-Atlas-Token；默认内网演示不校验。
 TOKEN = os.environ.get("ATLAS_TOKEN") or ""
 
-# /api/health 返回的产业组标签（code 即 industryGroupFor 的六个组 id）。
+# /api/health 返回的产业组标签（code 即 industryGroupFor 的三个组 id）。
 INDUSTRY_LABELS = {
     "integrated-circuit": "集成电路",
-    "power": "电力装备（含储能）",
     "storage": "储能产业",
-    "biomed": "生物医药",
-    "ai": "人工智能",
     "compute": "算力产业",
 }
 
 _FILE_ID_RE = re.compile(r"^/api/atlas/file/(\d+)(/data|/content)?$")
+_FINREPORT_COMP_RE = re.compile(r"^/api/finreport/companies/([^/]+)(/checks)?$")
+_FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
 
 
 class AtlasServiceHandler(BaseHTTPRequestHandler):
     server_version = "AtlasDataService/1.0"
     protocol_version = "HTTP/1.1"
     store: AtlasStore = None  # 由 serve() 注入
+    finreport_store: FinReportStore | None = None  # 由 serve() 注入
 
     # ---- 基础工具 ---------------------------------------------------------
 
@@ -137,9 +139,29 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_data(params)
             if path == "/api/atlas/files":
                 return self._handle_files(params)
+            if path == "/api/atlas/offchain-relations":
+                return self._handle_offchain_relations(params)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/content":
                 return self._handle_file_content(int(match.group(1)))
+            # ---- 财报分析（SQLite 结构化库） ----
+            if path == "/api/finreport/chains":
+                return self._handle_finreport_chains(params)
+            if path == "/api/finreport/companies":
+                return self._handle_finreport_companies(params)
+            if path == "/api/finreport/search":
+                return self._handle_finreport_search(params)
+            if path == "/api/finreport/index":
+                return self._handle_finreport_index(params)
+            fr_chain = _FINREPORT_CHAIN_RE.match(path)
+            if fr_chain:
+                return self._handle_finreport_overview(unquote(fr_chain.group(1)), params)
+            fr_comp = _FINREPORT_COMP_RE.match(path)
+            if fr_comp:
+                code = unquote(fr_comp.group(1))
+                if fr_comp.group(2) == "/checks":
+                    return self._handle_finreport_checks(code, params)
+                return self._handle_finreport_company(code, params)
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001 —— 统一兜底返回 JSON 错误
             traceback.print_exc()
@@ -150,6 +172,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/atlas/file":
                 return self._handle_upload(params)
+            if path == "/api/finreport/workbook":
+                return self._handle_finreport_upload(params)
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001
             traceback.print_exc()
@@ -195,16 +219,21 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 }
             )
         total = sum(item["companyCount"] for item in industries)
-        return self._send_json(
-            200,
-            {
-                "status": "ok",
-                "service": "atlas-data",
-                "generatedAt": utc_now(),
-                "industries": industries,
-                "atlas": {"files": sum(i["fileCount"] for i in industries), "companies": total},
-            },
-        )
+        payload = {
+            "status": "ok",
+            "service": "atlas-data",
+            "generatedAt": utc_now(),
+            "industries": industries,
+            "atlas": {"files": sum(i["fileCount"] for i in industries), "companies": total},
+        }
+        if self.finreport_store is not None:
+            fr_stats = self.finreport_store.stats()
+            payload["finreport"] = {
+                "companies": fr_stats["companies"],
+                "periods": fr_stats["periods"],
+                "chains": len(fr_stats["chains"]),
+            }
+        return self._send_json(200, payload)
 
     def _handle_upload(self, params):
         if not self._check_token():
@@ -274,6 +303,27 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             200, {"industryId": normalize_group(industry), "files": self.store.list_files(industry)}
         )
 
+    def _handle_offchain_relations(self, params):
+        """选中企业时展开的链外供销对端（trim 首屏包不带的那些关系）。
+
+        参数：industry（产业组 id）、company（在链企业名称）、limit（可选，默认 600）。
+        """
+        industry = params.get("industry") or ""
+        company = params.get("company") or ""
+        if not industry or not company:
+            return self._send_json(400, {"error": "缺少 industry 或 company 参数"})
+        limit = params.get("limit")
+        result = self.store.offchain_relations(
+            industry, company, limit=int(limit) if str(limit or "").isdigit() else 600
+        )
+        return self._send_json(
+            200,
+            {
+                "industryId": normalize_group(industry),
+                **(result or {"company": company, "relations": [], "peerCount": 0, "total": 0}),
+            },
+        )
+
     def _handle_file_content(self, file_id):
         record = self.store.read_file_content(file_id)
         if not record:
@@ -312,18 +362,286 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         return self._send_json(200, {"deleted": deleted, "industryId": normalize_group(industry)})
 
 
+    # ---- 财报 SQLite 处理器 -----------------------------------------------
+
+    def _require_finreport(self):
+        if self.finreport_store is None:
+            self._send_json(503, {"error": "财报数据库服务未初始化"})
+            return False
+        return True
+
+    def _parse_year_param(self, params, default=2025):
+        raw = str(params.get("year") or "").strip()
+        if not raw:
+            return default
+        try:
+            yr = int(raw)
+            return yr if 2000 <= yr <= 2100 else default
+        except ValueError:
+            return default
+
+    def _parse_int_param(self, params, key, default):
+        raw = str(params.get(key) or "").strip()
+        if not raw:
+            return default
+        try:
+            return int(raw)
+        except ValueError as exc:
+            raise ValueError(f"参数 {key} 必须为整数") from exc
+
+    def _handle_finreport_chains(self, params):
+        if not self._require_finreport():
+            return None
+        year = self._parse_year_param(params, 2025)
+        return self._send_json(200, self.finreport_store.read_chains_meta(year=year))
+
+    def _handle_finreport_companies(self, params):
+        if not self._require_finreport():
+            return None
+        try:
+            year = self._parse_year_param(params, 2025)
+            ids_raw = str(params.get("ids") or "").strip()
+            ids = [x.strip() for x in ids_raw.split(",") if x.strip()] if ids_raw else None
+            page = self._parse_int_param(params, "page", 1)
+            page_size = self._parse_int_param(params, "pageSize", 30)
+            chain_key = unquote(params.get("chain") or "").strip()
+            segment = unquote(params.get("segment") or "").strip()
+            sub_segment = unquote(params.get("subSegment") or "").strip()
+            include_cross = str(params.get("includeCross") or "").lower() in ("1", "true", "yes")
+            query = unquote(params.get("q") or "").strip()
+            sort = str(params.get("sort") or "rev25_desc").strip()
+            cursor = str(params.get("cursor") or "").strip() or None
+            payload = self.finreport_store.query_companies_page(
+                chain_key=chain_key,
+                segment=segment,
+                sub_segment=sub_segment,
+                include_cross=include_cross,
+                query=query,
+                sort=sort,
+                page=page,
+                page_size=page_size,
+                cursor=cursor,
+                ids=ids,
+                year=year,
+            )
+            return self._send_json(200, payload)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+
+    def _handle_finreport_search(self, params):
+        if not self._require_finreport():
+            return None
+        try:
+            year = self._parse_year_param(params, 2025)
+            limit = self._parse_int_param(params, "limit", 20)
+            query = unquote(params.get("q") or "").strip()
+            chain_key = unquote(params.get("chain") or "").strip()
+            payload = self.finreport_store.search_companies(
+                query=query, chain_key=chain_key, limit=limit, year=year
+            )
+            return self._send_json(200, payload)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+
+    def _handle_finreport_index(self, params):
+        if not self._require_finreport():
+            return None
+        year = self._parse_year_param(params, 2025)
+        return self._send_json(200, self.finreport_store.read_catalog(year=year))
+
+    def _handle_finreport_overview(self, chain_key, params):
+        if not self._require_finreport():
+            return None
+        year = self._parse_year_param(params, 2025)
+        agg = str(params.get("agg") or "avg").strip().lower()
+        segment = unquote(params.get("segment") or "").strip()
+        sub_segment = unquote(params.get("subSegment") or "").strip()
+        include_cross = str(params.get("includeCross") or "").lower() in ("1", "true", "yes")
+        overview = self.finreport_store.read_overview(
+            chain_key,
+            agg=agg,
+            segment=segment,
+            sub_segment=sub_segment,
+            include_cross=include_cross,
+            year=year,
+        )
+        if not overview:
+            return self._send_json(404, {"error": f"未找到产业链 {chain_key}"})
+        return self._send_json(200, overview)
+
+    def _handle_finreport_company(self, code, params):
+        if not self._require_finreport():
+            return None
+        year = self._parse_year_param(params, 2025)
+        detail = self.finreport_store.read_company_detail(code, year=year)
+        if not detail:
+            return self._send_json(404, {"error": f"未找到企业财报：{code}"})
+        return self._send_json(200, detail)
+
+    def _handle_finreport_checks(self, code, params):
+        if not self._require_finreport():
+            return None
+        try:
+            period = str(params.get("period") or "").strip() or None
+            status = str(params.get("status") or "").strip() or None
+            scope = str(params.get("scope") or "").strip() or None
+            page = self._parse_int_param(params, "page", 1)
+            page_size = self._parse_int_param(params, "pageSize", 50)
+            report = self.finreport_store.read_reconciliation(
+                code,
+                period_code=period,
+                status=status,
+                scope=scope,
+                page=page,
+                page_size=page_size,
+            )
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        if not report:
+            return self._send_json(404, {"error": f"未找到企业勾稽记录：{code}"})
+        return self._send_json(200, report)
+
+    def _handle_finreport_upload(self, params):
+        if not self._check_token() or not self._require_finreport():
+            return None
+        body = self._read_body()
+        if not body:
+            return self._send_json(400, {"error": "请求体为空，请上传五页基础分析表 Excel"})
+        try:
+            from finreport_parser import parse_basic_workbook
+        except Exception as exc:  # noqa: BLE001
+            return self._send_json(500, {"error": f"解析器加载失败：{exc}"})
+        try:
+            parsed = parse_basic_workbook(body)
+        except Exception as exc:  # noqa: BLE001
+            return self._send_json(400, {"error": f"Excel 解析失败：{exc}"})
+
+        file_name = unquote(params.get("name") or "基础分析表.xlsx")
+        stock_code = unquote(params.get("stockCode") or "").strip().split(".")[0] or parsed.get("stockCode") or ""
+        if not stock_code:
+            m = re.search(r"(\d{6})", file_name)
+            stock_code = m.group(1) if m else ""
+        stock_symbol = parsed.get("stockSymbol") or None
+        credit_code = unquote(params.get("creditCode") or "").strip() or None
+        full_name = unquote(params.get("fullName") or "").strip() or parsed.get("companyTitle") or file_name
+        short_name = unquote(params.get("shortName") or "").strip() or full_name
+        chain_param = unquote(params.get("chain") or "").strip()
+        chain_code = normalize_chain_code(chain_param or "ic")
+        segment = unquote(params.get("segment") or "").strip()
+        sub_segment = unquote(params.get("subSegment") or "").strip()
+        tier = unquote(params.get("tier") or "上市企业").strip()
+        region = unquote(params.get("region") or "").strip()
+        store_blob = str(params.get("storeBlob") or "1").lower() in ("1", "true", "yes")
+
+        # 与产业链主页同源：自动匹配主页一级/二级环节与跨链归属（若未手工指定环节）
+        memberships: list[dict] = []
+        atlas_db_path = getattr(self.store, "_path", None) if self.store is not None else None
+        try:
+            from finreport_atlas_sync import (
+                load_homepage_chain_catalogs,
+                resolve_company_homepage_memberships,
+                sync_homepage_skeleton_to_store,
+            )
+
+            if not self.finreport_store.stats()["chains"]:
+                catalogs = sync_homepage_skeleton_to_store(
+                    self.finreport_store, atlas_db_path=atlas_db_path
+                )
+            elif not segment:
+                catalogs = load_homepage_chain_catalogs(atlas_db_path=atlas_db_path)
+            else:
+                catalogs = {}
+
+            if not segment and catalogs:
+                resolved = resolve_company_homepage_memberships(
+                    catalogs,
+                    stock_code=stock_code,
+                    credit_code=credit_code or "",
+                    full_name=full_name,
+                    short_name=short_name,
+                    preferred_chain=chain_param,
+                )
+                if resolved["matched"]:
+                    memberships = resolved["memberships"]
+                    meta_hp = resolved["meta"]
+                    credit_code = credit_code or meta_hp.get("credit_code") or None
+                    region = region or meta_hp.get("region") or ""
+                    full_name = full_name or meta_hp.get("full_name") or full_name
+        except Exception:  # noqa: BLE001
+            memberships = []
+
+        if not memberships:
+            if not any(ch["code"] == chain_code for ch in self.finreport_store.stats()["chains"]):
+                self.finreport_store.upsert_chain(
+                    chain_code,
+                    name=f"{chain_code}产业链",
+                    short_name=chain_code,
+                    status="active",
+                )
+            memberships = [
+                {
+                    "chain_code": chain_code,
+                    "is_primary": True,
+                    "level1_segment": segment,
+                    "level2_segment": sub_segment,
+                    "tier": tier,
+                    "source_list": file_name,
+                }
+            ]
+
+        res = self.finreport_store.save_parsed_workbook(
+            parsed,
+            company_meta={
+                "short_name": short_name,
+                "full_name": full_name,
+                "credit_code": credit_code,
+                "stock_code": stock_code or None,
+                "stock_symbol": stock_symbol,
+                "is_listed": bool(stock_code),
+                "region": region,
+            },
+            chain_memberships=memberships,
+            file_name=file_name,
+            raw_bytes=body,
+            store_blob=store_blob,
+            operator="http_upload",
+            replace_memberships=bool(not segment and memberships),
+        )
+        return self._send_json(
+            200,
+            {
+                "saved": True,
+                "companyId": res["companyId"],
+                "stockCode": stock_code,
+                "templateVer": parsed.get("templateVer") or "basic_20261201",
+                "batchId": res["batchId"],
+                "periods": sorted({p for p, _ in parsed.get("bs", {}).keys()}),
+                "checksPassed": res["checksPassed"],
+                "checksTotal": res["checksTotal"],
+                "message": "五页基础分析表已解析落库并完成勾稽校验",
+            },
+        )
+
+
 def serve():
     store = AtlasStore(DB_PATH)
+    fr_store = FinReportStore(FINREPORT_DB_PATH)
     AtlasServiceHandler.store = store
+    AtlasServiceHandler.finreport_store = fr_store
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
     server.daemon_threads = True
-    print(f"atlas-data 服务已启动：http://{HOST}:{PORT}  (db: {DB_PATH})")
+    print(
+        f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"
+        f"  atlas db     : {DB_PATH}\n"
+        f"  finreport db : {FINREPORT_DB_PATH}"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
         server.server_close()
+        fr_store.close()
         store.close()
 
 

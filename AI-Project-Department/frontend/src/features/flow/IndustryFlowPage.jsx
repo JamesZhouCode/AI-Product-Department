@@ -1439,12 +1439,9 @@ function RelationRail({ company, edges, onClose, onOpen }) {
 /* ---------------- 页面 ---------------- */
 
 // 已建成完整建链数据的行业 → 链文件与企业分片。未列出的行业显示空状态提示，不静默回落。
-// 集成电路的分片沿用 public/data/companies.json（就是该行业的全量企业主表，含画像与关系）。
+// 集成电路的内置企业清单与建链快照已删除，只认上传数据；上传后由产业图谱/地图展示，
+// 这里不再保留静态分片，避免又出现一份写死的企业列表。
 const CHAIN_FILES_BY_INDUSTRY = {
-  集成电路: {
-    chain: 'data/industries/ic-chain.json',
-    shard: 'data/companies.json',
-  },
   储能产业: {
     chain: 'data/industries/storage-chain.json',
     shard: 'data/industries/companies-storage.json',
@@ -1840,7 +1837,7 @@ export default function IndustryFlowPage({ selectedIndustry = '', companyDetailP
       {industryMismatch && (
         <p className="flow-industry-notice">
           本页演示的是<b>{data.industry}</b>的建链方法；顶部当前一级链为「{selectedIndustry}
-          」，本页暂无该行业独立建链数据，图谱 / 地图 / 周报页签会跟随该选择切换。
+          」，本页暂无该行业独立建链数据，图谱 / 地图页签会跟随该选择切换。
         </p>
       )}
 

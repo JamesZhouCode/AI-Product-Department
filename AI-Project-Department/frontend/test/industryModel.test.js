@@ -91,7 +91,7 @@ test('integrated-circuit secondary chains keep the approved display order', () =
 });
 
 test('independent industry palettes draw distinct colors from the signal pool', () => {
-  for (const industry of ['电力装备（含储能）', '生物医药', '人工智能']) {
+  for (const industry of ['储能产业', '算力产业']) {
     const colors = chainPaletteFor(industry)
       .filter((group) => group.id !== 'pending')
       .map((group) => group.color);
@@ -128,63 +128,71 @@ test('buildIndustrySnapshot exposes secondary-chain rollups for the full industr
 });
 
 test('buildIndustrySnapshot uses the selected industry palette', () => {
-  const powerData = {
+  const storageData = {
     companies: [
       listedCompany({
-        name: '电力场景企业',
-        industry: '电力装备（含储能）',
-        primaryIndustry: '电力装备（含储能）',
-        chain: '用电领域',
-        secondaryIndustry: '用电领域',
-        sector: '数据中心',
+        name: '材料企业',
+        industry: '储能产业',
+        primaryIndustry: '储能产业',
+        chain: '资源与材料',
+        secondaryIndustry: '资源与材料',
+        sector: '电池主材与辅材',
       }),
       listedCompany({
-        name: '储能系统企业',
-        industry: '电力装备（含储能）',
-        primaryIndustry: '电力装备（含储能）',
-        chain: '储能领域',
-        secondaryIndustry: '储能领域',
-        sector: '储能系统（待细分）',
+        name: '电池企业',
+        industry: '储能产业',
+        primaryIndustry: '储能产业',
+        chain: '电池与核心部件',
+        secondaryIndustry: '电池与核心部件',
+        sector: '储能电池本体',
       }),
     ],
     relations: [],
   };
-  const snapshot = buildIndustrySnapshot(powerData, '电力装备（含储能）');
+  const snapshot = buildIndustrySnapshot(storageData, '储能产业');
 
   assert.deepEqual(
     snapshot.secondaryStats.filter((group) => group.count > 0).map((group) => group.label),
-    ['用电领域', '储能领域'],
+    ['资源与材料', '电池与核心部件'],
   );
   assert.deepEqual(
     snapshot.stages.map((stage) => stage.label),
-    ['用电领域', '储能领域'],
+    [
+      '资源与材料',
+      '核心电子器件',
+      '核心装备',
+      '检测认证与标准',
+      '电池与核心部件',
+      '系统集成与工程建设',
+      '应用与运营',
+    ],
   );
-  assert.match(snapshot.story.headline, /电力装备/);
+  assert.match(snapshot.story.headline, /储能/);
 });
 
 test('industry atlas keeps multi-classification companies in every matching chain', () => {
-  const biomedData = {
+  const storageData = {
     companies: [
       listedCompany({
-        name: '多环节医药企业',
-        industry: '生物医药',
-        primaryIndustry: '生物医药',
-        chain: '创新药',
-        secondaryIndustry: '创新药',
+        name: '多环节储能企业',
+        industry: '储能产业',
+        primaryIndustry: '储能产业',
+        chain: '资源与材料',
+        secondaryIndustry: '资源与材料',
         sector: '',
         classifications: [
-          { chain: '创新药', sector: '' },
-          { chain: 'CXO', sector: '' },
+          { chain: '资源与材料', sector: '' },
+          { chain: '电池与核心部件', sector: '' },
         ],
       }),
     ],
     relations: [],
   };
-  const model = buildIndustryAtlasModel(biomedData, '生物医药');
+  const model = buildIndustryAtlasModel(storageData, '储能产业');
 
   assert.equal(model.companies.length, 1);
-  assert.equal(model.secondary.find((group) => group.id === 'biomed-innovative').count, 1);
-  assert.equal(model.secondary.find((group) => group.id === 'biomed-cxo').count, 1);
+  assert.equal(model.secondary.find((group) => group.id === 'storage-materials').count, 1);
+  assert.equal(model.secondary.find((group) => group.id === 'storage-cell').count, 1);
   assert.equal(model.secondary.flatMap((group) => group.companies).length, 2);
 });
 

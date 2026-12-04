@@ -74,8 +74,30 @@ export async function fetchAtlasMerged(industryId) {
   return request(`/api/atlas/data?industry=${encodeURIComponent(groupKey(industryId))}&trim=1`);
 }
 
-/** 后端已落库文件清单（含原件，可重新下载）。 */
-export async function listAtlasFiles(industryId) {
+/**
+ * 某在链企业的链外供销关系（供应商 / 客户里对端不在链表里的那些）。
+ * trim 首屏包会把这类关系全部裁掉，选中企业时按需单独拉，避免首屏上百 MB。
+ *
+ * limit 取 2000：信息卡的「更多」要能展开全部对端（储能头部企业最多约 2000 条），
+ * 后端默认 600 会把关系裁掉，卡片上就少一批企业。
+ */
+export async function fetchOffChainRelations(industryId, companyName, limit = 2000) {
+  const params = new URLSearchParams({
+    industry: groupKey(industryId),
+    company: companyName,
+    limit: String(limit),
+  });
+  const payload = await request(`/api/atlas/offchain-relations?${params.toString()}`, {}, 20000);
+  // peerCount 是后端按全量索引算出的对端家数（不受 limit 截断影响），图例用它报总数。
+  return {
+    relations: payload?.relations || [],
+    peerCount: Number(payload?.peerCount || 0),
+    total: Number(payload?.total || 0),
+    truncated: Boolean(payload?.truncated),
+  };
+}
+
+/** 后端已落库文件清单（含原件，可重新下载）。 */ export async function listAtlasFiles(industryId) {
   const payload = await request(
     `/api/atlas/files?industry=${encodeURIComponent(groupKey(industryId))}`,
   );

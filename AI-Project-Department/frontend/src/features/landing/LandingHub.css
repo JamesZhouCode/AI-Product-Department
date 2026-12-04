@@ -113,8 +113,9 @@
 
 /* ===== 左侧目录栏 ===== */
 .hub-rail {
-  flex: 0 0 86px;
-  width: 86px;
+  /* 96px：底部「产业链(试用版)」9 个字要单行放下，86px 会贴着圆角边框 */
+  flex: 0 0 96px;
+  width: 96px;
   padding: 16px 6px;
   display: flex;
   flex-direction: column;
@@ -163,6 +164,13 @@
   font-weight: 700;
   line-height: 1.25;
   text-align: center;
+}
+/* 「产业链」入口带试用标识：9 个字比原子标签长，略压字号并禁止换行，
+   配合 96px 侧栏单行放下（86px 时 11px 会折成两行）。 */
+.hub-rail-label-trial {
+  font-size: 10.5px;
+  letter-spacing: -0.3px;
+  white-space: nowrap;
 }
 .hub-rail-sep {
   height: 1px;

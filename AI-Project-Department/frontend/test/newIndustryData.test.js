@@ -4,14 +4,11 @@ import path from 'node:path';
 import test from 'node:test';
 
 const root = process.cwd();
-const files = ['power', 'storage', 'biomed', 'ai'].map((key) =>
+const files = ['storage'].map((key) =>
   path.join(root, 'public', 'data', 'industries', `companies-${key}.json`),
 );
 const expectedIndustryByKey = {
-  power: '电力装备（含储能）',
   storage: '储能产业',
-  biomed: '生物医药',
-  ai: '人工智能',
 };
 
 function readPayload(file) {

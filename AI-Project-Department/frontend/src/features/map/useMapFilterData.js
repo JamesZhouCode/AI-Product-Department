@@ -1,7 +1,8 @@
 import { useMemo } from 'react';
-import { demoPoints } from '../../demoPoints';
-import { normalize } from '../../shared/text';
-import { companyMatchesFilters, DIRECT_MUNICIPALITIES, regionMatches } from './mapFilterMatch';
+import { demoPoints } from '../../demoPoints.js';
+import { normalize } from '../../shared/text.js';
+import { companyMatchesFilters, DIRECT_MUNICIPALITIES, regionMatches } from './mapFilterMatch.js';
+import { PROVINCE_SCOPE_OPTIONS, provinceShortName } from './regionScope.js';
 
 export { DIRECT_MUNICIPALITIES };
 
@@ -27,8 +28,36 @@ const CITY_PROVINCE_ENTRIES = Object.entries(CITY_PROVINCE).flatMap(([city, prov
   [`${city}市`, province],
 ]);
 const CITY_PROVINCE_MAP = new Map(CITY_PROVINCE_ENTRIES);
+const PROVINCE_BY_ALIAS = new Map(
+  PROVINCE_SCOPE_OPTIONS.flatMap((name) => [
+    [name, name],
+    [provinceShortName(name), name],
+  ]).filter(([alias]) => Boolean(alias)),
+);
+// 长名优先，避免「海南」先命中「海南藏族自治州」这类地址片段。
+const PROVINCE_ALIASES = Array.from(PROVINCE_BY_ALIAS.keys()).sort((a, b) => b.length - a.length);
 const NON_ADMINISTRATIVE_DISTRICT_PATTERN =
   /工业区|开发区|产业园|工业园|科技园|科技城|经济技术开发区|高新技术产业开发区|化学工业区|保税区|功能区/;
+
+// 地址里的省份（全称或惯用短名）。企业信息表可能不含地址，解析失败返回空串。
+function provinceFromAddress(address) {
+  const text = String(address || '').trim();
+  if (!text) return '';
+  const head = PROVINCE_ALIASES.find((alias) => text.startsWith(alias));
+  if (head) return PROVINCE_BY_ALIAS.get(head);
+  const anywhere = PROVINCE_ALIASES.find((alias) => text.includes(alias));
+  return anywhere ? PROVINCE_BY_ALIAS.get(anywhere) : '';
+}
+
+const provinceKey = (value) =>
+  String(value || '')
+    .replace(/省|市|自治区|特别行政区|壮族|回族|维吾尔/g, '')
+    .trim();
+
+function sameProvince(a, b) {
+  const left = provinceKey(a);
+  return Boolean(left) && left === provinceKey(b);
+}
 
 function administrativeDistrictFor(value, province, shanghaiDistrictNames) {
   if (!value) return '';
@@ -74,23 +103,40 @@ function regionFromText(value) {
   return { province, city: canonicalCityFor(match, province) };
 }
 
-function regionForCompany(company, demo, shanghaiDistrictNames) {
+// 导出供单测覆盖「省列与地址冲突」的归属判定。
+export function regionForCompany(company, demo, shanghaiDistrictNames) {
   const fromName = regionFromText(company.name);
   const fromAddress = regionFromText(company.address);
   const explicit = company.region || {};
-  const city = canonicalCityFor(
-    explicit.city || fromName?.city || fromAddress?.city || demo?.city,
-    explicit.province || fromName?.province || fromAddress?.province || demo?.province,
+  const explicitProvince = explicit.province || '';
+  const addressProvince = provinceFromAddress(company.address);
+  // 上传表里的「省 / 市」有时是营销归属而不是企业所在地：甘肃省的企业被填成
+  // 「江苏省 / 南通市」时，筛选南通会把坐标在甘肃的点也带出来。地址能解析出省份
+  // 且与省列冲突时以地址为准（坐标通常与地址一致），并清空城市/区县避免误入他市。
+  const provinceConflict = Boolean(
+    explicitProvince && addressProvince && !sameProvince(explicitProvince, addressProvince),
   );
-  const province =
-    explicit.province ||
-    fromName?.province ||
-    fromAddress?.province ||
-    demo?.province ||
-    CITY_PROVINCE_MAP.get(city) ||
-    '';
+  const city = provinceConflict
+    ? ''
+    : canonicalCityFor(
+        explicit.city || fromName?.city || fromAddress?.city || demo?.city,
+        explicitProvince || fromName?.province || fromAddress?.province || demo?.province,
+      );
+  const province = provinceConflict
+    ? addressProvince
+    : explicitProvince ||
+      fromName?.province ||
+      fromAddress?.province ||
+      addressProvince ||
+      demo?.province ||
+      CITY_PROVINCE_MAP.get(city) ||
+      '';
   const district =
-    explicit.district || fromName?.district || fromAddress?.district || demo?.district || '';
+    (provinceConflict ? '' : explicit.district) ||
+    fromName?.district ||
+    fromAddress?.district ||
+    demo?.district ||
+    '';
   return {
     name: normalize(company.name),
     province,

@@ -11,16 +11,8 @@
   height: 0;
   display: inline-block;
   flex: 0 0 17px;
-  border-top: 2px dashed var(--purple);
-}
-.legend-line.supply {
-  border-color: var(--blue);
-}
-.legend-line.distribution {
-  border-color: var(--orange);
-}
-.legend-line.equity {
-  border-color: #9651c7;
+  /* 颜色由调用方传入（地图图例直接取 shared/relationTypes 的线色）。 */
+  border-top: 2px dashed var(--line-strong);
 }
 
 .relation-kind {

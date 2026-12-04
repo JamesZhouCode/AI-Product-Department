@@ -17,9 +17,21 @@ export const MARKETING_STATUSES = {
   loan: { key: 'loan', label: '已贷款', color: '#d64545', rank: 4 },
   // 中收（中间业务收入）：手续费 / 佣金类业务落地，与存贷款并列的一项达成。
   fee: { key: 'fee', label: '中收', color: '#7b5bc7', rank: 5 },
+  // 重点产品结算：重点产品（结算类）落地。企业营销信息表里对应的「有重点产品结算」列，
+  // 目前表里普遍还没有这一列，前端照常列进「营销进度」下拉（计数 0 时置灰），
+  // 后续上传的表补上该列即自动生效，不需要改代码。
+  settlement: { key: 'settlement', label: '重点产品结算', color: '#c2478a', rank: 6 },
 };
 
-export const MARKETING_STATUS_ORDER = ['none', 'marketing', 'account', 'deposit', 'loan', 'fee'];
+export const MARKETING_STATUS_ORDER = [
+  'none',
+  'marketing',
+  'account',
+  'deposit',
+  'loan',
+  'fee',
+  'settlement',
+];
 
 // 上传的企业营销信息表 → 营销状态（不依赖事件，直接按表里的「是/否」列判定）。
 // 一行企业同时可能达成多个阶段（已开户 + 已存款 + 中收），state.statuses 保留全部，
@@ -30,6 +42,7 @@ export const MARKETING_STATE_RECORD_FIELDS = [
   ['deposit', 'deposit'],
   ['loan', 'loan'],
   ['fee', 'fee'],
+  ['settlement', 'settlement'],
 ];
 
 export function buildMarketingState(record = {}) {
@@ -45,9 +58,11 @@ export function buildMarketingState(record = {}) {
     deposit: Boolean(record.deposit),
     loan: Boolean(record.loan),
     fee: Boolean(record.fee),
+    settlement: Boolean(record.settlement),
     depositLevel: String(record.depositLevel || ''),
     loanLevel: String(record.loanLevel || ''),
     feeLevel: String(record.feeLevel || ''),
+    settlementLevel: String(record.settlementLevel || ''),
     source: '企业营销信息表',
   };
 }
@@ -71,6 +86,7 @@ export function marketingProfileFromState(state) {
       deposit: state?.depositLevel || '',
       loan: state?.loanLevel || '',
       fee: state?.feeLevel || '',
+      settlement: state?.settlementLevel || '',
     },
   };
 }

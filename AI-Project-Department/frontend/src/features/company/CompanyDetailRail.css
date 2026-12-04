@@ -36,6 +36,104 @@
   bottom: 10px;
 }
 
+/* 头部操作：放大（居中查看）+ 关闭（清除选中企业）。 */
+.detail-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.expand-detail,
+.close-detail {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid #cbdef5;
+  border-radius: 4px;
+  color: var(--blue-deep);
+  background: var(--surface-blue);
+  line-height: 1;
+  cursor: pointer;
+}
+.expand-detail:hover,
+.expand-detail:focus-visible,
+.close-detail:hover,
+.close-detail:focus-visible {
+  color: var(--blue);
+  background: #deecfd;
+  border-color: #a9c8ee;
+  outline: 0;
+}
+.close-detail span {
+  font-size: 16px;
+  line-height: 1;
+  transform: translateY(-0.5px);
+}
+
+/* 放大态：卡片脱离右侧栏，浮层铺满屏幕并把卡片居中。 */
+.detail-expand-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(12, 30, 46, 0.42);
+  backdrop-filter: blur(3px);
+  animation: detail-expand-fade 0.16s ease-out;
+}
+.company-detail-rail.is-expanded {
+  position: relative;
+  inset: auto;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  width: min(880px, 92vw);
+  max-width: 100%;
+  max-height: min(86vh, 940px);
+  padding: 20px 26px 22px;
+  background: #ffffff;
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(12, 32, 50, 0.3);
+  backdrop-filter: none;
+  animation: detail-expand-pop 0.18s ease-out;
+}
+.company-detail-rail.is-expanded .detail-content h2 {
+  font-size: 29px;
+}
+.company-detail-rail.is-expanded .company-detail-rail-scroll {
+  padding-right: 6px;
+}
+@keyframes detail-expand-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes detail-expand-pop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .detail-expand-layer,
+  .company-detail-rail.is-expanded {
+    animation: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .company-detail-rail {
     width: 300px;

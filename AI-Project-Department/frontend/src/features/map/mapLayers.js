@@ -11,6 +11,8 @@ export const MAP_SOURCE_IDS = Object.freeze({
   companyMarketingFlags: 'companyMarketingFlags',
   companyOverlaps: 'companyOverlaps',
   relations: 'relations',
+  // 链外供销对端（没有坐标，按固定半径环绕选中企业排布；只画点与线，不进信息卡）
+  offChainCompanies: 'offChainCompanies',
 });
 
 export const MAP_LAYER_IDS = Object.freeze({
@@ -41,11 +43,14 @@ export const MAP_LAYER_IDS = Object.freeze({
   cityLabelMinor: 'city-label-minor',
   cityLabelTaiwan: 'city-label-taiwan',
   relationLines: 'relation-lines',
+  relationArrows: 'relation-arrows',
+  offChainPoint: 'off-chain-point',
   companyClusters: 'company-clusters',
   companyClusterCoverage: 'company-cluster-coverage',
   companyClusterCount: 'company-cluster-count',
   companyHalo: 'company-halo',
   companyMarketingFlag: 'company-marketing-flag',
+  companyOpportunityMark: 'company-opportunity-mark',
   companySelectedRing: 'company-selected-ring',
   companyPoints: 'company-points',
   contactedCompanyCheck: 'contacted-company-check',
@@ -63,6 +68,7 @@ export const INTERACTIVE_MAP_LAYERS = Object.freeze([
   MAP_LAYER_IDS.bankCompanySymbol,
   MAP_LAYER_IDS.bankCreditBadge,
   MAP_LAYER_IDS.companyMarketingFlag,
+  MAP_LAYER_IDS.companyOpportunityMark,
   MAP_LAYER_IDS.companyLabel,
   MAP_LAYER_IDS.companyHalo,
   MAP_LAYER_IDS.companyClusters,
@@ -77,6 +83,7 @@ export const COMPANY_INTERACTIVE_MAP_LAYERS = Object.freeze([
   MAP_LAYER_IDS.bankCompanySymbol,
   MAP_LAYER_IDS.bankCreditBadge,
   MAP_LAYER_IDS.companyMarketingFlag,
+  MAP_LAYER_IDS.companyOpportunityMark,
   MAP_LAYER_IDS.companyLabel,
   MAP_LAYER_IDS.companyHalo,
 ]);
@@ -92,6 +99,7 @@ export const CURSOR_MAP_LAYERS = Object.freeze([
   [MAP_LAYER_IDS.bankCompanySymbol, 'pointer'],
   [MAP_LAYER_IDS.bankCreditBadge, 'pointer'],
   [MAP_LAYER_IDS.companyMarketingFlag, 'pointer'],
+  [MAP_LAYER_IDS.companyOpportunityMark, 'pointer'],
   [MAP_LAYER_IDS.companyLabel, 'pointer'],
   [MAP_LAYER_IDS.relationLines, 'help'],
   [MAP_LAYER_IDS.companyOverlaps, 'pointer'],
@@ -101,7 +109,7 @@ export const CURSOR_MAP_LAYERS = Object.freeze([
 
 // 企业图层全集（按样式顺序，含挂在独立 companyMarketingFlags 源上的旗子图层）：
 // 聚合模式切换时整批移除，再由 companyLayerDefs 工厂按新模式重新生成并回填，
-// 点位/旗子/徽标/标注的层叠关系才不会乱。
+// 点位/旗子/徽标/标注的层叠关系才不会乱。营销契机感叹号排最后 = 压在所有企业图层之上。
 export const COMPANY_SOURCE_LAYER_IDS = Object.freeze([
   MAP_LAYER_IDS.companyClusters,
   MAP_LAYER_IDS.companyClusterCoverage,
@@ -114,6 +122,7 @@ export const COMPANY_SOURCE_LAYER_IDS = Object.freeze([
   MAP_LAYER_IDS.bankCreditBadge,
   MAP_LAYER_IDS.companyMarketingFlag,
   MAP_LAYER_IDS.companyLabel,
+  MAP_LAYER_IDS.companyOpportunityMark,
 ]);
 
 // 同坐标合并气泡图层（挂在 companyOverlaps 源上），聚合模式切换时需重建 minzoom。

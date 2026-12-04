@@ -66,6 +66,10 @@ function packData(data, options = {}) {
       levels: data?.levels,
       positions: data?.positions,
       atlasPalette: data?.atlasPalette,
+      // 骨架表的环节顺序随本地缓存一起存，刷新后仍按序号排列。
+      chainOrder: data?.chainOrder,
+      chainSectors: data?.chainSectors,
+      chainTertiary: data?.chainTertiary,
       warnings: data?.warnings,
     },
     companies: companies.map((company) => ({
@@ -74,6 +78,8 @@ function packData(data, options = {}) {
       c: company.creditCode,
       h: company.chain,
       s: company.level2,
+      // 三级环节（集成电路专有）：s 仍是二级，s3 存三级，解包时按「三级优先」还原归属。
+      ...(Array.isArray(company.level3) && company.level3.length ? { s3: company.level3 } : {}),
       l: (company.tags || []).includes('上市企业') ? 1 : 0,
       k: company.stockCode,
       t: company.tier,
@@ -167,15 +173,22 @@ function unpackData(packed) {
       chain: company.h,
       level1: [company.h],
       level2: company.s,
+      ...(Array.isArray(company.s3) && company.s3.length ? { level3: company.s3 } : {}),
       secondaryIndustry: company.h,
-      sector: company.s?.[0],
-      tertiarySector: company.s?.[0],
-      classifications: (company.s || []).map((sector) => ({
-        chain: company.h,
-        sector,
-        source: '管理员上传 Excel',
-        confidence: 1,
-      })),
+      // 归属口径与上传解析一致：有三级环节挂三级，没有才挂二级。
+      sector: (company.s3 && company.s3[0]) || company.s?.[0],
+      secondarySector: company.s?.[0],
+      tertiarySector: (company.s3 && company.s3[0]) || '',
+      classifications: ((company.s3 && company.s3.length ? company.s3 : company.s) || []).map(
+        (sector) => ({
+          chain: company.h,
+          sector,
+          secondary: company.s?.[0] || '',
+          ...(company.s3 && company.s3.length ? { tertiary: sector } : {}),
+          source: '管理员上传 Excel',
+          confidence: 1,
+        }),
+      ),
       classificationStatus: 'mapped',
       classificationMethod: '管理员上传',
       ...(company.t ? { tier: company.t } : {}),
@@ -351,6 +364,9 @@ const COLUMN_ALIASES = {
   sectorAll: ['全部环节', '所有环节', '环节集合'],
   // 二级环节（权威列）：企业信息表里独立成列，直接作为二级环节。
   sectorExact: ['二级环节'],
+  // 三级环节（集成电路专有）：企业归属优先挂三级环节，表里没有该列或本行没填时
+  // 才回落到二级环节（见 toCompany 的归属口径）。
+  sectorDetail: ['三级环节', '三级节点', '三级链'],
   // 二级环节（兼容列）：老模板用细分领域 / 主营技术定位等列承载二级口径。
   sector: [
     '细分领域',
@@ -362,14 +378,38 @@ const COLUMN_ALIASES = {
     'sector',
     'level2',
   ],
-  listed: ['上市', '是否上市', '上市状态', '企业性质', 'listed', 'companytype', 'type'],
+  // 上市口径：储能表用「上市」，算力表用「上市标识」（是 / 否），两种写法都要认。
+  listed: [
+    '上市',
+    '上市标识',
+    '是否上市',
+    '上市状态',
+    '上市与否',
+    '企业性质',
+    'listed',
+    'companytype',
+    'type',
+  ],
   stockCode: ['证券代码', '股票代码', 'stockcode'],
   province: ['省', '省份', '注册省', '所在省', 'province'],
   city: ['市', '城市', '注册市', '所在市', 'city'],
   // 地图拓客点位：Excel「经纬度」列按「经度,纬度」解析。
   coordinates: ['经纬度', '经纬度坐标', '坐标', 'lnglat', 'coordinates'],
   address: ['注册地址', '地址', '办公地址', '企业地址', 'address'],
-  tier: ['分层', '梯队', '层次', '企业层次', 'tier'],
+  // 分层口径：储能表列名是「分层」，算力表叫「客户分层」（值仍是 头部 / 腰部 / 尾部），
+  // 两种列名都要认，否则整档企业对不上、产业图谱显示「头部 0，中部 0，尾部 0」。
+  tier: [
+    '分层',
+    '客户分层',
+    '企业分层',
+    '分层结果',
+    '企业分档',
+    '客户分档',
+    '梯队',
+    '层次',
+    '企业层次',
+    'tier',
+  ],
   status: ['营业状态', '经营状态', 'status'],
   position: ['境内/境外', '境内外', '境内境外'],
   // 企业详情卡片字段：来自管理员上传的企业信息表。
@@ -419,20 +459,46 @@ const PROJECT_ALIASES = {
   note: ['备注', '说明'],
 };
 
-// 企业营销信息表（已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 + 各级别）。
+// 企业营销信息表（已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 / 有重点产品结算 + 各级别）。
 // 与关系表、企业表分开上传，按统一社会信用代码（其次工商全称）挂到企业上，
 // 地图「营销状态」标签条与详情卡都直接读这份表，不再使用任何演示事件。
 const MARKETING_ALIASES = {
   name: ['工商全称', '企业名称', '公司名称', '客户名称', '工商名称'],
   creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
-  marketed: ['已营销', '是否营销', '营销状态'],
-  account: ['已开户', '是否开户'],
-  deposit: ['已存款', '是否存款'],
-  depositLevel: ['存款级别', '存款等级', '存款分层'],
-  loan: ['已贷款', '是否贷款'],
-  loanLevel: ['贷款级别', '贷款等级', '贷款分层'],
+  // 「已营销」与「营销中」是同一个阶段，表里两种写法都有。
+  marketed: ['已营销', '营销中', '是否营销', '是否营销中', '营销状态'],
+  account: ['已开户', '有开户', '是否开户'],
+  // 「已存款 / 有存款」同义，档位列有的叫「存款档位」。
+  deposit: ['已存款', '有存款', '是否存款', '是否有存款'],
+  depositLevel: ['存款级别', '存款等级', '存款分层', '存款档位'],
+  loan: ['已贷款', '有贷款', '是否贷款', '是否有贷款'],
+  loanLevel: ['贷款级别', '贷款等级', '贷款分层', '贷款档位'],
   fee: ['存在中收', '已中收', '是否中收', '中收', '中间业务收入'],
   feeLevel: ['中收级别', '中收等级', '中间业务收入级别'],
+  // 重点产品结算：既可能是「是 / 否」，也可能直接填产品类型（如「云跨行」）。
+  settlement: [
+    '有重点产品结算',
+    '重点产品结算',
+    '是否重点产品结算',
+    '重点产品结算情况',
+    '已重点产品结算',
+    '重点结算产品类型',
+    '重点结算产品',
+    '结算产品类型',
+  ],
+  settlementLevel: ['重点产品结算级别', '重点产品结算等级', '结算级别', '结算等级', '结算产品级别'],
+};
+
+// 产业链骨架表（行业 / 序号 / 一级环节 / 二级环节）：只有环节清单，没有企业。
+// 它决定一级、二级环节的展示顺序 —— 企业信息表里的环节顺序是按行出现顺序定的，
+// 骨架表给了明确的 1、2、3、4，就按序号排。
+const SKELETON_ALIASES = {
+  industry: ['行业', '产业', '产业链', '行业名称'],
+  order: ['序号', '顺序', '排序', '序', '编号'],
+  chain: ['一级环节', '产业链环节', '一级节点', '环节名称', '环节'],
+  sector: ['二级环节', '二级节点', '细分环节', '环节细分'],
+  // 集成电路骨架表多一层「三级环节」：图谱按「二级分组 → 三级节点」展开。
+  detail: ['三级环节', '三级节点', '三级链'],
 };
 
 // 营销状态列判定：是 / 有 / 已开户 等写法为真，否 / 无 / 未… / 空值为假。
@@ -733,9 +799,13 @@ export function parseCoordinateCell(value) {
   };
 }
 
-function splitSectors(value) {
+function splitSectors(value, options = {}) {
+  // 权威环节列（一级 / 二级 / 三级环节）是单值列，且环节名本身可能带斜杠
+  //（如「配套/外围环节」），这类列不把「/」当分隔符；只有「全部环节」这类
+  // 多值列才按 / 拆分。
+  const pattern = options.keepSlash ? /[;；、,，\n\r]/ : /[;；、,，\n\r/]/;
   return String(value || '')
-    .split(/[;；、,，\n\r/]/)
+    .split(pattern)
     .map((item) => item.trim())
     .filter(Boolean);
 }
@@ -778,10 +848,14 @@ function toCompany(row, columns, index, industryLabel) {
 
   // 二级口径优先级：表里的「二级环节」→「全部环节」→「细分领域/主营定位」，
   // 最后回落到「主要环节」，保证新老模板都能解析出可用的二级环节。
-  let sectors = splitSectors(cellValue(row, columns.sectorExact));
+  let sectors = splitSectors(cellValue(row, columns.sectorExact), { keepSlash: true });
   if (!sectors.length) sectors = splitSectors(cellValue(row, columns.sectorAll));
   if (!sectors.length) sectors = splitSectors(cellValue(row, columns.sector));
   if (!sectors.length) sectors = [mainChain || '细分环节待补齐'];
+  // 三级口径（集成电路专有）：这三张表把环节拆成「一级 / 二级 / 三级」三层。
+  // 归属以三级为准 —— 只有本行没填三级环节的企业，才挂到它的二级环节下。
+  const tertiarySectors = splitSectors(cellValue(row, columns.sectorDetail), { keepSlash: true });
+  const nodeSectors = tertiarySectors.length ? tertiarySectors : sectors;
 
   return {
     id: creditCode ? `cp-${creditCode}` : `xl-${index + 1}`,
@@ -796,13 +870,20 @@ function toCompany(row, columns, index, industryLabel) {
     chain,
     level1: [chain],
     level2: sectors,
+    // 三级环节原样保留：地图/详情卡要能同时展示「二级 + 三级」两层。
+    ...(tertiarySectors.length ? { level3: tertiarySectors } : {}),
     secondaryIndustry: chain,
-    sector: sectors[0],
-    tertiarySector: sectors[0],
+    // 归属节点：有三级环节的企业挂三级，没有的才挂二级。
+    sector: nodeSectors[0],
+    secondarySector: sectors[0],
+    tertiarySector: tertiarySectors[0] || '',
     // 多环节企业保留多重归属，与平台既有 classifications 口径一致。
-    classifications: sectors.map((sector) => ({
+    // secondary 记二级环节，图谱据此把三级节点归到二级分组下。
+    classifications: nodeSectors.map((sector, sectorIndex) => ({
       chain,
       sector,
+      secondary: sectors[sectorIndex] || sectors[0] || '',
+      ...(tertiarySectors.length ? { tertiary: sector } : {}),
       source: '管理员上传 Excel',
       confidence: 1,
     })),
@@ -884,9 +965,32 @@ function columnsFor(header, aliases) {
 }
 
 /** 项目开始时间：Excel 日期序列（如 45309）转 YYYY-MM-DD，已经是文本的原样保留。 */
+function isoDate(year, month, day) {
+  if (!Number.isFinite(year) || !Number.isFinite(month) || !Number.isFinite(day)) return '';
+  if (month < 1 || month > 12 || day < 1 || day > 31) return '';
+  const pad = (value, size = 2) => String(value).padStart(size, '0');
+  return `${pad(year, 4)}-${pad(month)}-${pad(day)}`;
+}
+
+/**
+ * 事件日期统一成 ISO（2024-01-17）。
+ * 表格里三种写法都要吃下：文本日期（2024-01-17）、Excel 序列号（45309）、
+ * 日期单元格（cellDates + raw:false 转出来是「1/17/24」这种本地化短日期）。
+ * 认不出的原样返回，宁可显示原值也不瞎猜。
+ */
 function normalizeEventDate(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return isoDate(value.getFullYear(), value.getMonth() + 1, value.getDate());
+  }
   const text = String(value ?? '').trim();
   if (!text) return '';
+  // 本地化短日期：1/17/24、01/17/2024
+  const short = text.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+  if (short) {
+    const year = short[3].length === 2 ? 2000 + Number(short[3]) : Number(short[3]);
+    const normalized = isoDate(year, Number(short[1]), Number(short[2]));
+    if (normalized) return normalized;
+  }
   if (!/^\d{5}(?:\.\d+)?$/.test(text)) return text;
   const serial = Number(text);
   if (!Number.isFinite(serial) || serial < 20000 || serial > 80000) return text;
@@ -895,14 +999,287 @@ function normalizeEventDate(value) {
 }
 
 /** 表头是否属于「企业营销信息表」：企业全称 + 至少两个营销状态列。
- *  企业信息表没有「已营销 / 已开户 / 已存款 / 已贷款 / 存在中收」这些列，不会误判。 */
+ *  企业信息表没有「已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 / 有重点产品结算」这些列，
+ *  不会误判。 */
 function isMarketingSheet(header) {
   if (pickColumn(header, MARKETING_ALIASES.name) === undefined) return false;
-  const statusFields = ['marketed', 'account', 'deposit', 'loan', 'fee'];
+  const statusFields = ['marketed', 'account', 'deposit', 'loan', 'fee', 'settlement'];
   const hits = statusFields.filter(
     (field) => pickColumn(header, MARKETING_ALIASES[field]) !== undefined,
   ).length;
   return hits >= 2;
+}
+
+/** 表头是否属于「产业链骨架表」：一级环节列 + 序号（或行业）列，且没有企业名称列。
+ *  企业信息表同样带「一级环节」，但它有「企业名称」，不会被认成骨架表。 */
+function isSkeletonSheet(header) {
+  if (pickColumn(header, SKELETON_ALIASES.chain) === undefined) return false;
+  if (pickColumn(header, COLUMN_ALIASES.name) !== undefined) return false;
+  return (
+    pickColumn(header, SKELETON_ALIASES.order) !== undefined ||
+    pickColumn(header, SKELETON_ALIASES.industry) !== undefined
+  );
+}
+
+/** 多张骨架表的「三级环节」结构合并：一级 / 二级同名合并，三级按出现顺序去重。 */
+function mergeChainTertiary(target, source) {
+  if (!source || typeof source !== 'object') return target;
+  Object.entries(source).forEach(([chain, groups]) => {
+    const chainId = chainKey(chain);
+    if (!chainId || !groups || typeof groups !== 'object') return;
+    const existingChain = Object.keys(target).find((name) => chainKey(name) === chainId) || chain;
+    if (!target[existingChain]) target[existingChain] = {};
+    const bucket = target[existingChain];
+    Object.entries(groups).forEach(([parent, items]) => {
+      const parentId = chainKey(parent);
+      if (!parentId) return;
+      const existingParent =
+        Object.keys(bucket).find((name) => chainKey(name) === parentId) || parent;
+      if (!bucket[existingParent]) bucket[existingParent] = [];
+      (Array.isArray(items) ? items : []).forEach((item) => {
+        const itemId = chainKey(item);
+        if (!itemId) return;
+        if (bucket[existingParent].some((value) => chainKey(value) === itemId)) return;
+        bucket[existingParent].push(item);
+      });
+    });
+  });
+  return target;
+}
+
+/**
+ * 骨架表 → 一级环节顺序 + 每个一级环节下的二级环节顺序 + 三级环节结构。
+ * 行按「序号」升序；序号缺失时保持原行序。二级、三级环节跟着一级环节一起收集，
+ * 同一环节内按行序去重，供图谱按骨架表的先后展开。
+ */
+function parseSkeletonRows(rows) {
+  const headerIndex = findHeaderRow(rows, SKELETON_ALIASES);
+  if (headerIndex < 0) return { chainOrder: [], chainSectors: {}, chainTertiary: {} };
+  const columns = columnsFor(list(rows[headerIndex]), SKELETON_ALIASES);
+  const entries = [];
+  rows.slice(headerIndex + 1).forEach((row, index) => {
+    const label = cellValue(row, columns.chain);
+    if (!label) return;
+    const rawOrder = Number(cellValue(row, columns.order));
+    entries.push({
+      label,
+      sector: columns.sector === undefined ? '' : cellValue(row, columns.sector),
+      detail: columns.detail === undefined ? '' : cellValue(row, columns.detail),
+      // 序号不是数字（如「一」「二」或空）时排到有数字的后面，行内顺序兜底。
+      order: Number.isFinite(rawOrder) ? rawOrder : Number.POSITIVE_INFINITY,
+      index,
+    });
+  });
+  entries.sort((a, b) => a.order - b.order || a.index - b.index);
+  const seen = new Set();
+  const chainOrder = [];
+  const sectorMap = new Map();
+  // 三级环节按「一级 → 二级 → 三级」保序收集；二级为空的行走 __none__ 桶。
+  const tertiaryMap = new Map();
+  entries.forEach((entry) => {
+    const key = normalizeCell(entry.label);
+    if (!key) return;
+    if (!seen.has(key)) {
+      seen.add(key);
+      chainOrder.push(entry.label);
+      sectorMap.set(key, { chain: entry.label, sectors: [], seen: new Set() });
+    }
+    if (!entry.sector) return;
+    const bucket = sectorMap.get(key);
+    const sectorKey = chainKey(entry.sector);
+    if (!sectorKey || bucket.seen.has(sectorKey)) return;
+    bucket.seen.add(sectorKey);
+    bucket.sectors.push(entry.sector);
+  });
+  entries.forEach((entry) => {
+    if (!entry.detail) return;
+    const key = normalizeCell(entry.label);
+    if (!key) return;
+    if (!tertiaryMap.has(key)) tertiaryMap.set(key, { chain: entry.label, groups: new Map() });
+    const bucket = tertiaryMap.get(key);
+    const groupKey = chainKey(entry.sector) || '__none__';
+    if (!bucket.groups.has(groupKey)) {
+      bucket.groups.set(groupKey, {
+        label: entry.sector || '',
+        items: [],
+        seen: new Set(),
+      });
+    }
+    const group = bucket.groups.get(groupKey);
+    const itemKey = chainKey(entry.detail);
+    if (!itemKey || group.seen.has(itemKey)) return;
+    group.seen.add(itemKey);
+    group.items.push(entry.detail);
+  });
+  const chainSectors = {};
+  sectorMap.forEach((bucket) => {
+    if (bucket.sectors.length) chainSectors[bucket.chain] = bucket.sectors;
+  });
+  const chainTertiary = {};
+  tertiaryMap.forEach((bucket) => {
+    const groups = {};
+    bucket.groups.forEach((group) => {
+      if (group.label && group.items.length) groups[group.label] = group.items;
+    });
+    if (Object.keys(groups).length) chainTertiary[bucket.chain] = groups;
+  });
+  return { chainOrder, chainSectors, chainTertiary };
+}
+
+/** 骨架表收集到的二级环节按一级环节名对齐；名称差一两个字时用公共前缀兜底。 */
+function skeletonSectorsFor(chain, chainSectors) {
+  if (!chainSectors || typeof chainSectors !== 'object') return [];
+  const key = chainKey(chain);
+  if (!key) return [];
+  const names = Object.keys(chainSectors);
+  const exact = names.find((name) => chainKey(name) === key);
+  if (exact) return chainSectors[exact] || [];
+  let best;
+  let bestShared = 0;
+  names.forEach((name) => {
+    const other = chainKey(name);
+    let shared = 0;
+    while (shared < key.length && shared < other.length && key[shared] === other[shared]) {
+      shared += 1;
+    }
+    // 与一级环节排序同口径：至少 4 个字相同才算同一环节。
+    if (shared >= 4 && shared > bestShared) {
+      best = name;
+      bestShared = shared;
+    }
+  });
+  return best ? chainSectors[best] || [] : [];
+}
+
+/**
+ * 骨架表里某个一级环节的「二级 → 三级」分组（保序）。
+ * 骨架表没给三级时返回空对象，调用方回落到二级环节口径。
+ */
+function skeletonTertiaryGroupsFor(chain, chainTertiary) {
+  if (!chainTertiary || typeof chainTertiary !== 'object') return {};
+  const key = chainKey(chain);
+  if (!key) return {};
+  const names = Object.keys(chainTertiary);
+  let target = names.find((name) => chainKey(name) === key);
+  if (!target) {
+    let bestShared = 0;
+    names.forEach((name) => {
+      const left = chainKey(name);
+      let shared = 0;
+      while (shared < left.length && shared < key.length && left[shared] === key[shared]) {
+        shared += 1;
+      }
+      if (shared >= 4 && shared > bestShared) {
+        target = name;
+        bestShared = shared;
+      }
+    });
+  }
+  const groups = target ? chainTertiary[target] : null;
+  return groups && typeof groups === 'object' ? groups : {};
+}
+
+/**
+ * 骨架表里某个一级环节的三级环节清单（按二级分组顺序拉平）。
+ * 图谱节点优先按三级展开，排序就用这里的先后。
+ */
+function skeletonTertiaryFor(chain, chainTertiary) {
+  return Object.values(skeletonTertiaryGroupsFor(chain, chainTertiary))
+    .flatMap((items) => (Array.isArray(items) ? items : []))
+    .filter(Boolean);
+}
+
+/** 最长公共子序列长度：二级环节名称常有「载板 / 覆铜版」这类一字之差。 */
+function commonSubsequenceLength(a, b) {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  let previous = new Array(right.length + 1).fill(0);
+  for (let i = 1; i <= left.length; i += 1) {
+    const current = new Array(right.length + 1).fill(0);
+    for (let j = 1; j <= right.length; j += 1) {
+      current[j] =
+        left[i - 1] === right[j - 1] ? previous[j - 1] + 1 : Math.max(previous[j], current[j - 1]);
+    }
+    previous = current;
+  }
+  return previous[right.length];
+}
+
+function sectorSimilarity(a, b) {
+  const left = chainKey(a);
+  const right = chainKey(b);
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  const shorter = Math.min(left.length, right.length);
+  const longer = Math.max(left.length, right.length);
+  if (left.includes(right) || right.includes(left)) return shorter / longer;
+  return commonSubsequenceLength(left, right) / longer;
+}
+
+/**
+ * 按骨架表的二级环节顺序重排企业表里的二级环节。
+ * 企业表的二级环节名称未必与骨架表逐字一致（如「电源与铜连接」对「电源与供配电」），
+ * 用相似度找最接近的骨架项；匹配不上的排最后，保持企业表原有先后。
+ */
+function orderSectorsBySkeleton(sectors, order) {
+  const items = Array.isArray(sectors) ? sectors : [];
+  const refs = (Array.isArray(order) ? order : []).filter(Boolean);
+  if (items.length < 2 || !refs.length) return items;
+  const matched = items.map((sector, index) => {
+    let rank = Number.POSITIVE_INFINITY;
+    let score = 0;
+    refs.forEach((ref, refIndex) => {
+      const value = sectorSimilarity(sector, ref);
+      if (value > score + 1e-9) {
+        score = value;
+        rank = refIndex;
+      }
+    });
+    return { sector, index, rank: score >= 0.45 ? rank : Number.POSITIVE_INFINITY };
+  });
+  matched.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  return matched.map((entry) => entry.sector);
+}
+
+/** 环节名归一：去空格与常见分隔符，用于骨架表与企业表的名称对齐。 */
+function chainKey(label) {
+  return normalizeCell(label).replace(/[\s·•・\-—_/、,，.。()（）]/g, '');
+}
+
+/**
+ * 按骨架表的序号重排一级环节分组。
+ * 名称完全一致优先；「算力芯片与核心器件」与「算力芯片与核心硬件」这类
+ * 只差一两个字的写法，用最长公共前缀兜底，保证还是同一个环节。
+ * 骨架表里没列到的环节排在最后，保持原有先后。
+ */
+function orderGroupsByChainOrder(groups, chainOrder) {
+  const order = (Array.isArray(chainOrder) ? chainOrder : []).filter(Boolean);
+  if (!order.length) return groups;
+  const rankOf = (label) => {
+    const key = chainKey(label);
+    if (!key) return undefined;
+    const exact = order.findIndex((item) => chainKey(item) === key);
+    if (exact >= 0) return exact;
+    let best;
+    order.forEach((item, index) => {
+      const other = chainKey(item);
+      let shared = 0;
+      while (shared < key.length && shared < other.length && key[shared] === other[shared]) {
+        shared += 1;
+      }
+      // 至少 4 个字相同才算同一环节，避免「算力设备」和「算力服务」被串到一起。
+      if (shared >= 4 && (best === undefined || index < best)) best = index;
+    });
+    return best;
+  };
+  return groups
+    .map((group, index) => ({ group, index, rank: rankOf(group.chain) }))
+    .sort((a, b) => {
+      const rankA = a.rank === undefined ? Number.POSITIVE_INFINITY : a.rank;
+      const rankB = b.rank === undefined ? Number.POSITIVE_INFINITY : b.rank;
+      return rankA - rankB || a.index - b.index;
+    })
+    .map((entry) => entry.group);
 }
 
 /** 营销状态列取值 → 布尔：是/有/已开户… 为真；否/未…/无/空 为假。 */
@@ -915,6 +1292,20 @@ function isMarketingYes(value) {
   }
   // 「是（已开户）」这类带说明的写法：只要不是否定词，按达成处理。
   return text.includes('是') || text.includes('有');
+}
+
+/**
+ * 重点产品结算列 → 布尔。
+ * 该列有两种填报口径：一是「是 / 否」，二是直接写产品类型（如「云跨行」）。
+ * 填了具体产品即视为已结算，「无 / 否 / 空」为未结算。
+ */
+function isSettlementYes(value) {
+  const text = normalizeCell(value);
+  if (!text) return false;
+  if (MARKETING_FALSE_PREFIXES.some((prefix) => text === prefix || text.startsWith(prefix))) {
+    return false;
+  }
+  return true;
 }
 
 /** 级别列（存款级别 / 贷款级别 / 中收级别）：只保留 A~D 这类短标记。 */
@@ -948,6 +1339,8 @@ function parseMarketingRows(rows, sheetName = '') {
       loanLevel: normalizeMarketingLevel(cellValue(row, columns.loanLevel)),
       fee: isMarketingYes(cellValue(row, columns.fee)),
       feeLevel: normalizeMarketingLevel(cellValue(row, columns.feeLevel)),
+      settlement: isSettlementYes(cellValue(row, columns.settlement)),
+      settlementLevel: normalizeMarketingLevel(cellValue(row, columns.settlementLevel)),
     };
     // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
     const key = marketingRecordKey(record);
@@ -1211,6 +1604,12 @@ function noteFromSectors(sectors) {
 function atlasPaletteFor(groups) {
   return groups.map((group, index) => {
     const note = noteFromSectors(group.sectors);
+    // 三级环节（集成电路）：sectors 仍是二级环节，图谱节点用 tertiarySectors 展开，
+    // sectorParents 记三级 → 二级，界面据此做「二级分组 → 三级节点」。
+    const tertiarySectors = Array.isArray(group.tertiarySectors) ? group.tertiarySectors : [];
+    const sectorParents =
+      group.sectorParents && typeof group.sectorParents === 'object' ? group.sectorParents : {};
+    const tertiary = tertiarySectors.length ? { tertiarySectors, sectorParents } : {};
     return {
       id: `upload-${index + 1}`,
       label: group.chain,
@@ -1221,11 +1620,13 @@ function atlasPaletteFor(groups) {
       side: index % 2 === 0 ? 'top' : 'bottom',
       note,
       sectors: group.sectors,
+      ...tertiary,
       atlas: {
         code: String(index + 1).padStart(2, '0'),
         side: index % 2 === 0 ? 'top' : 'bottom',
         note,
         sectors: group.sectors,
+        ...tertiary,
       },
     };
   });
@@ -1239,16 +1640,74 @@ function buildPayload(
   capitalEvents = [],
   projectEvents = [],
   marketingRecords = [],
+  chainOrder = [],
+  chainSectors = {},
+  chainTertiary = {},
 ) {
   const groupMap = new Map();
   companies.forEach((company) => {
-    if (!groupMap.has(company.chain)) groupMap.set(company.chain, new Set());
-    company.classifications.forEach((entry) => groupMap.get(company.chain).add(entry.sector));
+    if (!groupMap.has(company.chain)) {
+      groupMap.set(company.chain, {
+        sectors: new Set(),
+        tertiary: new Set(),
+        parents: new Map(),
+      });
+    }
+    const bucket = groupMap.get(company.chain);
+    (company.classifications || []).forEach((entry) => {
+      // 二级环节：优先用 classification.secondary（三级企业的父环节），
+      // 老数据没有该字段时用企业自己的 level2 兜底。
+      const secondary =
+        entry.secondary || (entry.tertiary ? (company.level2 || [])[0] : entry.sector) || '';
+      if (secondary) bucket.sectors.add(secondary);
+      if (entry.tertiary) {
+        bucket.tertiary.add(entry.tertiary);
+        if (secondary) bucket.parents.set(entry.tertiary, secondary);
+      }
+    });
   });
-  const groups = Array.from(groupMap, ([chain, sectors]) => ({
-    chain,
-    sectors: Array.from(sectors),
-  }));
+  // 一级环节顺序：骨架表给了序号就按序号排，没给就按企业表里出现的先后。
+  const groups = orderGroupsByChainOrder(
+    Array.from(groupMap, ([chain, bucket]) => {
+      const tertiaryOrder = skeletonTertiaryFor(chain, chainTertiary);
+      const skeletonGroups = skeletonTertiaryGroupsFor(chain, chainTertiary);
+      const tertiarySectors = orderSectorsBySkeleton(Array.from(bucket.tertiary), tertiaryOrder);
+      // 企业表没填二级时，用骨架表「三级 → 二级」补上父环节，分组才落得下去。
+      tertiarySectors.forEach((item) => {
+        if (bucket.parents.has(item)) return;
+        const parent = Object.keys(skeletonGroups).find((label) =>
+          (skeletonGroups[label] || []).some((value) => sectorSimilarity(value, item) >= 0.9),
+        );
+        if (parent) bucket.parents.set(item, parent);
+      });
+      return {
+        chain,
+        // 二级环节顺序同样听骨架表：它列了 1~17 的先后，企业表只提供名称。
+        sectors: orderSectorsBySkeleton(
+          Array.from(bucket.sectors),
+          skeletonSectorsFor(chain, chainSectors),
+        ),
+        // 三级环节（集成电路）：图谱按二级分组展开的节点清单；其他产业为空。
+        tertiarySectors,
+        sectorParents: Object.fromEntries(bucket.parents),
+      };
+    }),
+    chainOrder,
+  );
+  // 只上传了骨架表（还没有企业）时，也把一级环节清单带出来，
+  // 后台文件列表和图谱的「N 个一级环节」才不会显示 0。
+  const levelGroups = groups.length
+    ? groups
+    : (Array.isArray(chainOrder) ? chainOrder : []).filter(Boolean).map((label) => ({
+        chain: label,
+        sectors: skeletonSectorsFor(label, chainSectors),
+        tertiarySectors: skeletonTertiaryFor(label, chainTertiary),
+        sectorParents: Object.fromEntries(
+          Object.entries(skeletonTertiaryGroupsFor(label, chainTertiary)).flatMap(
+            ([parent, items]) => (items || []).map((item) => [item, parent]),
+          ),
+        ),
+      }));
   const listed = companies.filter((company) => company.tags.includes('上市企业')).length;
   // 资质口径：逐个标签统计「值为是」的企业数，详情卡 / 管理员面板可直接展示。
   const qualificationCounts = {};
@@ -1297,18 +1756,24 @@ function buildPayload(
         qualificationCounts,
         qualifiedCompanyCount,
       },
-      levels: groups.map((group, index) => ({
+      levels: levelGroups.map((group, index) => ({
         id: `upload-level-${index + 1}`,
         label: group.chain,
         count: companies.filter((company) => company.chain === group.chain).length,
       })),
+      // 骨架表给出的一级环节顺序（原始名称），后端合并时据此重排其他文件的环节。
+      chainOrder,
+      // 骨架表给出的二级环节顺序：一级环节名 → 该环节下的二级环节（按序号）。
+      chainSectors,
+      // 骨架表给出的三级环节结构（集成电路）：一级环节 → { 二级环节: [三级环节] }。
+      ...(Object.keys(chainTertiary || {}).length ? { chainTertiary } : {}),
       positions: [],
       companies: companiesWithEvents,
       relations,
       capitalEvents: events,
       projectEvents: projects,
       marketingRecords: marketing,
-      atlasPalette: atlasPaletteFor(groups),
+      atlasPalette: atlasPaletteFor(levelGroups),
       warnings: [`数据源由管理员上传 Excel 覆盖：${names || '未命名文件'}`],
     },
     summary: {
@@ -1349,6 +1814,7 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     const capitalSheets = [];
     const projectSheets = [];
     const marketingSheets = [];
+    const skeletonSheets = [];
     workbook.SheetNames.forEach((sheetName) => {
       const sheet = workbook.Sheets[sheetName];
       if (!sheet) return;
@@ -1365,6 +1831,7 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
         ...CAPITAL_ALIASES,
         ...PROJECT_ALIASES,
         ...MARKETING_ALIASES,
+        ...SKELETON_ALIASES,
       });
       if (headerIndex < 0) return;
       const header = list(probe[headerIndex]);
@@ -1383,6 +1850,14 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
       // 若不先拦下会被当成企业信息表。
       if (isCapitalSheet(header)) {
         capitalSheets.push(sheetName);
+        return;
+      }
+      // 产业链骨架表（行业 / 序号 / 一级环节）只有环节清单，没有企业。
+      // 它必须排在营销 / 项目 / 资本三张表之后判断：资本市场波动表同样带
+      // 「序号 + 一级环节」，差别是它有「资本波动类型」和企业全称，
+      // 先判骨架会把资本表整张吞掉（表现为资本事件 0 条）。
+      if (isSkeletonSheet(header)) {
+        skeletonSheets.push(sheetName);
         return;
       }
       const hasName = pickColumn(header, COLUMN_ALIASES.name) !== undefined;
@@ -1412,7 +1887,45 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
       capitalSheets,
       projectSheets,
       marketingSheets,
+      skeletonSheets,
     };
+  });
+
+  // 骨架表：收集一级环节顺序、二级环节顺序与三级环节结构
+  //（多张表按上传顺序拼接，重复名称只留第一次）。
+  const chainOrder = [];
+  const seenChains = new Set();
+  const sectorBuckets = new Map();
+  const chainTertiary = {};
+  plans.forEach((plan) => {
+    plan.skeletonSheets.forEach((sheetName) => {
+      const skeleton = parseSkeletonRows(sheetToRows(plan.workbook.Sheets[sheetName]));
+      skeleton.chainOrder.forEach((label) => {
+        const key = chainKey(label);
+        if (!key || seenChains.has(key)) return;
+        seenChains.add(key);
+        chainOrder.push(label);
+      });
+      Object.entries(skeleton.chainSectors).forEach(([chain, sectors]) => {
+        const key = chainKey(chain);
+        if (!key) return;
+        if (!sectorBuckets.has(key)) {
+          sectorBuckets.set(key, { chain, sectors: [], seen: new Set() });
+        }
+        const bucket = sectorBuckets.get(key);
+        (Array.isArray(sectors) ? sectors : []).forEach((sector) => {
+          const sectorKey = chainKey(sector);
+          if (!sectorKey || bucket.seen.has(sectorKey)) return;
+          bucket.seen.add(sectorKey);
+          bucket.sectors.push(sector);
+        });
+      });
+      mergeChainTertiary(chainTertiary, skeleton.chainTertiary);
+    });
+  });
+  const chainSectors = {};
+  sectorBuckets.forEach((bucket) => {
+    if (bucket.sectors.length) chainSectors[bucket.chain] = bucket.sectors;
   });
 
   // 第二轮：先解析全部企业表 —— 关系需要企业名单才能做链内裁剪。
@@ -1454,6 +1967,7 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     if (plan.capitalSheets.length) parts.push(`资本市场波动表 ${plan.capitalSheets.length} 张`);
     if (plan.projectSheets.length) parts.push(`项目信息表 ${plan.projectSheets.length} 张`);
     if (plan.marketingSheets.length) parts.push(`企业营销信息表 ${plan.marketingSheets.length} 张`);
+    if (plan.skeletonSheets.length) parts.push(`产业链骨架 ${plan.skeletonSheets.length} 张`);
     recognized.push(`${files[index]?.name || ''}${parts.length ? `（${parts.join(' + ')}）` : ''}`);
   });
 
@@ -1502,9 +2016,15 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     capitalEvents,
     projectEvents,
     marketingRecords,
+    chainOrder,
+    chainSectors,
+    chainTertiary,
   );
   return {
     ...result,
+    chainOrder,
+    chainSectors,
+    chainTertiary,
     companies,
     relations,
     capitalEvents,
@@ -1597,6 +2117,49 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
     });
   });
 
+  // 一级环节顺序：各文件的骨架表（chainOrder）按上传顺序拼接，重复名称只留第一次。
+  const chainOrder = [];
+  const seenChains = new Set();
+  (parts || []).forEach((part) => {
+    const labels = part?.chainOrder || part?.data?.chainOrder || [];
+    (Array.isArray(labels) ? labels : []).forEach((label) => {
+      const key = chainKey(label);
+      if (!key || seenChains.has(key)) return;
+      seenChains.add(key);
+      chainOrder.push(label);
+    });
+  });
+
+  // 二级环节顺序：同样按上传顺序拼接，同名环节内重复的二级环节只留第一次。
+  const sectorBuckets = new Map();
+  (parts || []).forEach((part) => {
+    const source = part?.chainSectors || part?.data?.chainSectors || {};
+    Object.entries(source).forEach(([chain, sectors]) => {
+      const key = chainKey(chain);
+      if (!key) return;
+      if (!sectorBuckets.has(key)) {
+        sectorBuckets.set(key, { chain, sectors: [], seen: new Set() });
+      }
+      const bucket = sectorBuckets.get(key);
+      (Array.isArray(sectors) ? sectors : []).forEach((sector) => {
+        const sectorKey = chainKey(sector);
+        if (!sectorKey || bucket.seen.has(sectorKey)) return;
+        bucket.seen.add(sectorKey);
+        bucket.sectors.push(sector);
+      });
+    });
+  });
+  const chainSectors = {};
+  sectorBuckets.forEach((bucket) => {
+    if (bucket.sectors.length) chainSectors[bucket.chain] = bucket.sectors;
+  });
+
+  // 三级环节结构：各文件的骨架表按上传顺序合并（同名一级 / 二级合并，三级去重）。
+  const chainTertiary = {};
+  (parts || []).forEach((part) => {
+    mergeChainTertiary(chainTertiary, part?.chainTertiary || part?.data?.chainTertiary || {});
+  });
+
   const result = buildPayload(
     companies,
     relations,
@@ -1605,9 +2168,15 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
     capitalEvents,
     projectEvents,
     marketingRecords,
+    chainOrder,
+    chainSectors,
+    chainTertiary,
   );
   return {
     ...result,
+    chainOrder,
+    chainSectors,
+    chainTertiary,
     companies: result.data.companies,
     relations,
     capitalEvents,

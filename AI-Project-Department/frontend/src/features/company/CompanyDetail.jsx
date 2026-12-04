@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
-import { chainColorFor, chainLabelFor } from '../../chainPalette';
 import MarketingPanel from '../marketing/MarketingPanel';
-import { relationDirection, relationPeer, isSupplyRelation } from '../map/mapFeatures';
-import { isListedCompany, tagLabelFor } from '../map/mapTags';
+import { isListedCompany, LISTED_COMPANY_TAG, tagLabelFor } from '../map/mapTags';
 import { companyQualificationTags } from '../../shared/qualifications.js';
 import CompanyRelationsPanel from './CompanyRelationsPanel';
-import CompanyTagEditor from './CompanyTagEditor';
-import { formatMarketingTime, normalize } from '../../shared/text';
+import CompanySupplyRelations from './CompanySupplyRelations';
+import { formatMarketingTime } from '../../shared/text';
 import './CompanyDetail.css';
 
 function EmptyDetail({ total }) {
@@ -22,61 +20,34 @@ function EmptyDetail({ total }) {
   );
 }
 
-function MarketingLogPanel({ entity, records = [], onAdd, onDelete }) {
-  const [draft, setDraft] = useState('');
-
-  useEffect(() => setDraft(''), [entity?.name]);
-
-  const handleSubmit = (event) => {
-    event.preventDefault();
-    const value = draft.trim();
-    if (!value || !entity?.name) return;
-    onAdd?.(entity.name, value);
-    setDraft('');
-  };
+// 营销记录（本机留存的历史备注）：只读展示，页面内不再提供录入 / 保存入口。
+// 没有历史记录时整块不渲染，避免侧栏出现一个永远填不满的空表单。
+function MarketingLogPanel({ entityName, records = [], onDelete }) {
+  if (!records.length) return null;
 
   return (
     <section className="marketing-log detail-section">
       <div className="section-title">
         <span>营销记录</span>
-        <em>{records.length} 条 · 自动保存</em>
+        <em>{records.length} 条</em>
       </div>
-      <form className="marketing-log-form" onSubmit={handleSubmit}>
-        <textarea
-          className="marketing-log-input"
-          value={draft}
-          onChange={(event) => setDraft(event.target.value)}
-          placeholder="记录本次营销进展、沟通内容或下一步动作"
-          aria-label="输入营销记录"
-        />
-        <div className="marketing-log-actions">
-          <small>仅保存在当前浏览器</small>
-          <button type="submit" disabled={!draft.trim()}>
-            保存记录
-          </button>
-        </div>
-      </form>
-      {records.length ? (
-        <div className="marketing-log-list">
-          {records.map((record) => (
-            <article className="marketing-log-item" key={record.id}>
-              <div className="marketing-log-item-head">
-                <time dateTime={record.createdAt}>{formatMarketingTime(record.createdAt)}</time>
-                <button
-                  type="button"
-                  aria-label={`删除 ${formatMarketingTime(record.createdAt)} 的营销记录`}
-                  onClick={() => onDelete?.(entity.name, record.id)}
-                >
-                  删除
-                </button>
-              </div>
-              <p>{record.text}</p>
-            </article>
-          ))}
-        </div>
-      ) : (
-        <p className="marketing-log-empty">还没有营销记录，保存后会在这里持续保留。</p>
-      )}
+      <div className="marketing-log-list">
+        {records.map((record) => (
+          <article className="marketing-log-item" key={record.id}>
+            <div className="marketing-log-item-head">
+              <time dateTime={record.createdAt}>{formatMarketingTime(record.createdAt)}</time>
+              <button
+                type="button"
+                aria-label={`删除 ${formatMarketingTime(record.createdAt)} 的营销记录`}
+                onClick={() => onDelete?.(entityName, record.id)}
+              >
+                删除
+              </button>
+            </div>
+            <p>{record.text}</p>
+          </article>
+        ))}
+      </div>
     </section>
   );
 }
@@ -95,7 +66,6 @@ function CompanyProfileSection({ entity }) {
     ...row,
     value: String(entity?.[row.key] || '').trim(),
   }));
-  const hasData = rows.some((row) => row.value);
   return (
     <section
       className="company-profile-card"
@@ -107,9 +77,6 @@ function CompanyProfileSection({ entity }) {
           <span className="eyebrow">COMPANY PROFILE</span>
           <strong>企业档案信息</strong>
         </div>
-        {hasData && (
-          <small>来源：{entity?.source === '管理员上传 Excel' ? '上传 Excel' : '企业数据'}</small>
-        )}
       </div>
       <div className="company-profile-list">
         {rows.map((row) => (
@@ -152,6 +119,17 @@ function formatCapitalAmount(value) {
   const number = Number(text);
   if (!Number.isFinite(number)) return text;
   return `${number.toFixed(2).replace(/\.00$/, '')} 亿元`;
+}
+
+// 股东出资额：上传表口径为「认缴出资额(万元)」，只保留两位小数并加千分位，
+// 避免出现「出资 4933.900000」这种长尾小数。
+function formatShareAmount(value) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const number = Number(text);
+  if (!Number.isFinite(number)) return text;
+  const fixed = Math.round(number * 100) / 100;
+  return `${fixed.toLocaleString('zh-CN', { maximumFractionDigits: 2 })} 万元`;
 }
 
 // 资本市场波动（上传的资本市场波动表）：只在该企业有事件时出现，
@@ -220,7 +198,16 @@ function MajorProjectSection({ projects }) {
             <div className="capital-market-body">
               <b>{project.projectName || '项目名称待补充'}</b>
               <small>
-                {[project.startedAt ? `开始 ${project.startedAt}` : '', project.note || '']
+                {[
+                  project.startedAt ? `开始 ${project.startedAt}` : '',
+                  // 项目表的「备注」常是多行（项目角色 / 技术路线），拼成一行时用 · 分隔，
+                  // 否则换行会被 HTML 折成空格，两段信息黏在一起。
+                  String(project.note || '')
+                    .split(/\r?\n/)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                    .join(' · '),
+                ]
                   .filter(Boolean)
                   .join(' · ') || '时间与备注待补充'}
               </small>
@@ -254,7 +241,7 @@ function ShareholdersSection({ shareholders }) {
               <small>
                 {[
                   row.sharePct ? `持股 ${formatSharePct(row.sharePct)}` : '',
-                  row.amount ? `出资 ${row.amount}` : '',
+                  row.amount ? `出资 ${formatShareAmount(row.amount)}` : '',
                   row.relDate || '',
                 ]
                   .filter(Boolean)
@@ -270,27 +257,26 @@ function ShareholdersSection({ shareholders }) {
 
 export default function CompanyDetail({
   entity,
-  relationList,
+  relationList = [],
+  offChainRelations = [],
   shareholders = [],
   mappedNames,
   marketingEnabled,
   marketingProfile,
-  onSubmitMarketingEvent,
   marketingRecords,
-  onAddMarketingRecord,
   onDeleteMarketingRecord,
   onSelectRelation,
-  onTagsChange,
   follow,
   total,
 }) {
-  const [tagEditorOpen, setTagEditorOpen] = useState(false);
-  useEffect(() => setTagEditorOpen(false), [entity?.name]);
   if (!entity) return <EmptyDetail total={total} />;
   const locationVerified =
     entity.locationStatus === '已复核' || entity.locationStatus === 'verified';
   const regionalReference = entity.locationStatus === '区域参考';
-  const entityTags = Array.isArray(entity.tags) ? entity.tags : [];
+  // 「上市企业」已单独做成标题下的状态标签，标签行里不再重复显示。
+  const entityTags = (Array.isArray(entity.tags) ? entity.tags : []).filter(
+    (tag) => tag !== LISTED_COMPANY_TAG,
+  );
   // 企业资质：来自企业信息表 7 个「（是/否）」列，与手工标签分开展示（不可离线编辑）。
   const qualificationTags = companyQualificationTags(entity);
   // evidence 兼容：分片数据里可能是数组、字符串或对象，统一转成数组展示
@@ -301,40 +287,21 @@ export default function CompanyDetail({
       : entity.evidence && typeof entity.evidence === 'object'
         ? Object.values(entity.evidence).filter((v) => typeof v === 'string' && v.trim())
         : [];
-  // 链上关系只展示供销数据（客户/供应商）；股东投资信息在下方「股东信息」区块展示。
-  const supplyRelations = relationList.filter(isSupplyRelation);
-  const relationGroups = Array.from(
-    supplyRelations
-      .reduce((groups, relation) => {
-        const peer = relationPeer(relation, entity.name);
-        const key = normalize(peer);
-        if (!groups.has(key)) groups.set(key, { peer, relations: [] });
-        groups.get(key).relations.push(relation);
-        return groups;
-      }, new Map())
-      .values(),
-  );
+  // 供销关系（链上 + 链外）统一在下方 CompanySupplyRelations 里合并、排序、折叠展示。
   return (
     <div className="detail-content">
-      <div className="detail-kicker">
-        企业档案 · {isListedCompany(entity) ? '上市企业' : '非上市企业'}
-      </div>
+      <div className="detail-kicker">企业档案</div>
       <h2>{entity.name}</h2>
       <div className="detail-title-row">
-        <div
-          className="detail-sector"
-          style={{
-            '--chain-color': chainColorFor(entity.chain, entity.primaryIndustry),
-          }}
+        {/* 标题下只保留上市状态（口径：企业信息表「上市」列，见 isListedCompany）；
+            环节 / 细分环节等标签不再展示。 */}
+        <span
+          className={`detail-listing ${isListedCompany(entity) ? 'is-listed' : ''}`}
+          title={`上市状态来自企业信息表「上市」列：${isListedCompany(entity) ? '上市企业' : '非上市企业'}`}
         >
-          <span className="detail-sector-chain">
-            {chainLabelFor(entity.chain, entity.primaryIndustry)}
-          </span>
-          <span className="detail-sector-divider">/</span>
-          <span className="detail-sector-sector" data-empty={entity.sector ? 'false' : 'true'}>
-            {entity.sector || '细分环节待补齐'}
-          </span>
-        </div>
+          <i aria-hidden="true" />
+          {isListedCompany(entity) ? '上市企业' : '非上市企业'}
+        </span>
         {/* 关注入口：由调用方传入 follow 才出现（图谱 / 授信），状态由
             useFollowedCompanies 统一管理，与「生态经营」版面互通。 */}
         {follow && (
@@ -353,37 +320,16 @@ export default function CompanyDetail({
           </button>
         )}
       </div>
-      <div className="tag-editor-shell">
+      {/* 手工标签：只读展示。企业没有标签时整行不出现，也不再提供编辑入口。 */}
+      {entityTags.length > 0 && (
         <div className="tag-row">
-          {entityTags.length ? (
-            entityTags.map((tag) => (
-              <span className="tag" key={tag}>
-                {tagLabelFor(tag)}
-              </span>
-            ))
-          ) : (
-            <span className="tag empty">暂无标签</span>
-          )}
-          <button
-            type="button"
-            className="tag-edit-button"
-            aria-expanded={tagEditorOpen}
-            onClick={() => setTagEditorOpen((open) => !open)}
-          >
-            {tagEditorOpen ? '收起' : '编辑标签'}
-          </button>
+          {entityTags.map((tag) => (
+            <span className="tag" key={tag}>
+              {tagLabelFor(tag)}
+            </span>
+          ))}
         </div>
-        {tagEditorOpen && (
-          <CompanyTagEditor
-            tags={entityTags}
-            onSave={(nextTags) => {
-              onTagsChange?.(entity.id, nextTags);
-              setTagEditorOpen(false);
-            }}
-            onCancel={() => setTagEditorOpen(false)}
-          />
-        )}
-      </div>
+      )}
       {qualificationTags.length > 0 && (
         <div className="qual-row">
           <span className="qual-row-label">企业资质</span>
@@ -432,92 +378,23 @@ export default function CompanyDetail({
               .join(' · ') || '待补充'}
           </b>
         </div>
-        <div>
-          <span>核心技术</span>
-          <b>{entity.coreTechnology || '待补充'}</b>
-        </div>
-        <div>
-          <span>主要采购品</span>
-          <b>{entity.procurement || '待补充'}</b>
-        </div>
-        <div>
-          <span>主要产品</span>
-          <b>{entity.products || '待补充'}</b>
-        </div>
       </div>
       {/* 资本市场波动 / 参与重大项目：上传表里有该企业时展示，排在营销记录之前。 */}
       <CapitalMarketSection events={entity.capitalEvents} />
       <MajorProjectSection projects={entity.projectEvents} />
-      {marketingEnabled && (
-        <MarketingPanel
-          companyId={entity.id}
-          profile={marketingProfile}
-          onSubmit={(draft) => onSubmitMarketingEvent?.(entity.id, draft)}
-        />
-      )}
+      {marketingEnabled && <MarketingPanel profile={marketingProfile} />}
       <MarketingLogPanel
-        entity={entity}
+        entityName={entity.name}
         records={marketingRecords}
-        onAdd={onAddMarketingRecord}
         onDelete={onDeleteMarketingRecord}
       />
-      <div className="detail-section">
-        <div className="section-title">
-          <span>链上关系</span>
-          <em>
-            {relationGroups.length} 家 · {supplyRelations.length} 条关系
-          </em>
-        </div>
-        {relationGroups.length ? (
-          <div className="relation-list">
-            {relationGroups.map((group) => {
-              const types = Array.from(
-                new Set(group.relations.map((relation) => relation.relationType)),
-              );
-              const depths = Array.from(
-                new Set(group.relations.map((relation) => relation.depth)),
-              ).sort((a, b) => a - b);
-              const directionText = group.relations
-                .map((relation) => {
-                  const direction = relationDirection(relation);
-                  return `${direction.label}：${direction.from} → ${direction.to}`;
-                })
-                .join('；');
-              const sourceText = Array.from(
-                new Set(group.relations.map((relation) => relation.source || '来源待补')),
-              ).join('、');
-              const mapStatus = mappedNames.has(normalize(group.peer)) ? '地图已定位' : '位置待补';
-              return (
-                <button
-                  className="relation-row"
-                  key={normalize(group.peer)}
-                  onClick={() => onSelectRelation(group.peer)}
-                  title={`${directionText} · ${sourceText}`}
-                  aria-label={`${types.join('、')} ${group.peer} 第 ${depths.join('/')} 层`}
-                >
-                  <span className="relation-kinds">
-                    {types.map((type) => (
-                      <i className={`relation-kind ${type}`} key={type}>
-                        {type}
-                      </i>
-                    ))}
-                  </span>
-                  <span className="relation-body">
-                    <b>{group.peer}</b>
-                    <small>
-                      {types.join(' / ')} · {group.relations.length} 条关系 · 第 {depths.join('/')}{' '}
-                      层 · {mapStatus} · {sourceText}
-                    </small>
-                  </span>
-                  <span className="arrow">↗</span>
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <div className="muted">暂无链上关系</div>
-        )}
-      </div>
+      <CompanySupplyRelations
+        entityName={entity.name}
+        relations={relationList}
+        offChainRelations={offChainRelations}
+        mappedNames={mappedNames}
+        onSelectRelation={onSelectRelation}
+      />
       <CompanyRelationsPanel entity={entity} />
       <div className="detail-section">
         <div className="section-title">

@@ -1,4 +1,4 @@
-// 地图拓客筛选口径单测：公司资质 / 分层分类 / 营销契机（资本事件）/ 营销进度 四个下拉。
+// 地图拓客筛选口径单测：企业资质 / 分层分类 / 重大项目 / 营销契机（资本事件）/ 营销进度 五个下拉。
 // 组内多选取并集（任一命中即可），组与组之间取交集，并可与区域、搜索叠加。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,6 +7,7 @@ import {
   MAP_FILTER_TAGS,
   companyTier,
   hasCapitalEventType,
+  hasMarketingOpportunity,
   isListedCompany,
   mapTagMatches,
   selectedTagIdsInGroup,
@@ -33,7 +34,7 @@ test('companyTier：未评级 / 待定 / 空值不落入三档', () => {
   assert.equal(companyTier(null), '');
 });
 
-test('下拉分组：公司资质 / 分层分类 / 营销契机，选项与顺序固定', () => {
+test('下拉分组：企业资质 / 分层分类 / 营销契机，选项与顺序固定', () => {
   const groups = MAP_FILTER_GROUPS.map((group) => ({
     id: group.id,
     label: group.label,
@@ -42,8 +43,10 @@ test('下拉分组：公司资质 / 分层分类 / 营销契机，选项与顺�
   assert.deepEqual(groups, [
     {
       id: 'qualification',
-      label: '公司资质',
+      label: '企业资质',
       options: [
+        // 「上市企业」固定排第一，其后是企业信息表的 7 个资质列。
+        '上市企业',
         '高新技术',
         '科技型中小',
         '专精特新小巨人',
@@ -54,14 +57,44 @@ test('下拉分组：公司资质 / 分层分类 / 营销契机，选项与顺�
       ],
     },
     { id: 'tier', label: '分层分类', options: ['行业龙头', '行业腰部', '行业长尾'] },
+    // 重大项目已从「营销契机」独立出来，单独一组，排在分层分类与营销契机之间。
+    { id: 'project', label: '重大项目', options: ['国家级', '省级', '分行上报'] },
     {
       id: 'opportunity',
       label: '营销契机',
-      options: ['IPO', '并购重组', '再融资', '重大项目'],
+      options: ['IPO', '并购重组', '再融资'],
     },
   ]);
   // 筛选标签定义 = 三个分组展开，供 mapTagMatches 使用。
-  assert.equal(MAP_FILTER_TAGS.length, 14);
+  assert.equal(MAP_FILTER_TAGS.length, 17);
+});
+
+test('企业资质：上市企业按「上市」列筛选，可与资质同组并集', () => {
+  const listed = { id: 'l1', name: '上市股份公司', tags: ['上市企业'], companyType: 'listed' };
+  const ordinary = { id: 'l2', name: '非上市有限公司', tags: [], companyType: 'ordinary' };
+  assert.equal(mapTagMatches(listed, ['tag-qual-listed']), true);
+  assert.equal(mapTagMatches(ordinary, ['tag-qual-listed']), false);
+  // 同组内「上市企业」与科技资质取并集，不互相抵消。
+  assert.equal(mapTagMatches(listed, ['tag-qual-listed', 'tag-qual-highTech']), true);
+  assert.equal(
+    mapTagMatches(
+      { id: 'l3', name: '非上市高新', companyType: 'ordinary', qualifications: { highTech: true } },
+      ['tag-qual-listed', 'tag-qual-highTech'],
+    ),
+    true,
+  );
+});
+
+test('企业资质与营销契机：无数据时仍保留入口（置灰展示）', () => {
+  // 依赖上传表的两个分组必须带 keepWhenEmpty，否则整组会被 FilterSelect 隐藏，
+  // 地图页在不同产业之间就会少一个下拉、看起来像两套界面。
+  for (const id of ['qualification', 'opportunity']) {
+    const group = MAP_FILTER_GROUPS.find((item) => item.id === id);
+    assert.equal(group.keepWhenEmpty, true, `${group.label} 应保留空态入口`);
+    assert.ok(group.emptyHint, `${group.label} 应给出空态提示`);
+  }
+  // 分层分类来自模型计算，不是上传表字段，保持「无数据即隐藏」。
+  assert.equal(MAP_FILTER_GROUPS.find((item) => item.id === 'tier').keepWhenEmpty, undefined);
 });
 
 test('分层筛选：单档精确命中，未评级企业不被任何一档命中', () => {
@@ -104,7 +137,7 @@ test('下拉勾选：多选累加，再次点击取消', () => {
   assert.deepEqual(selected, ['tag-tier-leader', 'tag-opportunity-ipo'], '再次点击即取消');
 });
 
-test('公司资质：按企业信息表的 qualifications 过滤，组内取并集', () => {
+test('企业资质：按企业信息表的 qualifications 过滤，组内取并集', () => {
   const both = {
     id: 'q1',
     name: '高新小巨人',
@@ -125,7 +158,7 @@ test('公司资质：按企业信息表的 qualifications 过滤，组内取并�
   assert.equal(mapTagMatches(none, anyOf), false);
 });
 
-test('公司资质可与分层、区域叠加（不同维度取交集）', () => {
+test('企业资质可与分层、区域叠加（不同维度取交集）', () => {
   const company = {
     id: 'q5',
     name: '深圳高新小巨人',
@@ -178,15 +211,69 @@ test('营销契机：按资本事件类型 IPO / 并购重组 / 再融资 分别
   assert.equal(hasCapitalEventType({ capitalEvents: [] }, 'ipo'), false);
 });
 
-test('营销契机：重大项目按项目信息表的 projectEvents 过滤', () => {
-  const withProject = {
+test('重大项目：独立分组，按项目级别的三档（国家级 / 省级 / 分行上报）过滤', () => {
+  const nationalProject = {
     id: 'p1',
     name: '示范项目公司',
     projectEvents: [{ id: 'prj-1', type: '国家级', projectName: '压缩空气储能示范项目' }],
   };
-  assert.equal(mapTagMatches(withProject, ['tag-opportunity-project']), true);
-  assert.equal(mapTagMatches({ id: 'p2', projectEvents: [] }, ['tag-opportunity-project']), false);
-  assert.equal(mapTagMatches({ id: 'p3' }, ['tag-opportunity-project']), false);
+  const provincialProject = {
+    id: 'p2',
+    projectEvents: [{ type: '省级', projectName: '省重点建设项目' }],
+  };
+  // 专项项目 / 市级 / 企业级等非国家、非省级项目都归入「分行上报」。
+  const branchProject = {
+    id: 'p3',
+    projectEvents: [{ type: '专项项目', projectName: '市级专项' }],
+  };
+  const cityProject = { id: 'p4', projectEvents: [{ type: '市级' }] };
+  const noProject = { id: 'p5', projectEvents: [] };
+
+  assert.equal(mapTagMatches(nationalProject, ['tag-project-national']), true);
+  assert.equal(mapTagMatches(provincialProject, ['tag-project-national']), false);
+  assert.equal(mapTagMatches(provincialProject, ['tag-project-provincial']), true);
+  assert.equal(mapTagMatches(branchProject, ['tag-project-provincial']), false);
+  assert.equal(mapTagMatches(branchProject, ['tag-project-branch']), true);
+  assert.equal(mapTagMatches(cityProject, ['tag-project-branch']), true);
+  assert.equal(mapTagMatches(nationalProject, ['tag-project-branch']), false);
+  assert.equal(mapTagMatches(noProject, ['tag-project-national']), false);
+  assert.equal(mapTagMatches(noProject, ['tag-project-branch']), false);
+  // 同组多选取并集：国家级或省级。
+  assert.equal(
+    mapTagMatches(provincialProject, ['tag-project-national', 'tag-project-provincial']),
+    true,
+  );
+  // 与「营销契机」不同组：同时选中时取交集，不是并集。
+  const ipoWithProject = {
+    id: 'p6',
+    capitalEvents: [{ type: 'IPO' }],
+    projectEvents: [{ type: '国家级' }],
+  };
+  assert.equal(mapTagMatches(ipoWithProject, ['tag-opportunity-ipo', 'tag-project-national']), true);
+  assert.equal(mapTagMatches(nationalProject, ['tag-opportunity-ipo', 'tag-project-national']), false);
+});
+
+test('营销契机灯泡口径：任一资本事件或重大项目即命中（重大项目独立成组后灯泡不变）', () => {
+  // 地图点位左上角的小灯泡标志读这个函数。
+  assert.equal(hasMarketingOpportunity({ capitalEvents: [{ type: 'IPO' }] }), true, 'IPO 有契机');
+  assert.equal(
+    hasMarketingOpportunity({ capitalEvents: [{ type: '并购重组' }] }),
+    true,
+    '并购重组有契机',
+  );
+  assert.equal(
+    hasMarketingOpportunity({ capitalEvents: [{ type: '定向增发' }] }),
+    true,
+    '再融资有契机',
+  );
+  assert.equal(
+    hasMarketingOpportunity({ projectEvents: [{ type: '省级' }] }),
+    true,
+    '重大项目有契机',
+  );
+  assert.equal(hasMarketingOpportunity({ capitalEvents: [], projectEvents: [] }), false);
+  assert.equal(hasMarketingOpportunity({}), false);
+  assert.equal(hasMarketingOpportunity(null), false);
 });
 
 test('上市公司：仍按企业信息表「上市」字段判断（左栏模式筛选使用）', () => {

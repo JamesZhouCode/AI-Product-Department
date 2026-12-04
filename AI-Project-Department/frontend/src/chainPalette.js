@@ -1,6 +1,7 @@
-// 一级产业链与二级产业链分开维护。新数据优先使用显式的 industry / primaryIndustry
-// 字段；历史集成电路主表没有该字段时，按现有项目范围回落到“集成电路”。
-// 四条产业链都按当前链路顺序从高对比度色池取色，避免独立样本集内出现相近的浅色。
+// 平台只维护三条一级产业链：集成电路、储能产业、算力产业。
+// 新数据优先使用显式的 industry / primaryIndustry 字段；历史集成电路主表没有该字段时，
+// 按现有项目范围回落到“集成电路”。三条产业链都按当前链路顺序从高对比度色池取色，
+// 避免独立样本集内出现相近的浅色。
 export const INDUSTRY_PALETTE = [
   {
     id: 'integrated-circuit',
@@ -10,32 +11,11 @@ export const INDUSTRY_PALETTE = [
     color: '#1769e0',
   },
   {
-    id: 'power',
-    label: '电力装备（含储能）',
-    code: 'PE',
-    aliases: ['电力装备（含储能）', '电力装备', '电力装备含储能'],
-    color: '#ba7517',
-  },
-  {
     id: 'storage',
     label: '储能产业',
     code: 'ES',
     aliases: ['储能产业', '储能产业链', '储能'],
     color: '#0b6e8a',
-  },
-  {
-    id: 'biomed',
-    label: '生物医药',
-    code: 'BM',
-    aliases: ['生物医药', '生物医药产业链'],
-    color: '#0f6e56',
-  },
-  {
-    id: 'ai',
-    label: '人工智能',
-    code: 'AI',
-    aliases: ['人工智能', '人工智能产业链'],
-    color: '#534ab7',
   },
   {
     id: 'compute',
@@ -160,34 +140,6 @@ const pendingGroup = () => ({
   atlas: { code: '—', side: 'bottom', note: '证据不足', sectors: [] },
 });
 
-// 电力装备（含储能）：源表行业分类拆分出的两条二级链。
-const POWER_CHAIN_PALETTE = withChainColors([
-  {
-    id: 'power-use',
-    label: '用电领域',
-    legendLabel: '用电领域',
-    aliases: ['用电领域'],
-    atlas: {
-      code: '01',
-      side: 'top',
-      note: '数据中心、充电桩、电机',
-      sectors: ['数据中心', '充电桩', '电机'],
-    },
-  },
-  {
-    id: 'power-storage',
-    label: '储能领域',
-    legendLabel: '储能领域',
-    aliases: ['储能领域'],
-    atlas: {
-      code: '02',
-      side: 'bottom',
-      note: '储能系统',
-      sectors: ['储能系统（待细分）'],
-    },
-  },
-]);
-
 // 储能产业：7 个一级环节，其下 24 个二级环节。
 // 来源：储能产业链一二级节点框架（环节与上市企业入链v2.xlsx · Sheet1）。
 // 顺序与上游附件一致：上游 → 中游 → 下游，共 7 列并排（与流程页同构）。
@@ -294,90 +246,6 @@ const STORAGE_CHAIN_PALETTE = withChainColors([
   },
 ]);
 
-// 生物医药：创新药 / 生物制造 / 医疗器械 / CXO。
-const BIOMED_CHAIN_PALETTE = withChainColors([
-  {
-    id: 'biomed-innovative',
-    label: '创新药',
-    legendLabel: '创新药',
-    aliases: ['创新药'],
-    atlas: { code: '01', side: 'top', note: '创新药', sectors: [] },
-  },
-  {
-    id: 'biomed-manufacturing',
-    label: '生物制造',
-    legendLabel: '生物制造',
-    aliases: ['生物制造'],
-    atlas: { code: '02', side: 'top', note: '生物制造', sectors: [] },
-  },
-  {
-    id: 'biomed-device',
-    label: '医疗器械',
-    legendLabel: '医疗器械',
-    aliases: ['医疗器械', '医疗器械(微创介入)', '医疗器械(高端影像)', '医疗器械(脑机接口)'],
-    atlas: {
-      code: '03',
-      side: 'bottom',
-      note: '微创介入、高端影像、脑机接口',
-      sectors: ['微创介入', '高端影像', '脑机接口'],
-    },
-  },
-  {
-    id: 'biomed-cxo',
-    label: 'CXO',
-    legendLabel: 'CXO',
-    aliases: ['CXO'],
-    atlas: { code: '04', side: 'bottom', note: '医药外包服务', sectors: [] },
-  },
-]);
-
-// 人工智能：按基础层→技术层→应用层归组，源表 11 个细分领域全部保留为二级环节。
-const AI_CHAIN_PALETTE = withChainColors([
-  {
-    id: 'ai-infra',
-    label: 'AI 算力基础设施',
-    legendLabel: 'AI 算力基础设施',
-    aliases: ['AI 算力基础设施', 'AI算力硬件', 'AI算力服务', 'AIDC投资运营'],
-    atlas: {
-      code: '01',
-      side: 'top',
-      note: '算力硬件、算力服务、AIDC',
-      sectors: ['AI算力硬件', 'AI算力服务', 'AIDC投资运营'],
-    },
-  },
-  {
-    id: 'ai-model',
-    label: 'AI 技术与模型',
-    legendLabel: 'AI 技术与模型',
-    aliases: ['AI 技术与模型', '大模型', '基础算法', '通用技术'],
-    atlas: {
-      code: '02',
-      side: 'top',
-      note: '大模型、基础算法、通用技术',
-      sectors: ['大模型', '基础算法', '通用技术'],
-    },
-  },
-  {
-    id: 'ai-application',
-    label: 'AI 应用与终端',
-    legendLabel: 'AI 应用与终端',
-    aliases: [
-      'AI 应用与终端',
-      'AIGC与垂直应用模型',
-      '具身智能',
-      '智能制造',
-      '智能驾驶',
-      '智能终端',
-    ],
-    atlas: {
-      code: '03',
-      side: 'bottom',
-      note: 'AIGC、具身、智造、驾驶、终端',
-      sectors: ['AIGC与垂直应用模型', '具身智能', '智能制造', '智能驾驶', '智能终端'],
-    },
-  },
-]);
-
 // 算力产业：芯片与核心器件 / 设备与网络 / 算力基础设施 / 算力服务与运营。
 // 二级链口径与 public/data/industries/compute-chain.json 的 4 个一级环节严格一致，
 // 环节 sectors 为该链的 17 个二级环节，图谱页按此展开。
@@ -448,10 +316,7 @@ const COMPUTE_CHAIN_PALETTE = withChainColors([
 
 export const CHAIN_PALETTES = {
   'integrated-circuit': [...IC_CHAIN_PALETTE, pendingGroup()],
-  power: [...POWER_CHAIN_PALETTE, pendingGroup()],
   storage: [...STORAGE_CHAIN_PALETTE, pendingGroup()],
-  biomed: [...BIOMED_CHAIN_PALETTE, pendingGroup()],
-  ai: [...AI_CHAIN_PALETTE, pendingGroup()],
   compute: [...COMPUTE_CHAIN_PALETTE, pendingGroup()],
 };
 

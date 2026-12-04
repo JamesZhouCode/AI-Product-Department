@@ -4,22 +4,7 @@
   align-items: center;
   margin-bottom: 17px;
 }
-.close-detail {
-  min-width: 34px;
-  height: 24px;
-  padding: 0 7px;
-  color: var(--blue-deep);
-  background: var(--surface-blue);
-  border: 1px solid #cbdef5;
-  border-radius: 4px;
-  font-size: 9px;
-  line-height: 1;
-}
-.close-detail:hover {
-  color: var(--blue);
-  background: #deecfd;
-  border-color: #a9c8ee;
-}
+/* 关闭 / 放大按钮的样式统一放在 CompanyDetailRail.css（信息卡头部专属）。 */
 .detail-content h2 {
   min-width: 0;
   margin: 9px 0 5px;
@@ -44,30 +29,6 @@
   color: #6f8598;
   font-size: 9px;
   letter-spacing: 0.04em;
-}
-.detail-sector {
-  min-width: 0;
-  --chain-color: #8a99a8;
-  font-size: 11px;
-  font-weight: 650;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.detail-sector-chain {
-  color: var(--chain-color);
-  font-weight: 700;
-}
-.detail-sector-divider {
-  margin: 0 7px;
-  color: #a0adba;
-}
-.detail-sector-sector {
-  color: var(--chain-color);
-  font-weight: 560;
-}
-.detail-sector-sector[data-empty='true'] {
-  color: #5b7184;
-  font-weight: 500;
 }
 .tag-row {
   display: flex;
@@ -101,6 +62,10 @@
   color: #7089a0;
   font-size: 9px;
   font-weight: 700;
+}
+/* 无手工标签时资质行紧跟标题行，补足原标签行留出的间距。 */
+.detail-title-row + .qual-row {
+  margin-top: 13px;
 }
 .qual-chip {
   padding: 3px 7px;
@@ -341,17 +306,86 @@
   font-style: normal;
   font-weight: 500;
 }
-.relation-list {
-  width: 100%;
-  min-width: 0;
+/* 客户 / 供应商两组：每组内部链上在前、链外在后，各自带「更多」入口，
+   所以不在外层做统一滚动，交给信息卡本身的滚动条。 */
+.relation-groups {
   display: grid;
+  gap: 13px;
+}
+.relation-group {
+  display: grid;
+  gap: 5px;
+}
+.relation-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding-left: 1px;
+}
+.relation-group-head b {
+  display: inline-flex;
+  align-items: center;
   gap: 4px;
-  max-height: 336px;
+  color: #486277;
+  font-size: 9px;
+  font-weight: 700;
+}
+/* 圆点与地图图例同色：客户橙、供应商蓝 */
+.relation-group-head b::before {
+  width: 6px;
+  height: 6px;
+  content: '';
+  border-radius: 50%;
+  background: currentColor;
+}
+.relation-group.is-customer .relation-group-head b {
+  color: #d97a12;
+}
+.relation-group.is-supplier .relation-group-head b {
+  color: #1769e0;
+}
+.relation-group-head span {
+  min-width: 0;
+  overflow: hidden;
+  color: #98a7b5;
+  font-size: 8px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.relation-group-head em {
+  margin-left: auto;
+  color: #8999a8;
+  font-family: 'DIN Alternate', sans-serif;
+  font-size: 8px;
+  font-style: normal;
+  white-space: nowrap;
+}
+/* 供销关系列表：链上企业在前面，链外企业接在后面；展开后限高滚动，
+   避免一家头部企业 2000 个对端把侧栏撑到无法滚动。 */
+.relation-peer-list {
+  display: grid;
+  /* 展开时给容器设了 max-height，grid 的 auto 行会被压缩（行内 overflow:hidden
+     会把最小高度算成 0），必须锁成内容高度，否则 100 多行会挤成一条条细线。 */
+  grid-auto-rows: min-content;
+  align-content: start;
+  gap: 4px;
+}
+.relation-peer-list.is-expanded {
+  max-height: 430px;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
   -ms-overflow-style: none;
   padding-right: 2px;
+}
+.relation-peer-list.is-expanded::-webkit-scrollbar {
+  display: none;
+}
+.relation-list {
+  width: 100%;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
 }
 .relation-list::-webkit-scrollbar {
   display: none;
@@ -361,7 +395,7 @@
   min-width: 0;
   max-width: 100%;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 7px;
   padding: 7px;
@@ -373,10 +407,76 @@
   overflow: hidden;
   transition: 0.16s ease;
 }
+/* 左侧色条区分方向：客户橙、供应商蓝，与地图关系线和图例一致 */
+.relation-row.is-customer {
+  border-left: 2px solid #f0a24a;
+}
+.relation-row.is-supplier {
+  border-left: 2px solid #5c93e6;
+}
 .relation-row:hover {
   background: var(--surface-blue);
   border-color: #cbdff6;
   transform: translateX(1px);
+}
+/* 链外对端：没坐标、点不开信息卡，用虚线边与「不可点」的手感区分开。 */
+.relation-row.is-offchain {
+  background: #fbfcfe;
+  border-style: dashed;
+  border-left-style: solid;
+  cursor: default;
+}
+.relation-row.is-offchain:hover {
+  background: #f4f8fd;
+  border-color: #d7e3f1;
+  transform: none;
+}
+/* 企业名后的「链上 / 非链上」标识：实心蓝点 = 链上，空心蓝圈 = 链外，
+   与地图图例同一套视觉语言。 */
+.relation-chain-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 5px;
+  color: #1769e0;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 600;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.relation-chain-badge span {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #1769e0;
+}
+.relation-chain-badge.is-off {
+  color: #6d8fc0;
+  font-weight: 500;
+}
+.relation-chain-badge.is-off span {
+  background: #fff;
+  border: 1px solid #1769e0;
+}
+/* 「更多」入口：右下角对齐，展开后可再收起。 */
+.relation-more {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.relation-more-btn {
+  padding: 4px 9px;
+  color: #1769e0;
+  background: #f2f7fd;
+  border: 1px solid #d6e4f5;
+  border-radius: 11px;
+  font-size: 9px;
+  line-height: 1.2;
+}
+.relation-more-btn:hover {
+  background: #e8f1fc;
+  border-color: #bcd6f2;
 }
 .relation-row b {
   display: block;
@@ -483,62 +583,6 @@
 .marketing-log {
   padding-top: 2px;
 }
-.marketing-log-form {
-  display: grid;
-  gap: 7px;
-}
-.marketing-log-input {
-  width: 100%;
-  min-height: 70px;
-  padding: 8px 9px;
-  resize: vertical;
-  color: #385268;
-  background: #fbfdfe;
-  border: 1px solid #d9e5ec;
-  border-radius: 5px;
-  outline: 0;
-  font-size: 10px;
-  line-height: 1.5;
-}
-.marketing-log-input::placeholder {
-  color: #9aaab6;
-}
-.marketing-log-input:hover {
-  border-color: #b9cfe0;
-  background: #ffffff;
-}
-.marketing-log-input:focus {
-  border-color: #79aeee;
-  background: #ffffff;
-  box-shadow: 0 0 0 3px rgba(23, 105, 224, 0.08);
-}
-.marketing-log-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.marketing-log-actions small {
-  color: #9aaab6;
-  font-size: 8px;
-}
-.marketing-log-actions button {
-  padding: 6px 9px;
-  color: #ffffff;
-  background: var(--blue);
-  border-radius: 4px;
-  font-size: 9px;
-  transition:
-    background 0.18s ease,
-    opacity 0.18s ease;
-}
-.marketing-log-actions button:hover:not(:disabled) {
-  background: var(--blue-deep);
-}
-.marketing-log-actions button:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
 .marketing-log-list {
   display: grid;
   gap: 6px;
@@ -587,16 +631,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.marketing-log-empty {
-  margin: 0;
-  padding: 9px;
-  color: #94a4b1;
-  background: #fafcfd;
-  border: 1px dashed #dbe6ec;
-  border-radius: 5px;
-  font-size: 9px;
-  line-height: 1.45;
-}
 
 /* 关注按钮：与标题行同排（图谱 / 授信的公司卡传入 follow 才出现）。
    状态与「生态经营」版面共用 useFollowedCompanies。 */
@@ -605,8 +639,33 @@
   align-items: center;
   gap: 10px;
 }
-.detail-title-row .detail-sector {
-  flex: 1;
+/* 标题下的上市状态：只有「上市企业 / 非上市企业」两种，来源为企业信息表「上市」列。 */
+.detail-listing {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  padding: 3px 10px;
+  color: #5b7184;
+  background: #f3f6f9;
+  border: 1px solid #dde6ee;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.detail-listing i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.detail-listing.is-listed {
+  color: #1c5fae;
+  background: #eef5fd;
+  border-color: #cfe0f3;
 }
 .detail-follow {
   flex: 0 0 auto;

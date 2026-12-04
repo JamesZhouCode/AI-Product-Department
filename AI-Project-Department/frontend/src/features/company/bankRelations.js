@@ -1,4 +1,4 @@
-import { normalize } from '../../shared/text';
+import { normalize } from '../../shared/text.js';
 
 export const BANK_RELATION_OPTIONS = [
   { value: 'none', label: '未标记' },

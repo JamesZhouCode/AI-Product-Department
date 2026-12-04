@@ -104,7 +104,7 @@ const TOOLS = [
   },
 ];
 
-export default function SideRail({ value = 'atlas', onChange }) {
+export default function SideRail({ value = 'atlas', onChange, blocked = false }) {
   // 工具箱弹出面板：点击工具箱图标开合；点击面板外区域自动收起。
   const [toolboxOpen, setToolboxOpen] = useState(false);
   const toolboxRef = useRef(null);
@@ -128,7 +128,12 @@ export default function SideRail({ value = 'atlas', onChange }) {
   }, [toolboxOpen]);
 
   return (
-    <aside className="side-rail" aria-label="平台导航">
+    // blocked：切产业数据加载期间整条导航置为 inert，键盘与点击都不响应。
+    <aside
+      className={`side-rail ${blocked ? 'is-blocked' : ''}`}
+      aria-label="平台导航"
+      inert={blocked || undefined}
+    >
       <nav className="rail-items" role="tablist" aria-orientation="vertical">
         {RAIL_ITEMS.map((item) => {
           const active = value === item.key;

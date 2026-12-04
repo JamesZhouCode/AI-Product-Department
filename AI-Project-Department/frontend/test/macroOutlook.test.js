@@ -229,7 +229,7 @@ test('07 风险预警：六维风险评分齐备', () => {
 
 test('08 银行业务机会：四类客群各配两项产品，联动目标页签合法', () => {
   assert.equal(BANKING_OPPS.length, 4);
-  const allowedTabs = ['map', 'flow', 'fishbone', 'report', 'credit', 'analysis', 'macro'];
+  const allowedTabs = ['map', 'flow', 'fishbone', 'credit', 'analysis', 'macro'];
   BANKING_OPPS.forEach((opp) => {
     assert.ok(opp.label && opp.basisText && opp.action, `${opp.key} 字段缺失`);
     assert.equal(opp.products.length, 2, `${opp.key} 应配两项产品`);

@@ -86,6 +86,44 @@ JSON 响应在客户端支持时自动 gzip（≥4 KB），合并数据源未压
   重新上传任一文件即撤销该标记。
 - **`DELETE /api/atlas/group`**：清空文件与标记，前端回到内置静态分片。
 
+## 财报分析（/api/finreport/*）
+
+「智能决策 · 财报分析」页由独立的 `agent/data/finreport.db` 驱动（同样零第三方依赖，
+WAL + FTS5 + 服务端分页）。三张报表（合并口径）+ 勾稽校验 + 物化 KPI 都在 SQL 侧算好，
+前端只做展示。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/finreport/chains?year=` | 产业链目录、一二级环节骨架、覆盖户数、Schema |
+| GET | `/api/finreport/chains/<chain>/overview?agg=&segment=&year=` | 单链 9 项指标聚合（均值/中位/合计） |
+| GET | `/api/finreport/companies?chain=&page=&pageSize=&sort=&q=` | 企业名册（真分页 / 游标 / 批量 ids） |
+| GET | `/api/finreport/search?q=&chain=&limit=` | FTS5 快捷检索（⌘K / 侧栏） |
+| GET | `/api/finreport/companies/<code>` | 单户四表 + 现金流 + 半年报 + 勾稽摘要 + 上下户 |
+| GET | `/api/finreport/companies/<code>/checks?period=&status=` | 单户勾稽明细（分页） |
+| PUT | `/api/finreport/workbook?stockCode=&chain=&segment=` | 上传五页基础分析表 Excel 实时落库 |
+
+数据从哪来：上游的《五页基础分析表》是私有工作簿，仓库里没有。本地想跑通页面时用：
+
+```bash
+python tools/import_finreport_public.py      # 东财 F10 三表 → finreport.db（三链上市企业）
+python tools/import_finreport_revenue.py     # 补「营业收入构成」（按产品 / 按地区）
+```
+
+脚本把金额统一换算成**亿元**（与五页模板口径一致），报告期保留 2023 年及以后。
+导入后 `python agent/service.py` 重启即可，`/api/health` 的 `finreport` 段会返回企业数。
+
+业务方给了《基础分析表》工作簿时，用这份脚本按表格覆盖单家企业（可重复执行，幂等）：
+
+```bash
+python tools/update_finreport_workbooks.py path/to/某公司_基础分析表.xlsx
+python tools/update_finreport_workbooks.py --dir "G:/.../财报分析"    # 目录下全部
+python tools/update_finreport_workbooks.py --dir ... --dry-run        # 只比对不落库
+```
+
+覆盖范围：三张报表按（报告期 × 合并/本部）整行覆盖；「营业收入构成」按产品的期次整段替换
+（工作簿只到年报的，2026H1 等东财补的期次保留）；季报、按地区收入不受影响。
+落库后自动重算 KPI、FTS5 与勾稽校验 —— 校验里 `insufficient` 多为季报缺分产品收入，属正常。
+
 ## 环境变量
 
 | 变量 | 说明 | 默认 |
@@ -93,6 +131,7 @@ JSON 响应在客户端支持时自动 gzip（≥4 KB），合并数据源未压
 | `AGENT_PORT` | 监听端口 | 8787 |
 | `AGENT_HOST` | 监听地址 | 127.0.0.1 |
 | `ATLAS_DB` | 数据库文件路径 | `agent/data/atlas.db` |
+| `FINREPORT_DB` | 财报库文件路径 | `agent/data/finreport.db` |
 | `ATLAS_TOKEN` | 设置后上传/删除需带 `X-Atlas-Token` 头 | 不校验 |
 
 ## 目录
@@ -100,8 +139,12 @@ JSON 响应在客户端支持时自动 gzip（≥4 KB），合并数据源未压
 ```
 agent/
 ├── atlas_store.py        # SQLite 存储层：按文件覆盖、合并读取、原件 BLOB
+├── finreport_store.py    # 财报库：三表宽表 + KPI 物化 + FTS5 + 勾稽校验
+├── finreport_parser.py   # 五页基础分析表 Excel 解析
+├── finreport_atlas_sync.py # 与产业链主页一二级环节骨架同源同步
 ├── service.py            # 标准库 HTTP 服务（ThreadingHTTPServer + WAL）
-├── data/                 # atlas.db（不入 Git）
+├── sql/                  # finreport_schema.sql
+├── data/                 # atlas.db / finreport.db（不入 Git）
 └── tests/                # 存储层与 HTTP 端到端单测
 ```
 

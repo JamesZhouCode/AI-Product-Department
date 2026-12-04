@@ -583,25 +583,9 @@ await page.waitForTimeout(50);
 const fishboneCompanyDetailClosedByEscape =
   (await page.locator('.ic-atlas-company-detail-rail').count()) === 0;
 await page.screenshot({ path: '/tmp/ic-fishbone.png', fullPage: true });
-await page.locator('.tab-button', { hasText: '周报' }).click();
-await page.waitForTimeout(100);
-const reportTabActive =
-  (await page.locator('.tab-button[aria-selected="true"]', { hasText: '周报' }).count()) === 1;
-const reportVisible = (await page.locator('.report-page').count()) === 1;
-const reportLocalIndustryPickerRemoved =
-  (await page.locator('.report-page .analysis-chain-picker').count()) === 0;
-const reportGlobalIndustryPickerOptions = await industryPicker.locator('option').allTextContents();
+// 「每周汇报」页签已下线，这里只保留行业切换，供后续地图页断言使用。
 await industryPicker.selectOption({ label: '集成电路' });
 await page.waitForTimeout(50);
-const reportIndustrySynced =
-  (await industryPicker.inputValue()) === '集成电路' &&
-  (await page.locator('.report-title-row h1').innerText()).includes('集成电路');
-const reportHasReadoutSection =
-  (await page.locator('.report-brief h2', { hasText: '本周研判' }).count()) === 1;
-const reportHasCompanySection =
-  (await page.locator('.report-focus h2', { hasText: '上市企业观察' }).count()) === 1;
-const reportSecondaryLabels = await page.locator('.chain-scan-name b').allTextContents();
-await page.screenshot({ path: '/tmp/ic-report.png', fullPage: true });
 await page.locator('.tab-button', { hasText: '地图' }).click();
 await page.waitForTimeout(100);
 const mapTabActive =
@@ -761,14 +745,6 @@ console.log(
       fishboneCompanyDetailClosedByEscape,
       fishboneHasIntegratedCircuitTitle,
       fishboneHasIndustryMapTitle,
-      reportTabActive,
-      reportVisible,
-      reportLocalIndustryPickerRemoved,
-      reportGlobalIndustryPickerOptions,
-      reportIndustrySynced,
-      reportHasReadoutSection,
-      reportHasCompanySection,
-      reportSecondaryLabels,
       mapTabActive,
       mapVisibleAfterTabSwitch,
       mapRelationToggleHidden,

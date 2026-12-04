@@ -30,27 +30,6 @@ const INDUSTRY_STORIES = {
       },
     ],
   },
-  power: {
-    accent: '#ba7517',
-    headline: '从用电领域到储能系统，电力装备是一条连接基础设施与终端场景的协同链。',
-    events: [
-      {
-        label: '全链条',
-        title: '用电场景与储能能力共同决定链路机会',
-        body: '将用电领域、储能领域、企业关系和区域分布放在一起，可以更快识别基础设施建设与终端需求之间的协同节点。',
-      },
-      {
-        label: '供给侧',
-        title: '电机、充电桩和算力场景是需求入口',
-        body: '围绕具体用电场景观察设备、系统和服务能力，有助于判断客户建设、扩产和替换的潜在线索。',
-      },
-      {
-        label: '营销侧',
-        title: '储能系统的上下游关系仍需持续补齐',
-        body: '优先核实上市企业的产品能力、项目落地和供应关系，能够把链路分布转成可行动的客户清单。',
-      },
-    ],
-  },
   storage: {
     accent: '#0b6e8a',
     headline:
@@ -70,48 +49,6 @@ const INDUSTRY_STORIES = {
         label: '营销侧',
         title: '待补龙头环节与非上市客户池是拓客入口',
         body: '氢储能装备、电池 PACK、第三方系统集成等环节尚无龙头，叠加 CNESA / CIAPS 清单中的非上市企业，可持续补齐可培育客户名单。',
-      },
-    ],
-  },
-  biomed: {
-    accent: '#0f6e56',
-    headline: '从创新药、生物制造、医疗器械到 CXO，生物医药是一条多路径并行的产业链。',
-    events: [
-      {
-        label: '全链条',
-        title: '研发、制造与临床应用共同构成观察主线',
-        body: '把创新药、生物制造、医疗器械和 CXO 放在同一张图里，可以更清晰地观察研发服务、产品制造和应用场景的连接。',
-      },
-      {
-        label: '供给侧',
-        title: 'CXO 与生物制造是研发转化的重要支点',
-        body: '结合企业环节、产品方向和上下游关系，可以辅助判断研发外包、产能建设和产品导入的机会。',
-      },
-      {
-        label: '营销侧',
-        title: '多环节企业需要按实际业务保留多重归属',
-        body: '对同时覆盖多个研发或器械环节的企业，应保留多标签关系，避免单一分类掩盖真实业务联系。',
-      },
-    ],
-  },
-  ai: {
-    accent: '#534ab7',
-    headline: '从算力基础设施、技术与模型到应用终端，人工智能是一条分层演进的产业链。',
-    events: [
-      {
-        label: '全链条',
-        title: '基础设施、模型能力与应用场景正在形成闭环',
-        body: '将算力基础设施、AI 技术与模型、应用终端和企业关系放在一起，可以快速识别产业链的关键节点。',
-      },
-      {
-        label: '技术侧',
-        title: '算力和模型是观察企业能力的两条主线',
-        body: '结合细分领域与区域分布，可以辅助判断企业在基础设施、算法能力和应用落地中的位置。',
-      },
-      {
-        label: '营销侧',
-        title: '“通用技术”仍需要进一步拆分验证',
-        body: '对源表中语义较宽的通用技术企业，建议结合主营业务和产品证据继续细分，避免过早作出业务判断。',
       },
     ],
   },
@@ -167,6 +104,10 @@ function secondaryDefinitionsFor(industry, paletteOverride) {
     side: group.atlas?.side || 'top',
     note: group.atlas?.note || '二级产业链',
     sectors: group.atlas?.sectors || group.sectors || [],
+    // 三级环节（集成电路）：图谱节点优先按三级展开，二级环节只作分组标题；
+    // 其他产业没有三级，这两个字段为空，节点口径仍是二级环节。
+    tertiarySectors: group.tertiarySectors || group.atlas?.tertiarySectors || [],
+    sectorParents: group.sectorParents || group.atlas?.sectorParents || {},
   }));
 }
 
@@ -252,7 +193,7 @@ export function buildIndustrySnapshot(data, selectedIndustry = '集成电路') {
   );
   const scopeCompanies = industryCompanies;
   // 全量口径（含非上市）：链驱动行业（储能/算力/集成电路）之外的行业没有入链数据，
-  // 周报顶部「全部企业」统计卡用这个口径与链驱动行业对齐。
+  // 图谱顶部「全部企业」统计卡用这个口径与链驱动行业对齐。
   const totalCompanies = (data.companies || []).filter(
     (company) => industryGroupFor(industryForCompany(company)) === industryGroup,
   ).length;
@@ -417,17 +358,48 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
         companyBelongsToGroup(company, group, selectedIndustry, usePalette, paletteOverride),
       );
       const groupNames = new Set(groupCompanies.map((company) => normalize(company.name)));
-      const groupSectors = group.sectors.length
-        ? group.sectors
-        : Array.from(
-            new Set(
-              groupCompanies.flatMap((company) =>
-                sectorValuesForGroup(company, group, selectedIndustry, usePalette, paletteOverride),
+      // 节点口径：集成电路这类表里有三级环节的产业，按三级展开（二级只作分组标题）；
+      // 没有三级时仍按二级环节，与历史口径保持一致。
+      const tertiaryNodes = Array.isArray(group.tertiarySectors) ? group.tertiarySectors : [];
+      const groupSectors = tertiaryNodes.length
+        ? [...tertiaryNodes]
+        : group.sectors.length
+          ? group.sectors
+          : Array.from(
+              new Set(
+                groupCompanies.flatMap((company) =>
+                  sectorValuesForGroup(
+                    company,
+                    group,
+                    selectedIndustry,
+                    usePalette,
+                    paletteOverride,
+                  ),
+                ),
               ),
-            ),
-          );
+            );
+      // 有三级环节的产业里，没填三级的企业仍然挂在二级下：把这些二级环节补成节点，
+      // 否则这些企业会在图谱里凭空消失（它们不属于任何三级节点）。
+      if (tertiaryNodes.length) {
+        const covered = new Set(tertiaryNodes);
+        const orphans = new Set();
+        groupCompanies.forEach((company) => {
+          sectorValuesForGroup(
+            company,
+            group,
+            selectedIndustry,
+            usePalette,
+            paletteOverride,
+          ).forEach((value) => {
+            if (!covered.has(value)) orphans.add(value);
+          });
+        });
+        orphans.forEach((value) => groupSectors.push(value));
+      }
+      const tertiaryNodeSet = new Set(tertiaryNodes);
       const tertiary = groupSectors
         .map((sector, index) => {
+          const isTertiaryNode = tertiaryNodeSet.has(sector);
           // 一级环节缺二级环节时，sector 为空的企业回落到「细分环节待补齐」节点；
           // 此时需按「无 sector」匹配，否则这些企业会被 `=== sector` 过滤掉而消失。
           const sectorCompanies = groupCompanies.filter((company) =>
@@ -457,8 +429,12 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
             id: `${group.id}-${index}`,
             label: sector,
             color: group.color,
+            // 一级环节（列标题）与二级环节（分组标题）：三级节点用它归组。
+            primaryLabel: group.label,
+            // 三级节点：分组标题是它的二级父环节；二级兜底节点没有分组标题（归「未细分」）。
+            secondaryLabel: isTertiaryNode ? group.sectorParents?.[sector] || '' : '',
+            tertiaryLabel: isTertiaryNode ? sector : '',
             secondaryId: group.id,
-            secondaryLabel: group.label,
             companies: sectorCompanies,
             count: sectorCompanies.length,
             customerCount,
@@ -554,6 +530,22 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
   const fallbackTiers = data.counts && data.counts.headTiers;
   const hasTierData = tierCounts.leader + tierCounts.core + tierCounts.tail > 0;
 
+  // 环节层级统计：有三级环节的产业（集成电路）额外统计二级、三级各自的去重数量，
+  // 头部文案据此展示「N 个一级环节 / M 个二级环节 / K 个三级环节」；
+  // 没有三级的产业，节点本身就是二级环节，按节点数统计。
+  // 二级环节按「一级环节下的出现次数」统计，与图谱卡片里列出的二级分组一一对应
+  // （同一个二级环节名可能同时出现在多个一级环节下，跨一级不合并）。
+  const hasTertiary = secondary.some((group) =>
+    group.tertiary.some((node) => Boolean(node.tertiaryLabel)),
+  );
+  const sectorCount = hasTertiary
+    ? secondary.reduce(
+        (total, group) =>
+          total + new Set(group.tertiary.map((node) => node.secondaryLabel || node.label)).size,
+        0,
+      )
+    : secondary.reduce((total, group) => total + group.tertiary.length, 0);
+
   return {
     companies,
     label: industryLabelFor(selectedIndustry),
@@ -576,5 +568,7 @@ export function buildIndustryAtlasModel(data, selectedIndustry = '集成电路')
       count,
     })),
     tertiary: secondary.flatMap((group) => group.tertiary),
+    hasTertiary,
+    sectorCount,
   };
 }

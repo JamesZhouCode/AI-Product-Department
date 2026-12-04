@@ -1,6 +1,7 @@
 import { ALL_CHAIN_COLOR_STOPS } from './chainPalette';
 import { MARKETING_STATUSES } from './features/marketing/marketingModel';
 import { publicUrl } from './shared/publicPaths';
+import { RELATION_LINE_FALLBACK } from './shared/relationTypes.js';
 import { MAP_LAYER_IDS, MAP_SOURCE_IDS } from './features/map/mapLayers';
 
 // 底图配色：海面蓝 → 邻国陆地浅灰绿 → 中国境内更亮，让业务点更突出。
@@ -37,6 +38,15 @@ const creditCompanyFilter = [
   ['!', ['get', 'overlapMember']],
   ['==', ['get', 'bankRelation'], 'credit'],
 ];
+// 营销契机：有 IPO / 并购重组 / 再融资 或重大项目（mapTags.hasMarketingOpportunity），
+// 形态是点位正上方的红色风筝形标记（图层 company-opportunity-mark，与图例图标同形）—— 聚合圈与同坐标气泡已有自己的
+// 表达，这里只处理独立点位。
+const opportunityCompanyFilter = [
+  'all',
+  ['!', ['has', 'point_count']],
+  ['!', ['get', 'overlapMember']],
+  ['==', ['get', 'hasOpportunity'], true],
+];
 // 营销旗子：旗子要素由独立的 companyMarketingFlags 源提供（多旗模式：一个企业
 // 达成多个营销阶段时按状态各出一面旗），按营销状态染色、按 flagIndex 横向展开。
 const marketingFlagFilter = ['!=', ['get', 'marketingStatus'], 'none'];
@@ -64,6 +74,9 @@ const marketingFlagOffsetExpression = [
   // 第五面旗（已营销 + 已开户 + 已存款 + 已贷款 + 中收全达成）。
   4,
   ['literal', [44, 0]],
+  // 第六面旗（再加上「重点产品结算」，六档全达成时才会出现）。
+  5,
+  ['literal', [55, 0]],
   ['literal', [0, 0]],
 ];
 // 聚合气泡营销覆盖率 → 外环描边色（灰→蓝→绿→紫）。
@@ -435,6 +448,31 @@ export function companyLayerDefs(clusterCompanies = true) {
         'text-halo-blur': 0.25,
       },
     },
+    {
+      // 营销契机标记：红色感叹号立在企业点位正上方，是「有契机」的唯一标记
+      // （早期那圈绿色柔光垫已去掉，避免与选中光晕、聚合覆盖率环叠在一起发糊）。
+      // 定义放在企业图层最后：点位、选中环、标注、旗子、徽标都不会压住它；
+      // 同坐标气泡与关系线之后再靠 useMapController 的 moveLayer 提到最顶。
+      // 图标是彩色位图（红渐变 + 白描边 + 白色六边形靶点），反光由 useMapController 逐帧换图
+      // （updateImage）驱动，所以这里不设 icon-color；偏移 -16.5px 让标记的下半部分悬在点位白环之上，
+      // 不压蓝点与标注。
+      id: MAP_LAYER_IDS.companyOpportunityMark,
+      type: 'symbol',
+      source: MAP_SOURCE_IDS.companies,
+      minzoom: 3,
+      filter: opportunityCompanyFilter,
+      layout: {
+        'icon-image': 'opportunity-mark',
+        'icon-size': ['case', ['boolean', ['get', 'selected'], false], 1.32, 1.12],
+        'icon-offset': [0, -16.5],
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+        'symbol-sort-key': ['case', ['boolean', ['get', 'selected'], false], 3, 2],
+      },
+      paint: {
+        'icon-opacity': 1,
+      },
+    },
   ];
 }
 
@@ -494,6 +532,11 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
         data: { type: 'FeatureCollection', features: [] },
       },
       [MAP_SOURCE_IDS.relations]: {
+        type: 'geojson',
+        data: { type: 'FeatureCollection', features: [] },
+      },
+      // 链外供销对端：没有经纬度，位置由前端按固定像素半径环绕选中企业算出来。
+      [MAP_SOURCE_IDS.offChainCompanies]: {
         type: 'geojson',
         data: { type: 'FeatureCollection', features: [] },
       },
@@ -772,20 +815,50 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
         type: 'line',
         source: MAP_SOURCE_IDS.relations,
         paint: {
-          'line-color': [
-            'match',
-            ['get', 'relationType'],
-            '供应',
-            '#1769e0',
-            '经销',
-            '#ed861d',
-            '股权',
-            '#9651c7',
-            '#71869a',
-          ],
-          'line-width': 2.1,
-          'line-opacity': 0.86,
+          // 线色由要素自带（shared/relationTypes 的同一份配色）：供应蓝、经销橙，
+          // 与地图图例完全一致；未归类的关联关系回落中性灰。
+          'line-color': ['coalesce', ['get', 'lineColor'], RELATION_LINE_FALLBACK],
+          'line-width': ['case', ['has', 'offChain'], 1.4, 2.1],
+          // 链外对端（无坐标、环绕排布）线更多更密，压淡一点，避免盖住链内关系。
+          'line-opacity': ['case', ['has', 'offChain'], 0.5, 0.86],
           'line-dasharray': [1.5, 1.5],
+        },
+      },
+      {
+        // 方向箭头：沿虚线等距排布，指向要素坐标的绘制方向 —— 供应指向被选中的企业，
+        // 经销由该企业指向经销商（坐标顺序见 mapFeatures.relationEndpoints）。
+        // 箭头是 SDF 单色图，按要素 lineColor 染色，和线、图例同色。
+        id: MAP_LAYER_IDS.relationArrows,
+        type: 'symbol',
+        source: MAP_SOURCE_IDS.relations,
+        layout: {
+          'symbol-placement': 'line',
+          'symbol-spacing': 78,
+          'icon-image': 'relation-arrow',
+          'icon-size': 0.66,
+          'icon-rotation-alignment': 'map',
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'icon-padding': 0,
+        },
+        paint: {
+          'icon-color': ['coalesce', ['get', 'lineColor'], RELATION_LINE_FALLBACK],
+          'icon-opacity': ['case', ['has', 'offChain'], 0.6, 0.95],
+        },
+      },
+      {
+        // 链外供销商：空心蓝色圆圈（白底 + 蓝环），与链上企业的实心蓝点区分。
+        // 不吃点击（不在 interactive 图层里），只做 hover 显示名称。
+        id: MAP_LAYER_IDS.offChainPoint,
+        type: 'circle',
+        source: MAP_SOURCE_IDS.offChainCompanies,
+        paint: {
+          'circle-radius': 5,
+          'circle-color': '#ffffff',
+          'circle-opacity': 0.92,
+          'circle-stroke-color': '#1769e0',
+          'circle-stroke-width': 1.8,
+          'circle-stroke-opacity': 0.95,
         },
       },
       ...companyLayerDefs(clusterCompanies),

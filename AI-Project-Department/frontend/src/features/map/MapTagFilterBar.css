@@ -1,4 +1,5 @@
-/* 地图拓客顶部筛选条：四个下拉（公司资质 / 分层分类 / 营销契机 / 营销进度） */
+/* 地图拓客顶部筛选条：企业资质 / 分层分类 / 重大项目 / 营销契机 / 营销进度 五个下拉，
+   右侧再跟一个置灰的「产业集群（开发中）」占位标签 */
 .map-tag-filter-bar {
   position: absolute;
   top: 14px;
@@ -76,6 +77,56 @@
 }
 .map-filter-select.is-open .map-filter-select-caret {
   transform: rotate(180deg);
+}
+/* 无数据但仍保留入口的下拉（科技资质 / 营销契机 / 营销进度）：浅灰、虚线边框，
+   提示「有入口但暂时没数据」 */
+.map-filter-select-button.is-empty {
+  color: #9aacba;
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(214, 225, 234, 0.9);
+  border-style: dashed;
+}
+.map-filter-select-button.is-empty:hover {
+  color: #6f8698;
+  border-color: #b9cfe4;
+}
+.map-filter-select-note {
+  margin: 0 4px 6px;
+  padding: 6px 8px;
+  color: #8d6a2f;
+  background: #fdf6e7;
+  border-radius: 6px;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+/* 未上线的筛选入口（产业集群）：与下拉同形，置灰 + 虚线，尾巴标「开发中」，不可点 */
+.map-filter-select-coming {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 6px 11px;
+  color: #9aacba;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px dashed rgba(214, 225, 234, 0.9);
+  border-radius: 999px;
+  backdrop-filter: blur(10px);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: not-allowed;
+  user-select: none;
+}
+.map-filter-select-coming-badge {
+  padding: 1px 5px;
+  color: #93a5b4;
+  background: #eef3f8;
+  border-radius: 999px;
+  font-size: 8px;
+  font-style: normal;
+  font-weight: 700;
+  line-height: 1.5;
 }
 
 .map-filter-select-panel {
@@ -169,7 +220,8 @@
     justify-content: flex-start;
     gap: 6px;
   }
-  .map-filter-select-button {
+  .map-filter-select-button,
+  .map-filter-select-coming {
     min-height: 28px;
     padding: 5px 9px;
     font-size: 9px;

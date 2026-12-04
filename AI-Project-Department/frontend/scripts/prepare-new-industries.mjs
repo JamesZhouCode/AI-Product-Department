@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // 把 2026-09 新增的三条一级产业链（电力装备含储能、生物医药、人工智能）从源 Excel
-// 转换为运行时分片数据。与集成电路的 prepare-company-master.mjs 分开维护，避免
-// 污染既有主表管线：集成电路仍输出 public/data/companies.json，新链输出
+// 转换为运行时分片数据。集成电路的内置清单（原 public/data/companies.json）已删除，
+// 现在只认管理员上传的数据，不再由脚本生成；新链输出
 // public/data/industries/companies-<code>.json，并由 index.json 统一登记。
 //
 // 坐标来源分两步：
@@ -461,25 +461,24 @@ function buildAi() {
   return { companies, unresolved, index, dropped };
 }
 
-const results = [
-  { key: 'power', file: 'companies-power.json', ...buildPower() },
-  { key: 'biomed', file: 'companies-biomed.json', ...buildBiomed() },
-  { key: 'ai', file: 'companies-ai.json', ...buildAi() },
-];
+// 平台只保留集成电路、储能产业、算力产业三条链：电力装备 / 生物医药 / 人工智能
+// 的内置分片与演示数据已下线，这里不再生成对应文件。储能、算力的分片由独立
+// 数据流水线维护，重新生成目录时原样保留已有登记，避免被本脚本覆盖。
+const results = [];
 
 fs.mkdirSync(outputDir, { recursive: true });
 
 const indexPayload = {
   generatedAt: new Date().toISOString().slice(0, 10),
   schemaVersion: 2,
-  note: '按一级产业链分片的企业数据目录。集成电路沿用 public/data/companies.json，其余三条链为 2026-09 新增。',
+  note: '按一级产业链分片的企业数据目录。平台只保留集成电路、储能产业、算力产业三条链；集成电路只认管理员上传的数据（内置清单已删除）。',
   industries: [
     {
       id: 'integrated-circuit',
       code: 'IC',
       label: '集成电路',
-      file: 'companies.json',
-      source: '可参考内容/con_info1.xlsx',
+      uploadOnly: true,
+      source: '内置企业清单与建链快照已删除，仅展示管理员上传的企业信息表数据',
       status: 'ready',
     },
   ],
@@ -528,6 +527,17 @@ for (const result of results) {
     unresolved: result.unresolved.length,
     dropped: result.dropped || 0,
   });
+}
+
+// 保留储能 / 算力两条链的既有登记：它们的分片不在本脚本的生成范围内。
+const existingIndexPath = path.join(root, 'public', 'data', 'industries', 'index.json');
+if (fs.existsSync(existingIndexPath)) {
+  const existing = JSON.parse(fs.readFileSync(existingIndexPath, 'utf8'));
+  for (const entry of existing.industries || []) {
+    if (entry.id === 'storage' || entry.id === 'compute') {
+      indexPayload.industries.push(entry);
+    }
+  }
 }
 
 fs.writeFileSync(

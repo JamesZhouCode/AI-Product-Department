@@ -1,4 +1,3 @@
-import { useEffect, useState } from 'react';
 import {
   MARKETING_EVENT_TYPES,
   MARKETING_STATUSES,
@@ -7,14 +6,8 @@ import {
 import './marketing.css';
 
 // 企业详情 · 营销记录模块（客户营销点亮）。
-// 展示营销基本信息 + 事件时间轴 + 新增营销记录表单；
-// 新增后状态/地图光环/顶部统计由 useMarketingData → useMapWorkspace 自动联动。
-// 营销状态来自「企业营销信息表」时（profile.fromTable），只读展示各阶段与级别，
-// 不再提供「新增营销记录」表单 —— 表是唯一数据源，避免两套口径打架。
-
-const EVENT_TYPE_OPTIONS = Object.values(MARKETING_EVENT_TYPES).filter(
-  (type) => type.minStatus !== null,
-);
+// 只读展示营销基本信息 + 阶段 + 事件时间轴：营销数据以《企业营销信息表》为唯一来源，
+// 页面内不再提供「新增营销记录」表单，避免两套口径打架。
 
 function formatDateTime(value) {
   if (!value) return '—';
@@ -23,25 +16,7 @@ function formatDateTime(value) {
   return date.toISOString().slice(0, 10);
 }
 
-function todayIso() {
-  return new Date().toISOString().slice(0, 10);
-}
-
-export default function MarketingPanel({ companyId, profile, onSubmit }) {
-  const [formOpen, setFormOpen] = useState(false);
-  const [error, setError] = useState('');
-  const [draft, setDraft] = useState(() => ({
-    eventType: 'phone_call',
-    eventTime: todayIso(),
-    marketingResult: '',
-    marketingContent: '',
-    marketingProduct: '',
-    nextPlan: '',
-  }));
-  useEffect(() => {
-    setFormOpen(false);
-    setError('');
-  }, [companyId]);
+export default function MarketingPanel({ profile }) {
   if (!profile) return null;
 
   const status = MARKETING_STATUSES[profile.status] || MARKETING_STATUSES.none;
@@ -55,26 +30,8 @@ export default function MarketingPanel({ companyId, profile, onSubmit }) {
   const branchText = profile.branches.length ? profile.branches.join('、') : '—';
   const productText = profile.products.length ? profile.products.join('、') : '—';
 
-  const handleSubmit = (event) => {
-    event.preventDefault();
-    const result = onSubmit(draft);
-    if (!result?.ok) {
-      setError(result?.error || '保存失败');
-      return;
-    }
-    setError('');
-    setFormOpen(false);
-    setDraft((current) => ({
-      ...current,
-      marketingResult: '',
-      marketingContent: '',
-      marketingProduct: '',
-      nextPlan: '',
-    }));
-  };
-
   return (
-    <section className="marketing-panel detail-section" aria-label="营销记录">
+    <section className="marketing-panel detail-section" aria-label="营销状态">
       <div className="section-title">
         <span>营销状态</span>
         <em>
@@ -166,101 +123,6 @@ export default function MarketingPanel({ companyId, profile, onSubmit }) {
           })}
         </ol>
       )}
-      {!profile.fromTable &&
-        (!formOpen ? (
-          <button type="button" className="marketing-add-button" onClick={() => setFormOpen(true)}>
-            ＋ 新增营销记录
-          </button>
-        ) : (
-          <form className="marketing-form" onSubmit={handleSubmit}>
-            <div className="marketing-form-row">
-              <label>
-                <span>营销方式 *</span>
-                <select
-                  value={draft.eventType}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, eventType: event.target.value }))
-                  }
-                >
-                  {EVENT_TYPE_OPTIONS.map((type) => (
-                    <option key={type.key} value={type.key}>
-                      {type.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <span>营销时间 *</span>
-                <input
-                  type="date"
-                  value={draft.eventTime}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, eventTime: event.target.value }))
-                  }
-                />
-              </label>
-            </div>
-            <label>
-              <span>营销内容 *</span>
-              <textarea
-                rows={2}
-                value={draft.marketingContent}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, marketingContent: event.target.value }))
-                }
-                placeholder="本次营销沟通的主要内容"
-              />
-            </label>
-            <label>
-              <span>营销结果 *</span>
-              <input
-                value={draft.marketingResult}
-                onChange={(event) =>
-                  setDraft((current) => ({ ...current, marketingResult: event.target.value }))
-                }
-                placeholder="如：客户认可方案，约定二次拜访"
-              />
-            </label>
-            <div className="marketing-form-row">
-              <label>
-                <span>涉及产品</span>
-                <input
-                  value={draft.marketingProduct}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, marketingProduct: event.target.value }))
-                  }
-                  placeholder="选填"
-                />
-              </label>
-              <label>
-                <span>下一步计划</span>
-                <input
-                  value={draft.nextPlan}
-                  onChange={(event) =>
-                    setDraft((current) => ({ ...current, nextPlan: event.target.value }))
-                  }
-                  placeholder="选填"
-                />
-              </label>
-            </div>
-            {error && <p className="marketing-form-error">{error}</p>}
-            <div className="marketing-form-actions">
-              <button type="submit" className="marketing-submit">
-                保存并更新状态
-              </button>
-              <button
-                type="button"
-                className="marketing-cancel"
-                onClick={() => {
-                  setFormOpen(false);
-                  setError('');
-                }}
-              >
-                取消
-              </button>
-            </div>
-          </form>
-        ))}
     </section>
   );
 }

@@ -340,7 +340,7 @@ export default function PolicyPage({ selectedIndustry = '', onNavigate }) {
       {industryMismatch && (
         <p className="policy-industry-notice">
           {`本页目前已完成${POLICY_INDUSTRIES.join('、')}的政策解读；顶部当前一级链为「${selectedIndustry}」，`}
-          暂按储能口径展示，图谱 / 地图 / 周报页签会跟随该选择切换。
+          暂按储能口径展示，图谱 / 地图页签会跟随该选择切换。
         </p>
       )}
 

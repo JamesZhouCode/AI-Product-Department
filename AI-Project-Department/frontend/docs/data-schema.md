@@ -13,7 +13,7 @@
 - `secondaryCode` / `tertiaryCode`：对应官方目录编码；不写入 `x.y.z` 及以下目录；
 - `legacyChain` / `legacySector`：旧版分类留痕，仅作为映射审计证据，不作为前端展示口径；
 - `classificationStatus` / `classificationMethod` / `classificationConfidence` / `classificationEvidence`：映射状态、方法、置信度和证据；`manual`、`evidence-mapped`、`fallback`、`pending` 分别表示人工覆盖、企业字段证据、源表兜底和待研判；
-- `tags`：企业可同时拥有多个来源标签；`上市企业` 是当前产品的统一范围标签，地图筛选、顶部统计、图谱、周报和关系展示均以此标签为准。二级产业链由独立产业链字段和筛选器负责，也不混入标签；地图顶部标签支持 AND 交集筛选，详情中可通过本地编辑器维护标签；没有证据的深圳分行荣誉标签不自动补写；
+- `tags`：企业可同时拥有多个来源标签；`上市企业` 是当前产品的统一范围标签，地图筛选、顶部统计、图谱和关系展示均以此标签为准。二级产业链由独立产业链字段和筛选器负责，也不混入标签；地图顶部标签支持 AND 交集筛选，详情中可通过本地编辑器维护标签；没有证据的深圳分行荣誉标签不自动补写；
 - `listedEvidence`：上市企业的证券代码、交易所、证券简称、官方来源和核验日期；全称精确匹配的全量补充记录来自 `docs/listed-company-evidence.json`，不在运行时访问外部接口；
 - `address` / `region`：省、市、区、街道；
 - `location`：`{ lng, lat, coordinateSystem, precision, score, query }`；研究阶段以 WGS84/CGCS2000-compatible 固化，运行时不请求地理编码服务；地图允许把低精度候选写入 `location` 以便全量展示，但必须通过 `locationStatus` 区分 `已复核`、`候选` 和 `区域参考`，后两者不计入精准点位统计；`query` 记录一次性解析所用地址或企业 POI 查询词，便于复核。公开来源明确给出的 GCJ-02 坐标必须在研究阶段转换后再入库，不能与 WGS84 混用；

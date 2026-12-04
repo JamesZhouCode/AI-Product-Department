@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import { INDUSTRY_OPTIONS } from './chainPalette';
-import { IndustryFlowPage, IntegratedCircuitFishbonePage, WeeklyReportPage } from './insightPages';
+import { IndustryFlowPage, IntegratedCircuitFishbonePage } from './insightPages';
 import AnalysisPage from './features/analysis/AnalysisPage';
 import PolicyNewPage from './features/policyNew/PolicyNewPage';
 import CreditOverviewPage from './features/credit/CreditOverviewPage';
+import FinReportPage from './features/finreport/FinReportPage';
 import AppHeader from './features/app/AppHeader';
+import DataLoadingBar from './features/app/DataLoadingBar';
+import { useDataProgress } from './features/app/useDataProgress';
 import SideRail from './features/app/SideRail';
 import { NAV_GROUPS, tabDisabledOf } from './features/app/navGroups';
 import ChainAssistantPage from './features/assistant/ChainAssistantPage';
@@ -30,8 +33,7 @@ function App() {
   const [activeIndustry, setActiveIndustry] = useState(defaultIndustry);
   // 管理员上传 Excel 后递增，驱动数据源重读并刷新所有依赖 data 的页面。
   const [atlasDataVersion, setAtlasDataVersion] = useState(0);
-  // 图谱 → 分析 / 分析 → 图谱 的双向联动定位。
-  const [analysisFocus, setAnalysisFocus] = useState({ level1: '', level2: '' });
+  // 图谱 → 分析 的入口已下线；仅保留分析 → 图谱的联动定位。
   const [atlasFocusLevel2, setAtlasFocusLevel2] = useState('');
   // 企业关注名单：图谱卡 / 授信卡 / 生态经营版面共用同一份状态（App 级单实例）。
   const followed = useFollowedCompanies();
@@ -49,9 +51,12 @@ function App() {
     shanghaiDistricts,
     updateCompanyTags,
   } = useAppData(activeIndustry, atlasDataVersion);
+  // 切产业加载遮罩：进度未满 100% 时锁住全部按钮（inert + 遮罩层吃点击）。
+  const loadProgress = useDataProgress(loading);
   const mapWorkspace = useMapWorkspace({
     activeTab,
     activeIndustry,
+    loading,
     bankRelationOverrides,
     data,
     marketingRecords,
@@ -78,15 +83,14 @@ function App() {
     () => ({ ...data, companies: regionScope.scopedCompanies }),
     [data, regionScope],
   );
+  // 分层分类要的是全量在链企业（不受顶栏区域筛选影响），并带出加载/提示状态。
+  const creditAtlas = useMemo(
+    () => ({ ...data, loading, dataWarning }),
+    [data, loading, dataWarning],
+  );
 
   const handleIndustryChange = (industry) => {
     mapWorkspace.changeIndustry(industry);
-  };
-
-  // 图谱 → 分析：带上一级 / 二级环节定位到对应行业分析报告。
-  const openAnalysis = (level1, level2) => {
-    setAnalysisFocus({ level1: level1 || '', level2: level2 || '' });
-    setActiveTab('analysis');
   };
 
   // 分析 → 图谱：切到图谱并定位对应二级环节节点。
@@ -96,7 +100,7 @@ function App() {
   };
 
   const isAssistant = workspace === 'assistant';
-  // 置灰页签（生态经营整组、财报分析等）：拦截所有入口（含问答联动、页内跳转），
+  // 置灰页签（生态经营整组等）：拦截所有入口（含问答联动、页内跳转），
   // 避免用户绕过置灰页签进入未开放的版面。判断依据为 navGroups 的 group/tab disabled。
   const isTabDisabled = (tab) => {
     if (tabDisabledOf(tab)) return true;
@@ -117,11 +121,12 @@ function App() {
 
   return (
     <div className="app-frame">
-      <SideRail value={workspace} onChange={setWorkspace} />
+      <SideRail value={workspace} onChange={setWorkspace} blocked={loadProgress.blocking} />
       <div
         className={`app-shell ${mapWorkspace.isMapFullscreen ? 'map-fullscreen' : ''} ${
           isAssistant ? 'is-assistant' : ''
         }`}
+        inert={loadProgress.blocking}
       >
         <span className="sr-only" role="status" aria-live="polite">
           {mapWorkspace.importNotice}
@@ -151,7 +156,9 @@ function App() {
             onNavigate={openFromAssistant}
           />
         )}
-        {!isAssistant && activeTab === 'policyNew' && <PolicyNewPage selectedIndustry={activeIndustry} />}
+        {!isAssistant && activeTab === 'policyNew' && (
+          <PolicyNewPage selectedIndustry={activeIndustry} />
+        )}
         {!isAssistant && activeTab === 'flow' && (
           <IndustryFlowPage
             selectedIndustry={activeIndustry}
@@ -161,32 +168,37 @@ function App() {
         {!isAssistant && activeTab === 'fishbone' && (
           <IntegratedCircuitFishbonePage
             data={atlasData}
+            loading={loading}
             selectedIndustry={activeIndustry}
             companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
             focusLevel2={atlasFocusLevel2}
-            onViewAnalysis={openAnalysis}
             followed={followed}
             regionScope={regionScope}
           />
         )}
-        {!isAssistant && activeTab === 'report' && (
-          <WeeklyReportPage data={data} selectedIndustry={activeIndustry} />
-        )}
         {!isAssistant && activeTab === 'credit' && (
-          <CreditOverviewPage selectedIndustry={activeIndustry} followed={followed} />
+          <CreditOverviewPage
+            selectedIndustry={activeIndustry}
+            atlas={creditAtlas}
+            followed={followed}
+          />
+        )}
+        {!isAssistant && activeTab === 'finreport' && (
+          <FinReportPage selectedIndustry={activeIndustry} />
         )}
         {!isAssistant && activeTab === 'eco' && (
           <EcoPage followed={followed} onNavigate={handleTabChange} />
         )}
         {!isAssistant && activeTab === 'analysis' && (
-          <AnalysisPage
-            selectedIndustry={activeIndustry}
-            focusLevel1={analysisFocus.level1}
-            focusLevel2={analysisFocus.level2}
-            onViewAtlas={openAtlas}
-          />
+          <AnalysisPage selectedIndustry={activeIndustry} onViewAtlas={openAtlas} />
         )}
       </div>
+      {/* 切产业 / 重新上传数据时的加载遮罩：居中进度条 + 百分比气泡，未满 100% 不放开交互。 */}
+      <DataLoadingBar
+        visible={loadProgress.visible}
+        progress={loadProgress.progress}
+        industry={activeIndustry}
+      />
     </div>
   );
 }

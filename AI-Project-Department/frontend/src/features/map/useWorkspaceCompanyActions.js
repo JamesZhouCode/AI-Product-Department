@@ -1,12 +1,8 @@
 import { useCallback } from 'react';
 import { normalize } from '../../shared/text';
 import { BANK_RELATION_LABELS, bankRelationFor } from '../company/bankRelations';
-import { shareholderEntriesFor } from '../company/companyShareholders';
-import {
-  marketingProfileFor,
-  marketingProfileFromState,
-  normalizeMarketingDraft,
-} from '../marketing/marketingModel';
+import { shareholderEntriesFor, shareholderEntriesFromIndex } from '../company/companyShareholders';
+import { marketingProfileFor, marketingProfileFromState } from '../marketing/marketingModel';
 import { isListedCompany } from './mapTags';
 
 export function useWorkspaceCompanyActions({
@@ -66,24 +62,6 @@ export function useWorkspaceCompanyActions({
     [setBankRelationOverrides],
   );
 
-  const addMarketingRecord = useCallback(
-    (name, text) => {
-      const value = text.trim();
-      if (!name || !value) return;
-      const key = normalize(name);
-      const record = {
-        id: `marketing-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        text: value,
-        createdAt: new Date().toISOString(),
-      };
-      setMarketingRecords((current) => ({
-        ...current,
-        [key]: [record, ...(Array.isArray(current[key]) ? current[key] : [])],
-      }));
-    },
-    [setMarketingRecords],
-  );
-
   const deleteMarketingRecord = useCallback(
     (name, id) => {
       if (!name || !id) return;
@@ -124,28 +102,21 @@ export function useWorkspaceCompanyActions({
     [setImportNotice],
   );
 
-  // 新增营销事件：字段校验 → 落库（useMarketingData 持久化）→ 状态/地图/统计自动联动。
-  const submitMarketingEvent = useCallback(
-    (companyId, draft) => {
-      if (!marketing?.marketingEnabled) return { ok: false, error: '当前行业未启用营销点亮' };
-      const normalized = normalizeMarketingDraft(draft);
-      if (!normalized.ok) return normalized;
-      return marketing.addMarketingEvent(companyId, normalized.event);
-    },
-    [marketing],
-  );
-
   const companyDetailPropsFor = useCallback(
-    (entity, relationList = []) => ({
+    (entity, relationList = [], offChainRelationList = []) => ({
       entity,
       relationList,
+      // 链外供销对端（无坐标、不在链上企业清单）：信息卡里排在链上企业之后展示。
+      offChainRelations: Array.isArray(offChainRelationList) ? offChainRelationList : [],
       mappedNames,
-      // 股东信息（最多 10 条大股东）：优先用归档预计算的 topShareholders
-      //（关系表「股东」解析，含链外股东）；兜底从供销关系数据里解析。
+      // 股东信息（最多 10 条大股东，按持股比例降序）：优先用归档预计算的 topShareholders，
+      // 其次用数据层按原始关系建好的股东索引（含自然人 / 链外股东），最后兜底扫关系表。
       shareholders: entity
         ? entity.topShareholders?.length
           ? entity.topShareholders
-          : shareholderEntriesFor(entity, data.relations)
+          : data.shareholderIndex
+            ? shareholderEntriesFromIndex(entity, data.shareholderIndex)
+            : shareholderEntriesFor(entity, data.relations)
         : [],
       bankRelation: entity ? bankRelationFor(entity, bankRelationOverrides) : 'none',
       marketingRecords: entity
@@ -161,9 +132,7 @@ export function useWorkspaceCompanyActions({
           ? marketingProfileFromState(entity.marketing)
           : marketingProfileFor(marketing?.marketingEventsById?.get(entity.id) || [])
         : null,
-      onSubmitMarketingEvent: submitMarketingEvent,
       onBankRelationChange: (relation) => updateBankRelation(entity?.name, relation),
-      onAddMarketingRecord: addMarketingRecord,
       onDeleteMarketingRecord: deleteMarketingRecord,
       onSelectRelation: selectRelation,
       onClearSelection: clearSelection,
@@ -171,18 +140,17 @@ export function useWorkspaceCompanyActions({
       total: data.counts.totalCompanies || data.companies.length,
     }),
     [
-      addMarketingRecord,
       bankRelationOverrides,
       clearSelection,
       data.companies.length,
       data.counts.totalCompanies,
       data.relations,
+      data.shareholderIndex,
       deleteMarketingRecord,
       mappedNames,
       marketing,
       marketingRecords,
       selectRelation,
-      submitMarketingEvent,
       updateBankRelation,
       updateCompanyTags,
     ],

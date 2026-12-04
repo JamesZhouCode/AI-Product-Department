@@ -1,0 +1,26 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ headless: true, channel: 'msedge' });
+const page = await browser.newPage({ viewport: { width: 1512, height: 950 }, deviceScaleFactor: 2 });
+await page.goto('http://127.0.0.1:5173', { waitUntil: 'networkidle' });
+await page.waitForTimeout(1500);
+await page.locator('[data-testid="hub-rail-industry"]').click();
+await page.waitForTimeout(2000);
+await page.locator('button, a', { hasText: '地图' }).first().click();
+await page.waitForTimeout(3500);
+const pt = await page.evaluate(() => {
+  const map = window.__icMap;
+  map.jumpTo({ center: [113.72, 34.83], zoom: 8.2 });
+  const f = (map.queryRenderedFeatures() || []).find((x) => String(x.properties?.name).includes('许继'));
+  if (!f) return null;
+  const p = map.project(f.geometry.coordinates);
+  const box = map.getCanvas().getBoundingClientRect();
+  return { x: box.x + p.x, y: box.y + p.y };
+});
+await page.waitForTimeout(1500);
+if (pt) await page.mouse.click(pt.x, pt.y);
+await page.waitForTimeout(1500);
+await page.locator('.detail-header').screenshot({ path: 'outputs/marketing-shots/company-detail-header-closeup.png' });
+await page.locator('.expand-detail').click();
+await page.waitForTimeout(500);
+await page.locator('.detail-expand-layer').screenshot({ path: 'outputs/marketing-shots/company-detail-expanded-closeup.png' });
+await browser.close();

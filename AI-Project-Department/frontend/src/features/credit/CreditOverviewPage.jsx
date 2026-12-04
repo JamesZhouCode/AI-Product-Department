@@ -1,14 +1,19 @@
-﻿import { useMemo, useState } from 'react';
+﻿import { useEffect, useMemo, useRef, useState } from 'react';
 import { chainPaletteFor } from '../../chainPalette';
-import { WARNING_LEVELS } from './creditConfig';
-import { formatWan } from './creditEngine';
-import CreditProfileDrawer from './CreditProfileDrawer';
 import CreditRulesModal from './CreditRulesModal';
-import { creditDataFileFor, useCreditData } from './useCreditData';
+import CreditScrollRail from './CreditScrollRail';
+import TierProfileDrawer from './TierProfileDrawer';
+import {
+  MODEL_UPDATED_AT,
+  MODEL_VERSION,
+  TIERING_DIMENSIONS,
+  TIER_META,
+  buildTieringModel,
+} from './tieringModel';
 import './credit.css';
 
-// 已建成独立授信数据的一级链。
-const CREDIT_INDUSTRIES = ['集成电路', '储能产业', '算力产业'];
+// 分层分类按上传的企业信息表实时计算，这三类产业有独立数据源与行业参数。
+const TIERING_INDUSTRIES = ['储能产业', '算力产业', '集成电路'];
 
 const DEFAULT_FILTERS = {
   chain: 'all',
@@ -16,88 +21,97 @@ const DEFAULT_FILTERS = {
   region: 'all',
   listed: 'all',
   tier: 'all',
-  grade: 'all',
-  valueLevel: 'all',
-  creditLevel: 'all',
-  warningLevel: 'all',
+  valueTier: 'all',
   query: '',
 };
 
 const SORT_FIELDS = [
-  { key: 'total', label: '综合评分' },
-  { key: 'value', label: '经营价值' },
-  { key: 'credit', label: '信用适配' },
-  { key: 'revenue', label: '营收' },
-  { key: 'netProfit', label: '净利润' },
-  { key: 'operatingCashFlow', label: '经营现金流' },
-  { key: 'debtRatio', label: '资产负债率' },
-  { key: 'interestBearingDebt', label: '有息负债' },
-  { key: 'accountsReceivable', label: '应收账款' },
-  { key: 'inventory', label: '存货' },
-  { key: 'limit', label: '参考额度' },
-  { key: 'warning', label: '风险等级' },
+  { key: 'tier', label: '分层' },
+  { key: 'score', label: '综合评分' },
+  ...TIERING_DIMENSIONS.map((dim) => ({ key: dim.key, label: dim.name })),
+  { key: 'name', label: '企业名称' },
 ];
 
-const WARNING_RANK = { red: 5, orange: 4, yellow: 3, blue: 2, normal: 1 };
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
-function metricOf(company, key) {
-  return company.metrics?.[key] ?? (key === 'debtRatio' ? Infinity : -Infinity);
+const TIER_ORDER = ['head', 'waist', 'tail', 'veto'];
+const TIER_RANK = { head: 0, waist: 1, tail: 2 };
+// 每一个档位对应的表内「分层」口径，用于页面上的对齐说明。
+const TIER_SOURCE_TEXT = {
+  head: '表内龙头',
+  waist: '表内骨干',
+  tail: '表内长尾',
+  veto: '含在尾部',
+};
+
+function dimScoreOf(evaluation, key) {
+  const hit = evaluation?.dims?.find((dim) => dim.key === key);
+  return hit ? hit.score : -1;
 }
 
-export default function CreditOverviewPage({ selectedIndustry, followed }) {
-  const { status, data, error } = useCreditData(selectedIndustry);
-
-  if (!CREDIT_INDUSTRIES.includes(selectedIndustry)) {
+export default function CreditOverviewPage({ selectedIndustry, atlas, followed }) {
+  if (!TIERING_INDUSTRIES.includes(selectedIndustry)) {
     return (
       <main className="credit-page">
         <div className="credit-empty-state">
-          <h2>产业链智能授信</h2>
+          <h2>客户分层分类</h2>
           <p>
-            授信评价模块当前已完成
-            {CREDIT_INDUSTRIES.map((name) => `「${name}」`).join('')}
-            建设，请通过右上角产业链切换至对应产业后查看客户分层与授信分析。
+            分层分类模型当前已完成
+            {TIERING_INDUSTRIES.map((name) => `「${name}」`).join('')}
+            的数据接入，请通过右上角产业链切换至对应产业后查看。
           </p>
         </div>
       </main>
     );
   }
-  if (status === 'loading') {
+  if (atlas?.loading) {
     return (
       <main className="credit-page">
-        <div className="credit-empty-state">授信评价数据加载中…</div>
+        <div className="credit-empty-state">分层分类数据加载中…</div>
       </main>
     );
   }
-  if (status === 'error') {
+  const companies = atlas?.companies || [];
+  if (!companies.length) {
     return (
       <main className="credit-page">
-        <div className="credit-empty-state error">
-          <h2>授信数据加载失败</h2>
+        <div className="credit-empty-state">
+          <h2>客户分层分类</h2>
           <p>
-            {error?.message ||
-              `请检查 public/${creditDataFileFor(selectedIndustry)} 是否存在，可运行 pnpm prepare:credit 重新生成。`}
+            {atlas?.dataWarning ||
+              `${selectedIndustry}暂无上传的企业信息表，请在「数据管理」上传后再查看分层结果。`}
           </p>
         </div>
       </main>
     );
   }
-
-  // 分层分类统一展示客户授信分析内容，不再渲染「客户授信 / 项目授信 / 负面清单」切换栏。
   return (
-    <main className="credit-page">
-      <CustomerCreditTab data={data} selectedIndustry={selectedIndustry} followed={followed} />
-    </main>
+    <TieringBoard companies={companies} selectedIndustry={selectedIndustry} followed={followed} />
   );
 }
 
-function CustomerCreditTab({ data, selectedIndustry, followed }) {
+function TieringBoard({ companies, selectedIndustry, followed }) {
+  const model = useMemo(
+    () => buildTieringModel(companies, selectedIndustry),
+    [companies, selectedIndustry],
+  );
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const [sort, setSort] = useState({ key: 'total', dir: 'desc' });
+  // 默认按「分层」排序（头部 → 腰部 → 尾部，同档内按得分降序）：
+  // 分层取表内「分层」列，得分只用于同档内排序，避免跨档得分交叠看着像错乱。
+  const [sort, setSort] = useState({ key: 'tier', dir: 'desc' });
   const [selectedId, setSelectedId] = useState(null);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [pageSize, setPageSize] = useState(PAGE_SIZE_OPTIONS[0]);
   const [page, setPage] = useState(1);
+  // 整页滚动容器：内容（KPI + 分布 + 客户清单）一屏放不下时在此处纵向滚动。
+  const pageRef = useRef(null);
+
+  // 切换产业时清空筛选，避免把上一产业的环节条件带过来。
+  useEffect(() => {
+    setFilters(DEFAULT_FILTERS);
+    setPage(1);
+    setSelectedId(null);
+  }, [selectedIndustry]);
 
   const chainOrder = useMemo(
     () => chainPaletteFor(selectedIndustry).map((group) => group.label),
@@ -106,66 +120,57 @@ function CustomerCreditTab({ data, selectedIndustry, followed }) {
 
   const sectorOptions = useMemo(() => {
     const sectors = new Set();
-    for (const entry of data.entries) {
-      if (filters.chain !== 'all' && entry.company.chain !== filters.chain) continue;
-      if (entry.company.sector) sectors.add(entry.company.sector);
-    }
-    return Array.from(sectors);
-  }, [data, filters.chain]);
+    model.entries.forEach(({ company }) => {
+      if (filters.chain !== 'all' && company.chain !== filters.chain) return;
+      (company.level2?.length ? company.level2 : [company.sector])
+        .filter(Boolean)
+        .forEach((sector) => {
+          sectors.add(sector);
+        });
+    });
+    return Array.from(sectors).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }, [model, filters.chain]);
 
   const filtered = useMemo(() => {
     const query = filters.query.trim();
-    return data.entries.filter(({ company, evaluation }) => {
+    return model.entries.filter(({ company, evaluation }) => {
       if (filters.chain !== 'all' && company.chain !== filters.chain) return false;
-      if (filters.sector !== 'all' && company.sector !== filters.sector) return false;
+      if (filters.tier === 'veto' && !evaluation.vetoFlag) return false;
+      if (filters.tier !== 'all' && filters.tier !== 'veto' && evaluation.tier !== filters.tier)
+        return false;
+      if (filters.valueTier !== 'all' && evaluation.valueTier !== filters.valueTier) return false;
+      if (filters.sector !== 'all') {
+        const sectors = company.level2?.length ? company.level2 : [company.sector];
+        if (!sectors.includes(filters.sector)) return false;
+      }
       if (filters.region !== 'all' && (company.region?.province || '未知') !== filters.region)
         return false;
-      if (filters.listed === 'listed' && !company.listed) return false;
-      if (filters.listed === 'nonListed' && company.listed) return false;
-      if (filters.tier !== 'all') {
-        if (!evaluation || String(evaluation.tier) !== filters.tier) return false;
-      }
-      if (filters.grade !== 'all' && evaluation?.grade !== filters.grade) return false;
-      if (filters.valueLevel !== 'all' && evaluation?.valueLevel.key !== filters.valueLevel)
-        return false;
-      if (filters.creditLevel !== 'all' && evaluation?.creditLevel.key !== filters.creditLevel)
-        return false;
-      if (filters.warningLevel !== 'all' && evaluation?.warningLevel !== filters.warningLevel)
-        return false;
+      if (filters.listed === 'listed' && !evaluation.facts.listed) return false;
+      if (filters.listed === 'nonListed' && evaluation.facts.listed) return false;
       if (query && !company.name.includes(query) && !(company.stockShort || '').includes(query))
         return false;
       return true;
     });
-  }, [data, filters]);
+  }, [model, filters]);
 
   const sorted = useMemo(() => {
     const dir = sort.dir === 'asc' ? 1 : -1;
     const valueFor = (entry) => {
-      const { company, evaluation } = entry;
-      switch (sort.key) {
-        case 'total':
-          return evaluation?.total ?? -1;
-        case 'value':
-          return evaluation?.value.score ?? -1;
-        case 'credit':
-          return evaluation?.credit.score ?? -1;
-        case 'limit':
-          return evaluation?.creditLimit.amount ?? -1;
-        case 'warning':
-          return WARNING_RANK[evaluation?.warningLevel] ?? 0;
-        case 'revenue':
-        case 'netProfit':
-        case 'operatingCashFlow':
-        case 'debtRatio':
-        case 'interestBearingDebt':
-        case 'accountsReceivable':
-        case 'inventory':
-          return company.metrics ? metricOf(company, sort.key) : -Infinity;
-        default:
-          return 0;
-      }
+      if (sort.key === 'name') return entry.company.name;
+      if (sort.key === 'score') return entry.evaluation.score ?? -1;
+      return dimScoreOf(entry.evaluation, sort.key);
     };
-    return [...filtered].sort((a, b) => (valueFor(a) - valueFor(b)) * dir);
+    return [...filtered].sort((a, b) => {
+      if (sort.key === 'tier') {
+        const rankA = TIER_RANK[a.evaluation.tier] ?? 3;
+        const rankB = TIER_RANK[b.evaluation.tier] ?? 3;
+        // 默认（desc）头部在前；点第二次（asc）尾部在前，保持与其他列一致的升降语义。
+        if (rankA !== rankB) return dir === -1 ? rankA - rankB : rankB - rankA;
+        return (b.evaluation.score ?? -1) - (a.evaluation.score ?? -1);
+      }
+      if (sort.key === 'name') return a.company.name.localeCompare(b.company.name, 'zh-CN') * dir;
+      return (valueFor(a) - valueFor(b)) * dir;
+    });
   }, [filtered, sort]);
 
   const totalPageCount = Math.max(1, Math.ceil(sorted.length / pageSize));
@@ -182,381 +187,369 @@ function CustomerCreditTab({ data, selectedIndustry, followed }) {
       prev.key === key ? { key, dir: prev.dir === 'desc' ? 'asc' : 'desc' } : { key, dir: 'desc' },
     );
   };
-  const selectedCompany = data.companiesById.get(selectedId) || null;
 
-  const { overview } = data;
+  const selectedEntry = model.entries.find((entry) => entry.company.id === selectedId) || null;
+  const profile = model.profile;
 
   return (
-    <>
-      <section className="credit-panel-box">
-        <div className="credit-hero">
-          <div>
-            <h2>{data.raw?.industryLabel || selectedIndustry}客户授信分析</h2>
-            <p className="muted">
-              产业链地图 → 企业画像 → 八维评价 → 经营价值 × 信用风险双评价 → 参考分层与预警 ·
-              数据生成于 {data.generatedAt}
-            </p>
-            <p className="muted">
-              客户分层、评级与额度为参考值，不构成授信审批结论；经营价值评价不得替代信用审查。
-            </p>
-          </div>
-          <button type="button" className="credit-rules-button" onClick={() => setRulesOpen(true)}>
-            ⓘ AI评分规则说明
-          </button>
-        </div>
-
-        <div className="credit-kpis">
-          <KpiCard
-            label="企业总数"
-            value={overview.totalCompanies.toLocaleString()}
-            sub="客户清单入库口径"
-          />
-          <KpiCard
-            label="已评价企业"
-            value={overview.evaluatedCount.toLocaleString()}
-            sub={`综合均分 ${overview.avgScore}`}
-          />
-          <KpiCard
-            label="经营价值均分"
-            value={overview.avgValue}
-            sub={`优先关注 ${overview.valueCounts.A} 家`}
-            tone="green"
-          />
-          <KpiCard
-            label="信用适配均分"
-            value={overview.avgCredit}
-            sub={`可准入 ${overview.creditCounts.pass} 家`}
-            tone="blue"
-          />
-          <KpiCard
-            label="参考第一层"
-            value={overview.tierCounts[1]}
-            sub="重点支持类（参考）"
-            tone="green"
-          />
-          <KpiCard
-            label="参考第二层"
-            value={overview.tierCounts[2]}
-            sub="条件支持类（参考）"
-            tone="orange"
-          />
-          <KpiCard
-            label="参考第三层"
-            value={overview.tierCounts[3]}
-            sub="严格准入类（参考）"
-            tone="red"
-          />
-          <KpiCard
-            label="风险预警企业"
-            value={(overview.warningCounts.orange + overview.warningCounts.red).toLocaleString()}
-            sub={`高风险 ${overview.warningCounts.red} · 待核实红线 ${overview.pendingRedlineCount}`}
-            tone="red"
-          />
-        </div>
-
-        <div className="credit-panels">
-          <section className="credit-section">
-            <h3>预警等级分布</h3>
-            <p className="muted">点击档位筛选企业 · 等级由红线项与扣分项聚合得出</p>
-            <div className="credit-warning-row">
-              {Object.entries(WARNING_LEVELS).map(([key, meta]) => (
-                <button
-                  key={key}
-                  type="button"
-                  className={`credit-warning-chip level-${key} ${filters.warningLevel === key ? 'active' : ''}`}
-                  style={{ borderColor: meta.color, color: meta.color }}
-                  onClick={() =>
-                    patchFilter({ warningLevel: filters.warningLevel === key ? 'all' : key })
-                  }
-                >
-                  {meta.label} {overview.warningCounts[key]}
-                </button>
-              ))}
+    <main className="credit-page" ref={pageRef}>
+      <CreditScrollRail scrollRef={pageRef} />
+      <div className="credit-page-body">
+        <section className="credit-panel-box">
+          <div className="credit-hero">
+            <div>
+              <h2>{selectedIndustry}客户分层分类</h2>
+              <p className="muted">
+                企业信息表「分层」列 → 龙头 / 骨干 / 长尾，逐户映射为头部 / 腰部 /
+                尾部；七维加权评分 （本行业权重，合计 100 分）用于同档内排序与授信复核 · 口径取自《
+                {profile.label} 通用分层分类模型 {MODEL_VERSION}》（{MODEL_UPDATED_AT}）
+              </p>
+              <p className="muted">
+                数据源：当前产业已上传的企业信息表（共 {model.totalCompanies.toLocaleString()}
+                家），与地图拓客、产业图谱同源；分层数量与上传 Excel 的龙头 / 骨干 / 长尾完全一致，
+                分层结果为参考值，不构成授信审批结论。
+              </p>
             </div>
-          </section>
-        </div>
-      </section>
+            <button
+              type="button"
+              className="credit-rules-button"
+              onClick={() => setRulesOpen(true)}
+            >
+              ⓘ AI评分规则说明
+            </button>
+          </div>
 
-      <section className="credit-panel-box credit-table-panel">
-        <div className="credit-table-head">
-          <h3>客户清单</h3>
-          <div className="credit-table-tools">
-            <input
-              type="search"
-              placeholder="搜索企业名称 / 证券简称"
-              value={filters.query}
-              onChange={(event) => patchFilter({ query: event.target.value })}
+          <div className="credit-kpis tier-kpis">
+            <KpiCard
+              label="企业总数"
+              value={model.totalCompanies.toLocaleString()}
+              sub="上传企业信息表口径"
             />
-            <button
-              type="button"
-              className="ghost-button"
-              onClick={() => setFilters(DEFAULT_FILTERS)}
-            >
-              重置筛选
-            </button>
+            <KpiCard
+              label="头部"
+              value={model.tierCounts.head.toLocaleString()}
+              sub={`表内龙头 ${model.positionCounts.leader.toLocaleString()} 家 · 优先客户`}
+              tone="green"
+            />
+            <KpiCard
+              label="腰部"
+              value={model.tierCounts.waist.toLocaleString()}
+              sub={`表内骨干 ${model.positionCounts.core.toLocaleString()} 家 · 培育对象`}
+              tone="orange"
+            />
+            <KpiCard
+              label="尾部"
+              value={model.tierCounts.tail.toLocaleString()}
+              sub={`表内长尾 ${model.positionCounts.tail.toLocaleString()} 家 · 观察名单`}
+              tone="red"
+            />
+            <KpiCard
+              label="其中 · 一票否决"
+              value={model.vetoCount.toLocaleString()}
+              sub="已含在尾部 · 不参与打分"
+              tone="red"
+            />
+            <KpiCard label="七维均分" value={model.avgScore} sub="满分 100 · 未计否决企业" />
           </div>
-        </div>
-        <div className="credit-filters">
-          <select
-            value={filters.chain}
-            onChange={(event) => patchFilter({ chain: event.target.value, sector: 'all' })}
-          >
-            <option value="all">全部产业链环节</option>
-            {chainOrder.map((chain) => (
-              <option key={chain} value={chain}>
-                {chain}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.sector}
-            onChange={(event) => patchFilter({ sector: event.target.value })}
-          >
-            <option value="all">全部二级环节</option>
-            {sectorOptions.map((sector) => (
-              <option key={sector} value={sector}>
-                {sector}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.region}
-            onChange={(event) => patchFilter({ region: event.target.value })}
-          >
-            <option value="all">全部地区</option>
-            {overview.regions.map((region) => (
-              <option key={region.province} value={region.province}>
-                {region.province}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.listed}
-            onChange={(event) => patchFilter({ listed: event.target.value })}
-          >
-            <option value="all">上市 + 非上市</option>
-            <option value="listed">仅上市企业</option>
-            <option value="nonListed">仅非上市企业</option>
-          </select>
-          <select
-            value={filters.tier}
-            onChange={(event) => patchFilter({ tier: event.target.value })}
-          >
-            <option value="all">全部层级</option>
-            <option value="1">第一层 · 重点支持</option>
-            <option value="2">第二层 · 条件支持</option>
-            <option value="3">第三层 · 严格准入</option>
-          </select>
-          <select
-            value={filters.grade}
-            onChange={(event) => patchFilter({ grade: event.target.value })}
-          >
-            <option value="all">全部评级</option>
-            {['S', 'A', 'B', 'C+', 'C'].map((grade) => (
-              <option key={grade} value={grade}>
-                {grade} 级
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.valueLevel}
-            onChange={(event) => patchFilter({ valueLevel: event.target.value })}
-          >
-            <option value="all">全部经营价值</option>
-            {overview.valueDist.map((bucket) => (
-              <option key={bucket.key} value={bucket.key}>
-                {bucket.label}
-              </option>
-            ))}
-          </select>
-          <select
-            value={filters.creditLevel}
-            onChange={(event) => patchFilter({ creditLevel: event.target.value })}
-          >
-            <option value="all">全部信用适配</option>
-            {overview.creditDist.map((bucket) => (
-              <option key={bucket.key} value={bucket.key}>
-                {bucket.label}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="credit-sort-row">
-          <span className="muted">排序：</span>
-          {SORT_FIELDS.map((field) => (
-            <button
-              key={field.key}
-              type="button"
-              className={`credit-sort-chip ${sort.key === field.key ? 'active' : ''}`}
-              onClick={() => toggleSort(field.key)}
-            >
-              {field.label}
-              {sort.key === field.key ? (sort.dir === 'desc' ? ' ↓' : ' ↑') : ''}
-            </button>
-          ))}
-        </div>
-        <div className="credit-table-wrap">
-          <table className="credit-table">
-            <thead>
-              <tr>
-                <th>企业名称</th>
-                <th>产业链环节</th>
-                <th>地区</th>
-                <th>上市</th>
-                <th className="num">综合</th>
-                <th>经营价值</th>
-                <th>信用适配</th>
-                <th>参考层级</th>
-                <th>预警</th>
-                <th>主要风险标签</th>
-                <th className="num">参考额度</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pageEntries.map(({ company, evaluation }) => (
-                <tr key={company.id} onClick={() => setSelectedId(company.id)}>
-                  <td className="credit-company-cell">
-                    <b>{company.name}</b>
-                    {company.stockShort && <span className="muted"> {company.stockShort}</span>}
-                  </td>
-                  <td>{company.chain}</td>
-                  <td>{company.region?.province || '—'}</td>
-                  <td>{company.listed ? '上市' : '—'}</td>
-                  <td className="num">{evaluation ? evaluation.total : '待评价'}</td>
-                  <td>
-                    {evaluation ? (
-                      <span className={`credit-eval-chip lv-${evaluation.valueLevel.key}`}>
-                        {evaluation.valueLevel.label} {evaluation.value.score}
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    {evaluation ? (
-                      <span className={`credit-eval-chip lv-${evaluation.creditLevel.key}`}>
-                        {evaluation.creditLevel.label} {evaluation.credit.score}
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    {evaluation ? (
-                      <span
-                        className="credit-tier-chip"
-                        style={{ color: WARNING_LEVELS.none?.color }}
-                      >
-                        <i
-                          className="tier-dot"
-                          style={{
-                            background: ['#168d69', '#ed861d', '#c23b37'][evaluation.tier - 1],
-                          }}
-                        />
-                        {['第一层', '第二层', '第三层'][evaluation.tier - 1]}
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td>
-                    {evaluation ? (
-                      <span className={`credit-warning-badge level-${evaluation.warningLevel}`}>
-                        {evaluation.warningLabel}
-                      </span>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
-                  <td className="credit-risk-cell">
-                    {evaluation
-                      ? evaluation.riskTags
-                          .filter((tag) => tag.level !== 'positive')
-                          .slice(0, 2)
-                          .map((tag) => (
-                            <span key={tag.key} className={`credit-tag mini ${tag.level}`}>
-                              {tag.label}
-                            </span>
-                          ))
-                      : '—'}
-                  </td>
-                  <td className="num">
-                    {evaluation ? formatWan(evaluation.creditLimit.amount) : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="credit-pagination">
-          <span className="muted">
-            共 {filtered.length.toLocaleString()} 家 · 第 {activePage}/{totalPageCount} 页 ·
-            点击任意行查看企业授信画像
-          </span>
-          <div className="credit-pagination-controls">
-            <label>
-              每页
-              <select
-                value={pageSize}
-                onChange={(event) => {
-                  setPageSize(Number(event.target.value));
-                  setPage(1);
-                }}
-              >
-                {PAGE_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>
-                    {size}
-                  </option>
+
+          <div className="credit-panels tier-panels">
+            <section className="credit-section">
+              <h3>分层分布</h3>
+              <p className="muted">点击档位筛选企业 · 档位与表内「分层」列一一对应</p>
+              <div className="credit-warning-row">
+                {TIER_ORDER.map((key) => {
+                  const meta = TIER_META[key];
+                  const active = filters.tier === key;
+                  const count = key === 'veto' ? model.vetoCount : model.tierCounts[key];
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className={`credit-warning-chip tier-chip tier-chip-${key} ${active ? 'active' : ''}`}
+                      style={{ borderColor: meta.color, color: meta.color }}
+                      onClick={() => patchFilter({ tier: active ? 'all' : key })}
+                    >
+                      {meta.label} {count.toLocaleString()}
+                      <em>{TIER_SOURCE_TEXT[key]}</em>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="tier-position-note">
+                分层口径：企业信息表「分层」列（龙头 → 头部、骨干 → 腰部、长尾 → 尾部），与上传
+                Excel 逐户一致 —— 表内 龙头 {model.positionCounts.leader.toLocaleString()} · 骨干{' '}
+                {model.positionCounts.core.toLocaleString()} · 长尾{' '}
+                {model.positionCounts.tail.toLocaleString()}
+                {model.positionCounts.unknown
+                  ? ` · 未标注 ${model.positionCounts.unknown.toLocaleString()}`
+                  : ''}
+                ；其中 {model.vetoCount.toLocaleString()}{' '}
+                家命中一票否决，仍计入尾部、但标「禁入」且不参与打分。
+              </p>
+            </section>
+
+            <section className="credit-section">
+              <h3>七维均分（满分 = 本行业权重）</h3>
+              <p className="muted" title={profile.weightNote}>
+                本行业权重 {model.dimensions.map((dim) => dim.weight).join(' / ')}
+                ，合计 100 分 · 各产业权重不同（详见 AI 评分规则说明）
+              </p>
+              <div className="tier-dim-bars">
+                {model.dimAverages.map((dim) => (
+                  <div key={dim.key} className="tier-dim-bar">
+                    <span className="tier-dim-bar-name">{dim.name}</span>
+                    <span className="tier-dim-bar-track">
+                      <i
+                        style={{
+                          width: `${Math.max(2, (dim.avg / dim.weight) * 100)}%`,
+                          background: dim.tone,
+                        }}
+                      />
+                    </span>
+                    <b>
+                      {dim.avg}
+                      <em>/{dim.weight}</em>
+                    </b>
+                  </div>
                 ))}
-              </select>
-              家
-            </label>
-            <button
-              type="button"
-              disabled={activePage <= 1}
-              onClick={() => setPage(activePage - 1)}
-            >
-              上一页
-            </button>
-            <span className="credit-pagination-page">{activePage}</span>
-            <button
-              type="button"
-              disabled={activePage >= totalPageCount}
-              onClick={() => setPage(activePage + 1)}
-            >
-              下一页
-            </button>
+              </div>
+            </section>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <CreditRulesModal
-        open={rulesOpen}
-        onClose={() => setRulesOpen(false)}
-        industryLabel={data.raw?.industryLabel || selectedIndustry}
-      />
+        <section className="credit-panel-box credit-table-panel">
+          <div className="credit-table-head">
+            <h3>客户清单</h3>
+            <div className="credit-table-tools">
+              <input
+                type="search"
+                placeholder="搜索企业名称 / 证券简称"
+                value={filters.query}
+                onChange={(event) => patchFilter({ query: event.target.value })}
+              />
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => setFilters(DEFAULT_FILTERS)}
+              >
+                重置筛选
+              </button>
+            </div>
+          </div>
+          <div className="credit-filters">
+            <select
+              value={filters.chain}
+              onChange={(event) => patchFilter({ chain: event.target.value, sector: 'all' })}
+            >
+              <option value="all">全部产业链环节</option>
+              {chainOrder.map((chain) => (
+                <option key={chain} value={chain}>
+                  {chain}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filters.sector}
+              onChange={(event) => patchFilter({ sector: event.target.value })}
+            >
+              <option value="all">全部二级环节</option>
+              {sectorOptions.map((sector) => (
+                <option key={sector} value={sector}>
+                  {sector}
+                </option>
+              ))}
+            </select>
+            <select
+              value={filters.region}
+              onChange={(event) => patchFilter({ region: event.target.value })}
+            >
+              <option value="all">全部地区</option>
+              {model.regions.map((region) => (
+                <option key={region.province} value={region.province}>
+                  {region.province}（{region.count}）
+                </option>
+              ))}
+            </select>
+            <select
+              value={filters.listed}
+              onChange={(event) => patchFilter({ listed: event.target.value })}
+            >
+              <option value="all">上市 + 非上市</option>
+              <option value="listed">仅上市企业</option>
+              <option value="nonListed">仅非上市企业</option>
+            </select>
+            <select
+              value={filters.tier}
+              onChange={(event) => patchFilter({ tier: event.target.value })}
+            >
+              <option value="all">全部层级</option>
+              <option value="head">头部（表内龙头）</option>
+              <option value="waist">腰部（表内骨干）</option>
+              <option value="tail">尾部（表内长尾）</option>
+              <option value="veto">尾部（禁入 · 一票否决）</option>
+            </select>
+            <select
+              value={filters.valueTier}
+              onChange={(event) => patchFilter({ valueTier: event.target.value })}
+            >
+              <option value="all">全部环节价值</option>
+              {Object.keys(model.valueTiers).map((name) => (
+                <option key={name} value={name}>
+                  {name}环节（{model.valueTiers[name]}）
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="credit-sort-row">
+            <span className="muted">排序：</span>
+            {SORT_FIELDS.map((field) => (
+              <button
+                key={field.key}
+                type="button"
+                className={`credit-sort-chip ${sort.key === field.key ? 'active' : ''}`}
+                onClick={() => toggleSort(field.key)}
+              >
+                {field.label}
+                {sort.key === field.key ? (sort.dir === 'desc' ? ' ↓' : ' ↑') : ''}
+              </button>
+            ))}
+          </div>
+          <div className="credit-table-wrap">
+            <table className="credit-table">
+              <thead>
+                <tr>
+                  <th>企业名称</th>
+                  <th>一级环节</th>
+                  <th>二级环节</th>
+                  <th>地区</th>
+                  <th>上市</th>
+                  <th className="num">七维得分</th>
+                  <th>参考分层</th>
+                  <th>环节价值</th>
+                  <th>数据完整度</th>
+                </tr>
+              </thead>
+              <tbody>
+                {pageEntries.map(({ company, evaluation }) => (
+                  <tr key={company.id} onClick={() => setSelectedId(company.id)}>
+                    <td className="credit-company-cell">
+                      <b>{company.name}</b>
+                      {company.stockShort && <span className="muted"> {company.stockShort}</span>}
+                    </td>
+                    <td>{company.chain || '—'}</td>
+                    <td>{company.sector || '—'}</td>
+                    <td>{company.region?.province || '—'}</td>
+                    <td>{evaluation.facts.listed ? '上市' : '—'}</td>
+                    <td className="num">
+                      {evaluation.score == null ? (
+                        '—'
+                      ) : (
+                        <b className="tier-score">{evaluation.score}</b>
+                      )}
+                    </td>
+                    <td>
+                      <span
+                        className={`tier-badge tier-badge-${evaluation.badgeTier}`}
+                        style={{ '--tier-color': TIER_META[evaluation.badgeTier].color }}
+                      >
+                        {TIER_META[evaluation.badgeTier].label}
+                      </span>
+                    </td>
+                    <td>{evaluation.valueTier}</td>
+                    <td className="tier-completeness">
+                      <span className="tier-completeness-track">
+                        <i style={{ width: `${evaluation.completeness}%` }} />
+                      </span>
+                      {evaluation.completeness}%
+                    </td>
+                  </tr>
+                ))}
+                {!pageEntries.length && (
+                  <tr>
+                    <td colSpan={9} className="tier-empty-row">
+                      当前筛选条件下没有企业，请调整筛选或重置。
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+          <div className="credit-pagination">
+            <span className="muted">
+              共 {filtered.length.toLocaleString()} 家 · 第 {activePage}/{totalPageCount} 页 ·
+              点击任意行查看七维评分明细
+            </span>
+            <div className="credit-pagination-controls">
+              <label>
+                每页
+                <select
+                  value={pageSize}
+                  onChange={(event) => {
+                    setPageSize(Number(event.target.value));
+                    setPage(1);
+                  }}
+                >
+                  {PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>
+                      {size}
+                    </option>
+                  ))}
+                </select>
+                家
+              </label>
+              <button
+                type="button"
+                disabled={activePage <= 1}
+                onClick={() => setPage(activePage - 1)}
+              >
+                上一页
+              </button>
+              <span className="credit-pagination-page">{activePage}</span>
+              <button
+                type="button"
+                disabled={activePage >= totalPageCount}
+                onClick={() => setPage(activePage + 1)}
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        </section>
 
-      <CreditProfileDrawer
-        company={selectedCompany}
-        evaluation={
-          selectedCompany
-            ? data.entries.find((entry) => entry.company.id === selectedCompany.id)?.evaluation
-            : null
-        }
-        companiesById={data.companiesById}
-        relations={data.relations}
-        onClose={() => setSelectedId(null)}
-        onSelectCompany={setSelectedId}
-        follow={
-          followed
-            ? {
-                followed: followed.has(selectedCompany),
-                onToggle: () => followed.toggle(selectedCompany),
-              }
-            : undefined
-        }
-      />
-    </>
+        <CreditRulesModal
+          open={rulesOpen}
+          onClose={() => setRulesOpen(false)}
+          industryLabel={selectedIndustry}
+          profile={profile}
+          stats={{
+            total: model.totalCompanies,
+            evaluated: model.evaluatedCount,
+            tierCounts: model.tierCounts,
+            vetoCount: model.vetoCount,
+            valueTiers: model.valueTiers,
+            avgScore: model.avgScore,
+            thresholds: model.thresholds,
+            dimensions: model.dimensions,
+          }}
+        />
+
+        <TierProfileDrawer
+          entry={selectedEntry}
+          onClose={() => setSelectedId(null)}
+          industryLabel={selectedIndustry}
+          thresholds={model.thresholds}
+          dimensions={model.dimensions}
+          follow={
+            followed && selectedEntry
+              ? {
+                  followed: followed.has(selectedEntry.company),
+                  onToggle: () => followed.toggle(selectedEntry.company),
+                }
+              : undefined
+          }
+        />
+      </div>
+    </main>
   );
 }
 

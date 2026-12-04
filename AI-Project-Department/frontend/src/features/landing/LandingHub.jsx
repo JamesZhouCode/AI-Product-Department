@@ -183,13 +183,13 @@ export default function LandingHub({ onEnterIndustry }) {
             type="button"
             className="hub-rail-item hub-rail-industry"
             data-testid="hub-rail-industry"
-            title="进入产业链工作台"
+            title="进入产业链工作台（试用版）"
             onClick={onEnterIndustry}
           >
             <span className="hub-rail-icon">
               <RailIcon type="industry" />
             </span>
-            <span className="hub-rail-label">产业链</span>
+            <span className="hub-rail-label hub-rail-label-trial">产业链(试用版)</span>
           </button>
         </aside>
 

@@ -2,14 +2,75 @@
 
 .credit-page {
   position: relative;
+  display: block;
+  min-height: 0;
+  /* 关键：占满顶栏以下的剩余高度并在此处纵向滚动。
+     早期用固定 height: calc(100vh - 64px)，实际顶栏比 64px 高，
+     页面盒子被撑出可视区、又被 app-shell 的 overflow:hidden 裁掉，
+     客户清单底部与分页完全够不着，也不会出现滚动条。 */
+  flex: 1;
+  /* 左右 24px 与顶栏 subbar 卡片的左右外边距对齐，上下 16/18 与其它页保持同一节奏 */
+  --credit-pad-x: 24px;
+  padding: 16px var(--credit-pad-x) 18px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--canvas);
+}
+
+/* 原生滚动条隐藏：Chromium / Edge 的悬浮滚动条平时透明，
+   看不见也就拖不到，这里改由 .credit-scroll-rail 自绘常驻滑块。 */
+.credit-page {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.credit-page::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* 正文纵向排布：卡片不被压缩，宽度与其它页的 1500px 正文对齐 */
+.credit-page-body {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  height: calc(100vh - 64px);
-  /* 左右 24px 与顶栏 subbar 卡片的左右外边距对齐，上下 16/18 与其它页保持同一节奏 */
-  padding: 16px 24px 18px;
-  overflow-y: auto;
-  background: var(--canvas);
+  width: min(1500px, 100%);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.credit-page-body > * {
+  flex: 0 0 auto;
+}
+
+/* 自绘的常驻纵向滑块：sticky 钉在滚动区顶部，随滚动只改 thumb 的位移 */
+.credit-scroll-rail {
+  position: sticky;
+  top: 16px;
+  z-index: 7;
+  height: 0;
+  /* 拉到滚动区右边缘：宽屏下正文 1500px 居中，滑块也要贴着窗口而不是正文 */
+  margin-right: calc(-1 * var(--credit-pad-x));
+  pointer-events: none;
+}
+
+.credit-scroll-thumb {
+  position: absolute;
+  right: 6px;
+  width: 8px;
+  background: rgba(96, 122, 142, 0.42);
+  border-radius: 999px;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.15s ease;
+  touch-action: none;
+}
+
+.credit-scroll-thumb:hover,
+.credit-scroll-thumb:active {
+  background: rgba(29, 98, 216, 0.75);
 }
 
 .credit-hero {
@@ -2777,4 +2838,452 @@
   .credit-tabs-note {
     display: none;
   }
+}
+
+/* ===== 分层分类（通用分层分类模型 20261201） ===== */
+
+/* 七维 + 三档 + 否决：KPI 七列 */
+.credit-kpis.tier-kpis {
+  /* 6 张卡：企业总数 / 头部 / 腰部 / 尾部 / 一票否决 / 七维均分 */
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.tier-panels {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 18px;
+}
+
+.credit-warning-chip.tier-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+}
+
+.tier-chip em {
+  margin-left: 0;
+  color: var(--muted-2);
+  font-style: normal;
+  font-size: 9.5px;
+}
+
+.tier-chip.active {
+  background: var(--surface-blue);
+  font-weight: 600;
+}
+
+/* 七维均分条 */
+
+.tier-dim-bars {
+  display: grid;
+  gap: 7px;
+}
+
+.tier-dim-bar {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 58px;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.tier-dim-bar-name {
+  color: var(--text);
+}
+
+.tier-dim-bar-track {
+  position: relative;
+  height: 7px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.tier-dim-bar-track i {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+}
+
+.tier-dim-bar b {
+  color: var(--ink);
+  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
+  font-size: 12px;
+  text-align: right;
+}
+
+.tier-dim-bar b em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+/* 分层徽标 */
+
+.tier-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  color: var(--tier-color, var(--ink));
+  background: color-mix(in srgb, var(--tier-color, #999) 10%, #ffffff);
+  border: 1px solid color-mix(in srgb, var(--tier-color, #999) 42%, #ffffff);
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.tier-badge em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 400;
+}
+
+.tier-badge-lg {
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  padding: 6px 14px;
+  font-size: 13px;
+}
+
+.tier-score {
+  color: var(--ink);
+  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
+  font-size: 13px;
+}
+
+.tier-completeness {
+  color: var(--muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.tier-completeness-track {
+  display: inline-block;
+  width: 42px;
+  height: 5px;
+  margin-right: 6px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  vertical-align: middle;
+  overflow: hidden;
+}
+
+.tier-completeness-track i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+}
+
+.tier-empty-row {
+  padding: 26px 0 !important;
+  color: var(--muted);
+  text-align: center;
+}
+
+/* 企业分层明细抽屉 */
+
+.tier-drawer-score {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 12px;
+  padding: 10px 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+}
+
+.tier-drawer-score-value {
+  color: var(--ink);
+  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
+  font-size: 30px;
+  line-height: 1.1;
+}
+
+.tier-drawer-score-value em {
+  margin-left: 3px;
+  color: var(--muted);
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.tier-veto-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  color: #8f2f2b;
+  background: #fdf0ef;
+  border: 1px solid rgba(194, 59, 55, 0.35);
+  border-radius: var(--radius-card);
+  font-size: 11px;
+}
+
+.tier-drawer-section + .tier-drawer-section {
+  margin-top: 18px;
+}
+
+.tier-drawer-section h4 {
+  margin: 0 0 8px;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.tier-dim-list {
+  display: grid;
+  gap: 11px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tier-dim-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+}
+
+.tier-dim-head i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.tier-dim-head b {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.tier-dim-head strong {
+  margin-left: auto;
+  color: var(--ink);
+  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
+  font-size: 13px;
+}
+
+.tier-dim-head strong em {
+  color: var(--muted);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.tier-dim-weight {
+  color: var(--muted-2);
+  font-size: 9.5px;
+}
+
+.tier-dim-track {
+  display: block;
+  height: 6px;
+  margin: 5px 0 4px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+}
+
+.tier-dim-track i {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+}
+
+.tier-dim-list p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.tier-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+
+.tier-facts dt {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.tier-facts dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.tier-missing {
+  margin: 10px 0 0;
+  color: #b45a08;
+  font-size: 10.5px;
+}
+
+.tier-source-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+/* 规则说明里的表格与流程 */
+
+.credit-rule-table-wrap {
+  overflow-x: auto;
+}
+
+.credit-rule-table td {
+  color: var(--text);
+  vertical-align: top;
+  line-height: 1.65;
+}
+
+.credit-rule-table th {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.credit-rule-table td:last-child {
+  color: var(--muted);
+}
+
+.credit-rule-table tr.total th,
+.credit-rule-table tr.total td {
+  color: var(--blue-deep);
+  background: var(--surface-blue);
+  font-weight: 600;
+}
+
+.credit-rule-weight {
+  margin-left: 6px;
+  padding: 0 5px;
+  color: var(--blue-deep);
+  background: var(--surface-blue);
+  border-radius: var(--radius-pill);
+  font-size: 9.5px;
+}
+
+.credit-rule-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  color: var(--muted);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  font-size: 9px;
+  font-weight: 400;
+}
+
+.credit-rule-flow {
+  margin: 10px 0 12px;
+  padding-left: 18px;
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.8;
+}
+
+.credit-rule-param-table td code {
+  padding: 1px 5px;
+  color: var(--blue-deep);
+  background: var(--surface-blue);
+  border-radius: 4px;
+  font-size: 10px;
+}
+
+@media (max-width: 1280px) {
+  .credit-kpis.tier-kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .tier-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.tier-position-note {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.7;
+}
+
+/* 分层分类规则说明：七维表有 5 列，弹窗需更宽 */
+.credit-modal.tier-rules-modal {
+  width: min(1180px, 96vw);
+  max-height: min(88vh, 900px);
+}
+
+.tier-rules-modal .credit-rule-table {
+  min-width: 720px;
+}
+
+.tier-rules-modal .credit-rule-table th:first-child,
+.tier-rules-modal .credit-rule-table td:first-child {
+  width: 142px;
+}
+
+.tier-rules-modal .credit-rule-table th:nth-child(2),
+.tier-rules-modal .credit-rule-table td:nth-child(2) {
+  width: 132px;
+}
+
+.tier-rules-modal .credit-rule-table th:last-child,
+.tier-rules-modal .credit-rule-table td:last-child {
+  width: 170px;
+}
+
+.tier-rules-modal .credit-rule-table th,
+.tier-rules-modal .credit-rule-table td {
+  padding: 7px 10px;
+  line-height: 1.62;
+}
+
+.tier-drawer-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tier-follow-button {
+  padding: 3px 10px;
+  color: var(--blue-deep);
+  background: var(--surface-blue);
+  border: 1px solid rgba(23, 105, 224, 0.35);
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+}
+
+.tier-follow-button.active {
+  color: #b45a08;
+  background: #fff7e8;
+  border-color: rgba(237, 134, 29, 0.5);
+}
+
+.tier-drawer-note {
+  margin-left: 8px;
+  color: #b45a08;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+/* 权重对照表：四列等距，避免通用规则表的「首列 142 / 次列 132 / 末列 170」把中间列拉宽 */
+.tier-rules-modal .credit-rule-compare-table th:first-child,
+.tier-rules-modal .credit-rule-compare-table td:first-child {
+  width: 40%;
+}
+.tier-rules-modal .credit-rule-compare-table th:not(:first-child),
+.tier-rules-modal .credit-rule-compare-table td:not(:first-child) {
+  width: 20%;
+  text-align: center;
 }

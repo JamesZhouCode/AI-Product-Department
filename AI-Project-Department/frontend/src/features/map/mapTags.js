@@ -98,9 +98,28 @@ export function hasCapitalEventType(company, key) {
   });
 }
 
-// 「公司资质」：企业信息表 7 个「（是/否）」列。
-// 与「分层分类」一样同属一个筛选组 —— 组内多选取并集（任一资质命中即可），
-// 与其他筛选组之间取交集。
+// 「营销契机」整体口径（地图小灯泡标志）：命中任一资本事件（IPO / 并购重组 / 再融资）
+// 或参与重大项目即为有契机 —— 比顶部筛选多一项重大项目（重大项目已独立成组，
+// 见 PROJECT_TAG_OPTIONS），灯泡仍然是「有契机」的统一标记。
+const OPPORTUNITY_CAPITAL_KINDS = ['ipo', 'merger', 'refinance'];
+
+export function hasMarketingOpportunity(company) {
+  if (!company) return false;
+  if (hasMajorProject(company)) return true;
+  return OPPORTUNITY_CAPITAL_KINDS.some((key) => hasCapitalEventType(company, key));
+}
+
+// 「企业资质」：第一项是「上市企业」（企业信息表「上市」列），其后是企业信息表
+// 7 个「（是 / 否）」资质列。与「分层分类」一样同属一个筛选组 —— 组内多选取并集
+// （任一条件命中即可），与其他筛选组之间取交集。
+const LISTED_TAG_OPTION = {
+  id: 'tag-qual-listed',
+  label: LISTED_COMPANY_TAG,
+  group: 'qualification',
+  hint: '按企业信息表「上市」列筛选（A 股 / 港股上市企业）',
+  matcher: (company) => isListedCompany(company),
+};
+
 const QUALIFICATION_TAG_OPTIONS = QUALIFICATION_TAGS.map((tag) => ({
   id: `tag-qual-${tag.key}`,
   label: tag.label,
@@ -111,7 +130,11 @@ const QUALIFICATION_TAG_OPTIONS = QUALIFICATION_TAGS.map((tag) => ({
   matcher: (company) => hasQualification(company, tag.key),
 }));
 
-// 营销契机：资本市场波动（IPO / 再融资 / 并购重组）+ 参与重大项目。
+// 下拉选项顺序：上市企业置顶，其余资质沿用企业信息表的列顺序。
+const COMPANY_QUALIFICATION_TAGS = [LISTED_TAG_OPTION, ...QUALIFICATION_TAG_OPTIONS];
+
+// 营销契机：只保留资本市场波动（IPO / 再融资 / 并购重组）三类事件。
+// 「重大项目」来自另一张表，已独立成组（见 PROJECT_TAG_OPTIONS），不再混在这里。
 const OPPORTUNITY_TAG_OPTIONS = [
   {
     id: 'tag-opportunity-ipo',
@@ -131,27 +154,92 @@ const OPPORTUNITY_TAG_OPTIONS = [
     hint: '按资本市场波动表筛选「再融资」企业',
     matcher: (company) => hasCapitalEventType(company, 'refinance'),
   },
-  {
-    id: 'tag-opportunity-project',
-    label: '重大项目',
-    hint: '按项目信息表筛选（国家级 / 省级 / 专项项目）',
-    matcher: hasMajorProject,
-  },
 ].map((tag) => ({ group: 'opportunity', ...tag }));
 
+// 重大项目：独立分组，与营销契机并列。数据来自「项目信息表」的「项目类型」列，
+// 与资本市场波动表不是同一份上传表，所以单独一个下拉、单独置灰提示。
+// 分三档：国家级、省级按类型原文匹配；其余类型（专项项目 / 市级 / 企业级等，
+// 即由分行逐级上报的项目）统一归入「分行上报」——三档互不重叠且覆盖全部项目。
+const PROJECT_LEVEL_KEYWORDS = ['国家级', '省级'];
+
+function isNationalProject(company) {
+  return (company?.projectEvents || []).some((event) =>
+    String(event?.type || '').includes('国家级'),
+  );
+}
+
+function isProvincialProject(company) {
+  return (company?.projectEvents || []).some((event) =>
+    String(event?.type || '').includes('省级'),
+  );
+}
+
+function isBranchReportedProject(company) {
+  return (company?.projectEvents || []).some((event) => {
+    const type = String(event?.type || '');
+    return !PROJECT_LEVEL_KEYWORDS.some((keyword) => type.includes(keyword));
+  });
+}
+
+const PROJECT_TAG_OPTIONS = [
+  {
+    id: 'tag-project-national',
+    label: '国家级',
+    hint: '按项目信息表「项目类型」筛选国家级项目',
+    matcher: isNationalProject,
+  },
+  {
+    id: 'tag-project-provincial',
+    label: '省级',
+    hint: '按项目信息表「项目类型」筛选省级项目',
+    matcher: isProvincialProject,
+  },
+  {
+    id: 'tag-project-branch',
+    label: '分行上报',
+    hint: '专项项目 / 市级 / 企业级等由分行上报的项目',
+    matcher: isBranchReportedProject,
+  },
+].map((tag) => ({ group: 'project', ...tag }));
+
 /**
- * 地图拓客的四个下拉筛选分组（与界面一一对应）：
- *   公司资质 / 分层分类 / 营销契机（资本事件）/ 营销进度（营销状态表，见 MapStage）。
+ * 地图拓客的五个下拉筛选分组（与界面一一对应）：
+ *   企业资质 / 分层分类 / 重大项目 / 营销契机（资本事件）/ 营销进度（营销状态表，见 MapStage）。
  * 组内多选取并集，组与组之间取交集。
  */
 export const MAP_FILTER_GROUPS = [
-  { id: 'qualification', label: '公司资质', tags: QUALIFICATION_TAG_OPTIONS },
+  {
+    id: 'qualification',
+    label: '企业资质',
+    tags: COMPANY_QUALIFICATION_TAGS,
+    // 资质字段来自企业信息表；万一当前数据里没有（后端数据没取到、或该产业没上传过
+    // 企业信息表），这个下拉也保留显示，选项置灰并给出提示，不能让入口凭空消失。
+    keepWhenEmpty: true,
+    emptyHint: '当前数据没有企业资质字段，请先在后台导入「企业信息表」',
+  },
   {
     id: 'tier',
     label: '分层分类',
     tags: [tierTag('leader'), tierTag('core'), tierTag('tail')],
   },
-  { id: 'opportunity', label: '营销契机', tags: OPPORTUNITY_TAG_OPTIONS },
+  {
+    id: 'project',
+    label: '重大项目',
+    tags: PROJECT_TAG_OPTIONS,
+    // 项目来自项目信息表；没上传该表的产业也保留这个入口（置灰 + 提示），
+    // 各产业的筛选项数量保持一致。
+    keepWhenEmpty: true,
+    emptyHint: '当前产业还没有上传「项目信息表」，上传后可按重大项目筛选',
+  },
+  {
+    id: 'opportunity',
+    label: '营销契机',
+    tags: OPPORTUNITY_TAG_OPTIONS,
+    // 契机来自资本市场波动表；没上传该表的产业（如集成电路）也保留这个入口，
+    // 选项置灰 + 提示，各产业的筛选下拉保持一致。
+    keepWhenEmpty: true,
+    emptyHint: '当前产业还没有上传「资本市场波动表」，上传后可按营销契机筛选',
+  },
 ];
 
 export const MAP_FILTER_TAGS = MAP_FILTER_GROUPS.flatMap((group) => group.tags);
@@ -231,7 +319,7 @@ export function toggleTagSelection(tagIds, tagId) {
 /**
  * 从全局已选标签中挑出属于当前分组选项的 id。
  * activeTag 是所有分组共用的一份列表，各下拉的徽标 / 勾选状态必须按组过滤，
- * 否则在「公司资质」勾一项会让「分层分类」「营销契机」也显示已选 1 项。
+ * 否则在「科技资质」勾一项会让「分层分类」「营销契机」也显示已选 1 项。
  */
 export function selectedTagIdsInGroup(activeTag, options) {
   const current = Array.isArray(activeTag) ? activeTag : [];

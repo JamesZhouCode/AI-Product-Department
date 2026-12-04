@@ -1,4 +1,4 @@
-// 算力产业接入的回归测试：链数据 / 授信 / 分析 / 行业（宏观）/ 政策 / 周报 六个环节
+// 算力产业接入的回归测试：链数据 / 授信 / 分析 / 行业（宏观）/ 政策 五个环节
 // 都必须真正切到算力口径，而不是只把行业名换掉。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,7 +17,6 @@ import {
 import { digestPolicies, policyScopesFor } from '../src/features/policy/policyDigest.js';
 import { samplePoliciesFor } from '../src/features/policy/policyData.js';
 import { policyFocusFor, isComputePolicy } from '../src/features/policy/policyIndustry.js';
-import { buildStorageWeeklyModel } from '../src/features/report/storageWeeklyModel.js';
 
 const readJson = (path) => JSON.parse(readFileSync(new URL(`../${path}`, import.meta.url), 'utf8'));
 const readText = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -290,25 +289,6 @@ test('算力政策关键词可识别智算/算力类文件，且不误伤纯储�
   );
 });
 
-// ---------------------------------------------------------------- 周报
-
-test('周报走链驱动分支：算力链生成算力口径的周报模型', () => {
-  const model = buildStorageWeeklyModel(chain, '2026.10.12 — 2026.10.18', '算力产业');
-  assert.ok(model, '算力周报模型不应为空');
-  assert.equal(model.masthead.industry, '算力产业');
-  assert.equal(model.masthead.subtitle, '2026.10.12 — 2026.10.18');
-  assert.equal(model.accent, '#a1381f', '算力周报应使用算力主色');
-  const stats = Object.fromEntries(model.masthead.stats.map((row) => [row.key, row.value]));
-  assert.equal(stats.listed, chain.stats.listed);
-  // 顶部统计卡只保留全部企业 / 上市企业两张。
-  assert.deepEqual(
-    model.masthead.stats.map((row) => row.key),
-    ['total', 'listed'],
-  );
-  assert.ok(model.readout.headline.startsWith('算力链'));
-  assert.ok(!model.footer.scope.includes('储能'));
-});
-
 test('算力示例政策成套提供，覆盖国家 / 省 / 地市 / 园区四级并能被算力口径识别', () => {
   const samples = samplePoliciesFor('compute');
   assert.equal(samples.length, 4);
@@ -325,7 +305,7 @@ test('算力示例政策成套提供，覆盖国家 / 省 / 地市 / 园区四�
   assert.ok(hook.includes('samplePoliciesFor'), '政策库未按行业取示例');
 });
 
-test('页面源码：分析 / 行业 / 政策 / 周报都已按产业链切换数据源', () => {
+test('页面源码：分析 / 行业 / 政策都已按产业链切换数据源', () => {
   const analysisPage = readText('src/features/analysis/AnalysisPage.jsx');
   assert.ok(analysisPage.includes('useAnalysisData(industry)'));
   assert.ok(analysisPage.includes('STRUCTURED_REPORT_INDUSTRIES'), '分析页应区分有无结构化研报');
@@ -336,8 +316,4 @@ test('页面源码：分析 / 行业 / 政策 / 周报都已按产业链切换�
 
   const policyPage = readText('src/features/policy/PolicyPage.jsx');
   assert.ok(policyPage.includes('policyFocusFor(selectedIndustry)'));
-
-  const weeklyPage = readText('src/features/report/WeeklyReportPage.jsx');
-  assert.ok(weeklyPage.includes('compute-chain.json'));
-  assert.ok(weeklyPage.includes('isChainReport'));
 });

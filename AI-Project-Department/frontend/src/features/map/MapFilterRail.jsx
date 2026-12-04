@@ -27,6 +27,7 @@ export default function MapFilterRail({
   data,
   filters,
   marketingEnabled,
+  marketingDataEnabled = true,
   marketingStats,
   onSearchChange,
   activeFilterCount,
@@ -34,13 +35,14 @@ export default function MapFilterRail({
   onModeChange,
   provinceOptions,
   cityOptions,
-  districtOptions,
   isDirectMunicipality,
   onProvinceChange,
   onCityChange,
-  onDistrictChange,
-  onFocusDistrict,
+  // 切产业时数据在重新拉取：计数先显示「—」，等落地后再换成真实数字，
+  // 避免中途的 0 被误读成「这家产业没有企业」。
+  loading = false,
 }) {
+  const loadingPlaceholder = '—';
   const listedCompanyCount = data.companies.filter(isListedCompany).length;
   const coveragePercent = marketingStats ? Math.round(marketingStats.coverage * 100) : 0;
   // 覆盖率不足 1% 但有已营销企业时显示「<1%」，避免四舍五入成 0% 被误读为没有数据。
@@ -85,14 +87,14 @@ export default function MapFilterRail({
             className={filters.mode === 'listed' ? 'active' : ''}
             onClick={() => onModeChange('listed')}
           >
-            上市企业（{listedCompanyCount}）
+            上市企业（{loading ? loadingPlaceholder : listedCompanyCount}）
           </button>
           <button
             className={filters.mode === 'all' ? 'active' : ''}
             onClick={() => onModeChange('all')}
           >
             全部企业（
-            {data.counts.totalCompanies || data.companies.length}）
+            {loading ? loadingPlaceholder : data.counts.totalCompanies || data.companies.length}）
           </button>
         </div>
         <FilterSelect
@@ -110,16 +112,6 @@ export default function MapFilterRail({
             disabled={!filters.province}
           />
         )}
-        <FilterSelect
-          label="区"
-          value={filters.district}
-          onChange={(district) => {
-            onDistrictChange(district);
-            onFocusDistrict(district);
-          }}
-          options={districtOptions}
-          disabled={!filters.province || (!isDirectMunicipality && !filters.city)}
-        />
       </div>
       {marketingEnabled && marketingStats && (
         <div className="filter-section marketing-stats-card" aria-label="营销统计">
@@ -130,21 +122,30 @@ export default function MapFilterRail({
           <div className="marketing-stats-grid">
             <div className="stat">
               <span>企业总数</span>
-              <b>{marketingStats.total.toLocaleString('zh-CN')}</b>
+              <b>{loading ? loadingPlaceholder : marketingStats.total.toLocaleString('zh-CN')}</b>
             </div>
             <div className="stat">
               <span>已营销</span>
-              <b className="marketed">{marketingStats.marketed.toLocaleString('zh-CN')}</b>
+              <b className="marketed">
+                {loading ? loadingPlaceholder : marketingStats.marketed.toLocaleString('zh-CN')}
+              </b>
             </div>
             <div className="stat">
               <span>未营销</span>
-              <b>{marketingStats.unmarketed.toLocaleString('zh-CN')}</b>
+              <b>
+                {loading ? loadingPlaceholder : marketingStats.unmarketed.toLocaleString('zh-CN')}
+              </b>
             </div>
             <div className="stat">
               <span>营销覆盖率</span>
-              <b className="coverage">{coverageLabel}%</b>
+              <b className="coverage">{loading ? loadingPlaceholder : `${coverageLabel}%`}</b>
             </div>
           </div>
+          {!marketingDataEnabled && (
+            <p className="marketing-stats-note">
+              当前产业还没上传「企业营销信息表」，企业先按未营销统计。
+            </p>
+          )}
         </div>
       )}
     </aside>

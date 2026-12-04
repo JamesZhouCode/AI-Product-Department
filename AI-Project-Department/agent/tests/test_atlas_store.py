@@ -405,6 +405,172 @@ class AtlasStoreTest(unittest.TestCase):
             merged["files"][-1]["marketingCount"], 2, "文件清单要带营销记录数"
         )
 
+    def test_marketing_settlement_status_is_highest(self):
+        """「有重点产品结算」列：有则成为最高档，缺列时不影响原有最高档。"""
+        marketing = {
+            "data": {
+                "companies": [],
+                "relations": [],
+                "marketingRecords": [
+                    {
+                        "name": "甲公司",
+                        "creditCode": "91310000AAAA1111X",
+                        "marketed": True,
+                        "account": True,
+                        "fee": True,
+                        "settlement": True,
+                        "settlementLevel": "B",
+                    },
+                    {
+                        # 老表没有这一列：解析结果里 settlement 缺省
+                        "name": "乙公司",
+                        "creditCode": "91310000BBBB2222Y",
+                        "marketed": True,
+                        "fee": True,
+                    },
+                ],
+            },
+            "details": {},
+        }
+        company = make_payload("cp-1", "甲公司")
+        company["data"]["companies"][0]["creditCode"] = "91310000AAAA1111X"
+        second = make_payload("cp-2", "乙公司")
+        second["data"]["companies"][0]["creditCode"] = "91310000BBBB2222Y"
+        self.store.upsert_file("storage", "企业信息表.xlsx", "企业信息表", b"a", company)
+        self.store.upsert_file("storage", "企业信息表2.xlsx", "企业信息表", b"b", second)
+        self.store.upsert_file("storage", "企业营销信息表.xlsx", "企业营销信息表", b"c", marketing)
+
+        merged = self.store.read_merged("storage")
+        data = merged["data"]
+        first = [c for c in data["companies"] if c["name"] == "甲公司"][0]
+        self.assertEqual(first["marketing"]["status"], "settlement", "重点产品结算为最高档")
+        self.assertEqual(
+            first["marketing"]["statuses"], ["settlement", "fee", "account", "marketing"]
+        )
+        self.assertEqual(first["marketing"]["settlementLevel"], "B")
+        other = [c for c in data["companies"] if c["name"] == "乙公司"][0]
+        self.assertEqual(other["marketing"]["status"], "fee", "缺列时回落到中收")
+        self.assertFalse(other["marketing"]["settlement"])
+
+    def test_chain_skeleton_orders_levels_and_palette(self):
+        """产业链骨架表（行业 / 序号 / 一级环节）决定一级环节顺序。"""
+        company = make_payload("cp-1", "甲公司")
+        company["data"]["levels"] = [
+            {"id": "upload-level-1", "label": "算力服务与运营", "count": 1},
+            {"id": "upload-level-2", "label": "算力设备与网络", "count": 1},
+            {"id": "upload-level-3", "label": "算力芯片与核心硬件", "count": 1},
+            {"id": "upload-level-4", "label": "算力配套服务", "count": 1},
+        ]
+        company["data"]["atlasPalette"] = [
+            {"label": "算力服务与运营", "color": "#111", "code": "01", "side": "top"},
+            {"label": "算力设备与网络", "color": "#222", "code": "02", "side": "bottom"},
+            {"label": "算力芯片与核心硬件", "color": "#333", "code": "03", "side": "top"},
+            {"label": "算力配套服务", "color": "#444", "code": "04", "side": "bottom"},
+        ]
+        skeleton = {
+            "data": {
+                "companies": [],
+                "relations": [],
+                "chainOrder": [
+                    "算力芯片与核心器件",  # 企业表里叫「……核心硬件」，名称相近要认成同一环节
+                    "算力设备与网络",
+                    "算力基础设施",  # 企业表里没有这个环节：跳过，不影响其他顺序
+                    "算力服务与运营",
+                ],
+            },
+            "details": {},
+        }
+        self.store.upsert_file("compute", "企业信息表.xlsx", "企业信息表", b"a", company)
+        self.store.upsert_file(
+            "compute", "算力_产业链骨架.xlsx", "产业链骨架", b"b", skeleton
+        )
+
+        data = self.store.read_merged("compute")["data"]
+        self.assertEqual(
+            [level["label"] for level in data["levels"]],
+            ["算力芯片与核心硬件", "算力设备与网络", "算力服务与运营", "算力配套服务"],
+            "按骨架序号排序，骨架里没列到的环节排最后",
+        )
+        self.assertEqual(
+            [group["label"] for group in data["atlasPalette"]],
+            [level["label"] for level in data["levels"]],
+            "调色板跟着一级环节一起重排",
+        )
+        self.assertEqual(
+            [group["color"] for group in data["atlasPalette"]],
+            ["#333", "#222", "#111", "#444"],
+            "颜色跟着环节走，不重新分配",
+        )
+        self.assertEqual([group["code"] for group in data["atlasPalette"]], ["01", "02", "03", "04"])
+
+    def test_chain_skeleton_orders_sectors_by_skeleton_rows(self):
+        """骨架表的二级环节顺序覆盖企业表的行序，名称近似项也要对上。"""
+        company = make_payload("cp-1", "甲公司")
+        company["data"]["levels"] = [
+            {"id": "upload-level-1", "label": "算力芯片与核心硬件", "count": 1},
+            {"id": "upload-level-2", "label": "算力设备与网络", "count": 1},
+        ]
+        company["data"]["atlasPalette"] = [
+            {
+                "label": "算力芯片与核心硬件",
+                "color": "#333",
+                "code": "01",
+                "side": "top",
+                "sectors": ["光芯片与光器件", "PCB与载板", "AI芯片与加速卡"],
+                "atlas": {"sectors": ["光芯片与光器件", "PCB与载板", "AI芯片与加速卡"]},
+            },
+            {
+                "label": "算力设备与网络",
+                "color": "#222",
+                "code": "02",
+                "side": "bottom",
+                "sectors": ["电源与铜连接", "AI服务器整机", "光模块与CPO"],
+                "atlas": {"sectors": ["电源与铜连接", "AI服务器整机", "光模块与CPO"]},
+            },
+        ]
+        skeleton = {
+            "data": {
+                "companies": [],
+                "relations": [],
+                "chainOrder": ["算力芯片与核心器件", "算力设备与网络"],
+                "chainSectors": {
+                    "算力芯片与核心器件": [
+                        "AI芯片与加速卡",
+                        "PCB与覆铜版",
+                        "先进封装与测试",
+                        "光芯片与光器件",
+                    ],
+                    "算力设备与网络": ["光模块与CPO", "AI服务器整机", "电源与供配电"],
+                },
+            },
+            "details": {},
+        }
+        self.store.upsert_file("compute", "企业信息表.xlsx", "企业信息表", b"a", company)
+        self.store.upsert_file(
+            "compute", "算力_产业链骨架.xlsx", "产业链骨架", b"b", skeleton
+        )
+
+        data = self.store.read_merged("compute")["data"]
+        self.assertEqual(
+            data["atlasPalette"][0]["sectors"],
+            ["AI芯片与加速卡", "PCB与载板", "光芯片与光器件"],
+            "按骨架行序排；骨架里有、企业表没有的二级环节不凭空造节点",
+        )
+        self.assertEqual(
+            data["atlasPalette"][0]["atlas"]["sectors"],
+            data["atlasPalette"][0]["sectors"],
+            "atlas.sectors 与顶层 sectors 保持同一顺序",
+        )
+        self.assertEqual(
+            data["atlasPalette"][1]["sectors"],
+            ["光模块与CPO", "AI服务器整机", "电源与铜连接"],
+            "「电源与铜连接」对上骨架的「电源与供配电」后按序号排到最后",
+        )
+        self.assertEqual(
+            data["chainSectors"]["算力设备与网络"],
+            ["光模块与CPO", "AI服务器整机", "电源与供配电"],
+        )
+
     def test_payload_json_stays_valid_after_roundtrip(self):
         payload = make_payload("es-1")
         self.store.upsert_file("storage", "a.xlsx", "", b"a", payload)
@@ -417,3 +583,57 @@ class AtlasStoreTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OffChainRelationsTest(unittest.TestCase):
+    """链外供销关系索引：只认「锚点在链、对端不在链」的客户 / 供应商关系。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = AtlasStore(Path(self.tmp.name) / "atlas.db")
+        payload = {
+            "data": {
+                "schemaVersion": 3,
+                "industry": "算力产业",
+                "companies": [
+                    {"id": "cp-1", "name": "甲公司"},
+                    {"id": "cp-2", "name": "乙公司"},
+                ],
+                "relations": [
+                    {"id": "r1", "from": "甲公司", "to": "丙公司", "relationType": "客户"},
+                    {"id": "r2", "from": "丙公司", "to": "甲公司", "relationType": "供应商"},
+                    {"id": "r3", "from": "甲公司", "to": "乙公司", "relationType": "客户"},
+                    {"id": "r4", "from": "丁公司", "to": "戊公司", "relationType": "客户"},
+                    {"id": "r5", "from": "甲公司", "to": "丙公司", "relationType": "股东"},
+                ],
+            },
+            "details": {},
+        }
+        self.store.upsert_file("compute", "关系表.xlsx", "关系表", b"X", payload)
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_only_anchor_in_chain_peers_kept(self):
+        result = self.store.offchain_relations("compute", "甲公司")
+        ids = [row["id"] for row in result["relations"]]
+        self.assertEqual(ids, ["r1", "r2"], "链内对端（乙）、两端皆链外（丁→戊）、股东都不进索引")
+        self.assertEqual(result["peerCount"], 1)
+        self.assertEqual({row["peer"] for row in result["relations"]}, {"丙公司"})
+        self.assertFalse(result["truncated"])
+
+    def test_trim_still_drops_them_from_first_screen(self):
+        merged = self.store.read_merged("compute", trim=True)
+        self.assertEqual([row["id"] for row in merged["data"]["relations"]], ["r3"])
+
+    def test_unknown_company_returns_empty(self):
+        result = self.store.offchain_relations("compute", "不存在的公司")
+        self.assertEqual(result["relations"], [])
+        self.assertEqual(result["total"], 0)
+
+    def test_limit_marks_truncated(self):
+        result = self.store.offchain_relations("compute", "甲公司", limit=1)
+        self.assertEqual(len(result["relations"]), 1)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["total"], 2)

@@ -212,13 +212,15 @@
   background: var(--legend-color, var(--blue));
   box-shadow: 0 0 0 3px rgba(23, 105, 224, 0.08);
 }
+/* 链外供销商：空心蓝圈（与实心蓝点区分，地图上同形） */
+.legend-dot.hollow {
+  background: #ffffff;
+  border: 1.5px solid var(--legend-color, var(--blue));
+  box-shadow: none;
+}
 .legend-dot.orange {
   background: var(--orange);
   box-shadow: 0 0 0 3px rgba(237, 134, 29, 0.09);
-}
-.legend-dot.legend-dot-unmarketed {
-  background: #9aa7b2;
-  box-shadow: 0 0 0 3px rgba(154, 167, 178, 0.1);
 }
 /* 营销旗图例：旗杆 + 右向三角旗面，按 --flag-color 染色（与地图插旗同形） */
 .legend-flag {
@@ -271,6 +273,50 @@
   flex-wrap: wrap;
   gap: 6px 13px;
 }
+/* 图例降级提示：产业还没上传营销表时，在企业点位旁说明为什么没有旗子 */
+.legend-hint {
+  color: #7c8fa1;
+  font-weight: 500;
+}
+/* 营销契机图例：红色风筝形底 + 白色六边形靶点（与设计图标一致）。
+   高度按 11px 定，比文字略高一点，尖底才不至于被行高压扁。 */
+.legend-opportunity-mark {
+  /* 宽度与营销旗图例（13px）对齐，保证「营销契机」的文字起点和其他行在同一条竖线上 */
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: inline-block;
+  overflow: visible;
+}
+/* 行尾的显示开关：贴在整块图例的右边缘（行宽已被 align-items:stretch 拉满） */
+.legend-toggle {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  padding-left: 8px;
+  cursor: pointer;
+  /* 四角容器默认 pointer-events:none（避免挡住地图拖拽），开关要单独打开 */
+  pointer-events: auto;
+}
+.legend-toggle input {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  accent-color: #1769e0;
+  cursor: pointer;
+}
+/* 关闭态：图例项整体淡出，提示“这一组已经不显示了” */
+.legend-row.is-off > span {
+  opacity: 0.38;
+}
+/* 链外供销商单独淡出：同一行里「链上企业」不受这个开关控制，不能整行变灰 */
+.legend-item-offchain.is-off {
+  opacity: 0.38;
+}
+.legend-row-opportunity {
+  padding-top: 7px;
+  border-top: 1px solid rgba(138, 161, 179, 0.24);
+}
 .legend-row-relations {
   padding-top: 7px;
   border-top: 1px solid rgba(138, 161, 179, 0.24);
@@ -318,12 +364,6 @@
   background: #fff8e8;
   border: 1px solid #ead6a6;
 }
-.attribution {
-  color: #607b90;
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.96);
-  font-size: 8px;
-}
-
 .map-data-notice {
   position: absolute;
   top: 58px;
@@ -408,6 +448,32 @@
 }
 .relation-callout-action:hover {
   background: #deecfd;
+}
+/* 选中企业时右侧信息卡压住地图右缘：说明卡整体左移，避免被卡片遮挡。
+   链外连线就在选中企业周围，点线看说明时卡片必然是打开的。 */
+.map-stage.has-selected-entity .map-relation-callout {
+  right: 362px;
+}
+@media (max-width: 1180px) {
+  .map-stage.has-selected-entity .map-relation-callout {
+    right: 326px;
+  }
+}
+@media (max-width: 680px) {
+  .map-stage.has-selected-entity .map-relation-callout {
+    right: 18px;
+  }
+}
+/* 链外对端：没有信息卡，说明卡里只标注状态 */
+.relation-callout-note {
+  flex: 0 0 auto;
+  padding: 4px 7px;
+  color: #6b7f90;
+  background: #f3f6f9;
+  border: 1px dashed #cfdae4;
+  border-radius: 6px;
+  font-size: 8.5px;
+  white-space: nowrap;
 }
 .relation-callout-close {
   flex: 0 0 auto;
@@ -510,4 +576,35 @@
   .map-expand-button span {
     font-size: 13px;
   }
+}
+
+/* 链外供销商 hover 提示：只显示企业名称（这类企业没有信息卡）。
+   必须 pointer-events:none：提示框跟着鼠标走，否则会挡住地图点击（连线段点不动）。 */
+.map-offchain-popup {
+  pointer-events: none;
+}
+.map-offchain-popup .maplibregl-popup-content {
+  padding: 4px 9px;
+  color: #1c3d5a;
+  background: rgba(255, 255, 255, 0.97);
+  border: 1px solid #cfdae4;
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(20, 44, 66, 0.18);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.map-offchain-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip {
+  border-top-color: rgba(255, 255, 255, 0.97);
+}
+.map-offchain-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip {
+  border-bottom-color: rgba(255, 255, 255, 0.97);
+}
+/* 图例里的数量提示（链外供销商过多时只画前 N 家） */
+.legend-count {
+  color: #8497a7;
+  font-size: 8.5px;
+  font-style: normal;
+  font-weight: 500;
 }

@@ -100,7 +100,7 @@ export function useWorkspaceFilters({
     }));
   }, []);
   const resetChainFilters = useCallback(() => {
-    // 切产业链时四个下拉全部复位：营销进度依赖该产业的营销表，旧选择在新产业里
+    // 切产业链时五个下拉全部复位：营销进度依赖该产业的营销表，旧选择在新产业里
     // 很可能没有任何企业命中，留着会把整张地图筛空。
     setFilters((current) => ({ ...current, search: '', tag: [], marketing: [] }));
   }, []);

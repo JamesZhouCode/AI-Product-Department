@@ -73,7 +73,7 @@ const TOC = [
 // 避免「进度条上写了 7 项、产出却对不上」的漂移。
 const AI_STEPS = AI_INSIGHT_STEPS.map((step) => step.label);
 
-export default function AnalysisPage({ selectedIndustry, focusLevel1, focusLevel2, onViewAtlas }) {
+export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
   const industry = selectedIndustry || DEFAULT_INDUSTRY;
   // 只有储能产业有 PDF 结构化研报；算力产业直接进「环节深度分析」。
   const hasStructuredReport = STRUCTURED_REPORT_INDUSTRIES.includes(industry);
@@ -145,19 +145,13 @@ export default function AnalysisPage({ selectedIndustry, focusLevel1, focusLevel
     [aiInsight],
   );
 
-  // 首次载入或从图谱跳转时定位环节。
+  // 首次载入或切换产业链时，选中当前有效的一级环节（找不到就回落到第一个）。
   useEffect(() => {
     if (!data) return;
-    if (focusLevel1 && level1List.some((item) => item.label === focusLevel1)) {
-      setLevel1Label(focusLevel1);
-      if (focusLevel2) setLevel2Label(focusLevel2);
-      else setLevel2Label('');
-      return;
-    }
     setLevel1Label((prev) =>
       prev && level1List.some((item) => item.label === prev) ? prev : level1List[0]?.label || '',
     );
-  }, [data, focusLevel1, focusLevel2, level1List]);
+  }, [data, level1List]);
 
   // 切换一级环节后自动选中第一个二级环节（提示词第 4 章）。
   useEffect(() => {

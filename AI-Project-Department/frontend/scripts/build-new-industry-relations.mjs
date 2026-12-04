@@ -24,9 +24,19 @@ const normalize = (value) =>
     .replace(/[（）()\s·.。、“”‘’\-—_]/g, '')
     .toLowerCase();
 
+// 电力装备 / 生物医药 / 人工智能三条链已从平台下线，分片文件也已移除。
+// 脚本保留作历史参考：只在分片仍存在时才处理，全部缺失则直接跳过。
+const legacyKeys = ['power', 'biomed', 'ai'].filter((key) =>
+  fs.existsSync(path.join(industryDir, `companies-${key}.json`)),
+);
+if (!legacyKeys.length) {
+  console.log('已下线行业分片不存在，跳过关系生成。');
+  process.exit(0);
+}
+
 // 三链上市企业全名索引（按行业分组）。
 const listedByIndustry = {};
-for (const key of ['power', 'biomed', 'ai']) {
+for (const key of legacyKeys) {
   const payload = JSON.parse(
     fs.readFileSync(path.join(industryDir, `companies-${key}.json`), 'utf8'),
   );

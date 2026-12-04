@@ -1,0 +1,15 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ headless: true, channel: 'msedge' });
+const page = await browser.newPage({ viewport: { width: 1512, height: 950 }, deviceScaleFactor: 2 });
+await page.goto('http://127.0.0.1:5173', { waitUntil: 'networkidle' });
+await page.waitForTimeout(1500);
+await page.locator('[data-testid="hub-rail-industry"]').click();
+await page.waitForTimeout(1500);
+await page.getByText('政策与报告', { exact: true }).first().click();
+await page.waitForTimeout(1200);
+await page.getByText('政策分析', { exact: true }).first().click();
+await page.waitForTimeout(2500);
+await page.screenshot({ path: 'outputs/marketing-shots/policy-toolbar-clean.png' });
+const hasMeta = await page.getByText('原文可回溯').count();
+console.log('meta occurrences:', hasMeta);
+await browser.close();

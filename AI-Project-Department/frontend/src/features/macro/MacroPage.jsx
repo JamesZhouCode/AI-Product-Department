@@ -357,7 +357,7 @@ export default function MacroPage({ selectedIndustry = '', onNavigate }) {
           <p className="macro-industry-notice">
             本页目前已完成<b>{MACRO_INDUSTRIES.join('、')}</b>
             的宏观研判建设；顶部当前一级链为「{selectedIndustry}
-            」，暂按储能产业口径展示，图谱 / 地图 / 周报页签会跟随该选择切换。
+            」，暂按储能产业口径展示，图谱 / 地图页签会跟随该选择切换。
           </p>
         )}
 
@@ -851,15 +851,6 @@ export default function MacroPage({ selectedIndustry = '', onNavigate }) {
               title="AI 行业分析助手"
               subtitle="自动抓取七类公开信息，产出《储能行业宏观研判周报》"
               source={ASSISTANT.source}
-              aside={
-                <button
-                  type="button"
-                  className="macro-link-button"
-                  onClick={() => goToTab('report')}
-                >
-                  前往周报
-                </button>
-              }
             >
               <div className="macro-assistant">
                 <section className="macro-crawl">

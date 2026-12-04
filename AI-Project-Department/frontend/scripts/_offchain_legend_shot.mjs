@@ -1,0 +1,30 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ headless: true, channel: 'msedge' });
+const page = await browser.newPage({ viewport: { width: 1512, height: 950 }, deviceScaleFactor: 2 });
+await page.goto('http://127.0.0.1:5173', { waitUntil: 'networkidle' });
+await page.waitForTimeout(1500);
+await page.locator('[data-testid="hub-rail-industry"]').click();
+await page.waitForTimeout(2000);
+await page.locator('button, a', { hasText: '地图' }).first().click();
+await page.waitForTimeout(3000);
+const sw = page.locator('select[aria-label="当前产业链"]');
+const opts = await sw.locator('option').allTextContents();
+await sw.selectOption({ index: opts.findIndex((t) => t.includes('算力')) });
+await page.waitForTimeout(7000);
+await page.locator('.search-box input').fill('泰豪科技');
+await page.waitForTimeout(1500);
+const pt = await page.evaluate(() => {
+  const map = window.__icMap;
+  const f = (map.queryRenderedFeatures() || []).find((x) => String(x.properties?.name || '').includes('泰豪'));
+  const p = map.project(f.geometry.coordinates);
+  const box = map.getCanvas().getBoundingClientRect();
+  return { x: box.x + p.x, y: box.y + p.y };
+});
+await page.mouse.click(pt.x, pt.y);
+await page.waitForTimeout(3000);
+await page.locator('.map-legend').screenshot({ path: 'outputs/marketing-shots/offchain-legend.png' });
+// 局部放大点位附近
+await page.evaluate(() => window.__icMap.easeTo({ center: [113.3, 30.3], zoom: 6.2, duration: 0 }));
+await page.waitForTimeout(1800);
+await page.screenshot({ path: 'outputs/marketing-shots/offchain-zoom-detail.png' });
+await browser.close();

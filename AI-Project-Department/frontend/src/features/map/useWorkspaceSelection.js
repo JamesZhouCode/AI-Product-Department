@@ -38,6 +38,8 @@ export function useSelectionGuards({
     }
     if (
       activeRelation &&
+      // 链外对端的关系不在首屏 relations 里（后端按需单拉），不能按 id 校验后清掉。
+      !activeRelation.offChain &&
       !relationsForSelected.some((relation) => relation.id === activeRelation.id)
     )
       setActiveRelation(null);

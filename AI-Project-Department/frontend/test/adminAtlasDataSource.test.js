@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as XLSX from 'xlsx';
+import { buildMarketingState } from '../src/features/marketing/marketingModel.js';
 import {
   ADMIN_PASSWORD,
   applyCompanyDetails,
@@ -398,6 +399,11 @@ test('上传文件清单：分类、大小与行业分组', () => {
   assert.equal(records[0].kind, '企业信息表');
   assert.equal(records[1].kind, '关系表');
   assert.equal(records[2].kind, 'Excel 文件');
+  assert.equal(
+    buildFileRecords('算力产业', [{ name: '算力_产业链骨架_20261201.xlsx' }])[0].kind,
+    '产业链骨架',
+    '骨架表要单独归类，否则会被当成企业信息表解析出 0 家企业',
+  );
   assert.equal(records[0].size, 1000);
   assert.equal(records[0].uploadedAt, '2026-11-29T00:00:00.000Z');
   assert.ok(records.every((record) => record.industryGroup && record.id));
@@ -468,6 +474,70 @@ test('分层列容错：「腰部企业 / 龙头企业 / 未评级」都能正�
   assert.equal(tiers['丁公司'], 'tail');
 });
 
+test('算力表口径：「客户分层」「上市标识」也要能解析（曾整列漏读，图谱显示头部 0）', () => {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '所属产业链',
+        '企业名称',
+        '统一社会信用代码',
+        '一级环节',
+        '二级环节',
+        '省',
+        '市',
+        '上市标识',
+        '客户分层',
+      ],
+      [
+        '算力产业链',
+        '甲公司',
+        '91310000MA1FL12345',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '广东省',
+        '深圳',
+        '是',
+        '头部',
+      ],
+      [
+        '算力产业链',
+        '乙公司',
+        '91440300MA5FL67890',
+        '算力设备与网络',
+        'AI服务器整机',
+        '广东省',
+        '深圳',
+        '否',
+        '腰部',
+      ],
+      [
+        '算力产业链',
+        '丙公司',
+        '91440300MA5FL67891',
+        '算力设备与网络',
+        'AI服务器整机',
+        '广东省',
+        '深圳',
+        '否',
+        '尾部',
+      ],
+    ]),
+    '企业信息表',
+  );
+  const buffer = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
+  const { data } = parseAtlasWorkbook(buffer, '算力产业', '算力_企业信息表.xlsx');
+  const byName = Object.fromEntries(data.companies.map((c) => [c.name, c]));
+
+  assert.equal(byName['甲公司'].tier, 'leader');
+  assert.equal(byName['乙公司'].tier, 'core');
+  assert.equal(byName['丙公司'].tier, 'tail');
+  assert.equal(byName['甲公司'].companyType, 'listed');
+  assert.ok(byName['甲公司'].tags.includes('上市企业'));
+  assert.equal(byName['乙公司'].companyType, 'ordinary');
+});
+
 test('关系表单独解析：允许没有企业表，且关系不被整批丢弃（逐文件落库用）', () => {
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(
@@ -493,6 +563,172 @@ test('关系表单独解析：允许没有企业表，且关系不被整批丢�
   assert.equal(parsed.data.relations.length, 1, '纯关系表单独解析时关系必须保留');
   assert.equal(parsed.data.relations[0].from, '甲公司');
   assert.equal(parsed.data.relations[0].to, '乙公司');
+});
+
+function skeletonUpload(rows) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([['行业', '序号', '一级环节', '二级环节'], ...rows]),
+    'Sheet1',
+  );
+  return {
+    name: '算力_产业链骨架_20261201.xlsx',
+    buffer: XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }),
+  };
+}
+
+function companyUpload(rows) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([['企业名称', '一级环节', '二级环节', '省', '市'], ...rows]),
+    '企业信息',
+  );
+  return {
+    name: '算力_企业信息表.xlsx',
+    buffer: XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }),
+  };
+}
+
+test('产业链骨架表：按序号解析出一级环节顺序，不产出企业', () => {
+  const parsed = parseAtlasUploads(
+    [
+      skeletonUpload([
+        ['算力', '3', '算力基础设施'],
+        ['算力', '1', '算力芯片与核心器件'],
+        ['算力', '4', '算力服务与运营'],
+        ['算力', '2', '算力设备与网络'],
+      ]),
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+
+  assert.deepEqual(parsed.chainOrder, [
+    '算力芯片与核心器件',
+    '算力设备与网络',
+    '算力基础设施',
+    '算力服务与运营',
+  ]);
+  assert.equal(parsed.data.companies.length, 0);
+  assert.deepEqual(
+    parsed.data.levels.map((level) => level.label),
+    parsed.chainOrder,
+    '只有骨架表时也带出环节清单（计数为 0）',
+  );
+  assert.ok(
+    parsed.recognized[0].includes('产业链骨架'),
+    '文件识别结果里要标明是骨架表，管理员才看得出它被认出来了',
+  );
+});
+
+test('骨架表序号决定一级环节顺序：企业表里的行序被覆盖，颜色跟随环节', () => {
+  const companyPart = parseAtlasUploads(
+    [
+      companyUpload([
+        ['甲公司', '算力服务与运营', '算力租赁', '北京市', '北京市'],
+        ['乙公司', '算力芯片与核心硬件', 'GPU', '上海市', '上海市'],
+        ['丙公司', '算力基础设施', '智算中心', '广东省', '深圳市'],
+        ['丁公司', '算力设备与网络', '交换机', '江苏省', '苏州市'],
+        ['戊公司', '算力配套服务', '运维', '浙江省', '杭州市'],
+      ]),
+    ],
+    '算力产业',
+  );
+  // 骨架表第 4 项写的是「算力芯片与核心器件」，企业表里叫「……核心硬件」，
+  // 名称相近要认成同一个环节（顺序对得上），而不是当成两个环节。
+  const skeletonPart = parseAtlasUploads(
+    [
+      skeletonUpload([
+        ['算力', '1', '算力芯片与核心器件'],
+        ['算力', '2', '算力设备与网络'],
+        ['算力', '3', '算力基础设施'],
+        ['算力', '4', '算力服务与运营'],
+      ]),
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+
+  const merged = mergeAtlasPayloads([companyPart, skeletonPart], '算力产业', [
+    '算力_企业信息表.xlsx',
+    '算力_产业链骨架_20261201.xlsx',
+  ]);
+  assert.deepEqual(
+    merged.data.levels.map((level) => level.label),
+    ['算力芯片与核心硬件', '算力设备与网络', '算力基础设施', '算力服务与运营', '算力配套服务'],
+    '按骨架序号排序，骨架里没有的环节排最后',
+  );
+  assert.deepEqual(
+    merged.data.atlasPalette.map((group) => group.label),
+    merged.data.levels.map((level) => level.label),
+    '调色板顺序与一级环节保持一致',
+  );
+  assert.deepEqual(
+    merged.data.atlasPalette.map((group) => group.code),
+    ['01', '02', '03', '04', '05'],
+    '编号按新顺序重排',
+  );
+});
+
+test('骨架表二级环节：企业表的乱序按骨架行序重排，名称近似项也能对上', () => {
+  const skeletonPart = parseAtlasUploads(
+    [
+      skeletonUpload([
+        ['算力', '3', '算力芯片与核心器件', '先进封装与测试'],
+        ['算力', '1', '算力芯片与核心器件', 'AI芯片与加速卡'],
+        ['算力', '7', '算力设备与网络', 'AI服务器整机'],
+        ['算力', '2', '算力芯片与核心器件', 'PCB与覆铜版'],
+        ['算力', '6', '算力设备与网络', '光模块与CPO'],
+        ['算力', '8', '算力设备与网络', '电源与供配电'],
+        ['算力', '5', '算力芯片与核心器件', '光芯片与光器件'],
+      ]),
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  assert.deepEqual(skeletonPart.chainSectors, {
+    算力芯片与核心器件: ['AI芯片与加速卡', 'PCB与覆铜版', '先进封装与测试', '光芯片与光器件'],
+    算力设备与网络: ['光模块与CPO', 'AI服务器整机', '电源与供配电'],
+  });
+  assert.deepEqual(
+    skeletonPart.data.atlasPalette[0].sectors,
+    ['AI芯片与加速卡', 'PCB与覆铜版', '先进封装与测试', '光芯片与光器件'],
+    '只上传骨架表时调色板也带出二级环节',
+  );
+
+  const companyPart = parseAtlasUploads(
+    [
+      companyUpload([
+        ['甲公司', '算力芯片与核心硬件', '光芯片与光器件', '北京市', '北京市'],
+        ['乙公司', '算力芯片与核心硬件', 'PCB与载板', '上海市', '上海市'],
+        ['丙公司', '算力芯片与核心硬件', '先进封装与测试', '广东省', '深圳市'],
+        ['丁公司', '算力芯片与核心硬件', 'AI芯片与加速卡', '江苏省', '苏州市'],
+        ['戊公司', '算力设备与网络', '电源与铜连接', '浙江省', '杭州市'],
+        ['己公司', '算力设备与网络', 'AI服务器整机', '安徽省', '合肥市'],
+        ['庚公司', '算力设备与网络', '光模块与CPO', '四川省', '成都市'],
+      ]),
+    ],
+    '算力产业',
+  );
+  const merged = mergeAtlasPayloads([companyPart, skeletonPart], '算力产业', [
+    '算力_企业信息表.xlsx',
+    '算力_产业链骨架_20261201.xlsx',
+  ]);
+  assert.deepEqual(merged.data.atlasPalette[0].sectors, [
+    'AI芯片与加速卡',
+    'PCB与载板',
+    '先进封装与测试',
+    '光芯片与光器件',
+  ]);
+  assert.deepEqual(
+    merged.data.atlasPalette[1].sectors,
+    ['光模块与CPO', 'AI服务器整机', '电源与铜连接'],
+    '「电源与铜连接」对上骨架表的「电源与供配电」，按序号排到最后',
+  );
+  assert.deepEqual(merged.data.atlasPalette[0].atlas.sectors, merged.data.atlasPalette[0].sectors);
+  assert.deepEqual(merged.data.chainSectors, skeletonPart.chainSectors);
 });
 
 test('多文件合并：企业去重 + 关系只保留两端在链（与整批解析口径一致）', () => {
@@ -928,6 +1164,25 @@ test('项目信息表与企业信息表合并：多个项目按开始时间倒�
   assert.equal(merged.data.counts.projectEventCount, 4);
 });
 
+test('项目信息表：日期单元格（1/17/24 这类短日期）归一为 ISO', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      ['工商全称', '统一社会信用代码', '项目类型', '项目名称', '项目开始时间（关键时间）', '备注'],
+      ['戊公司', '', '国家级', '某储能示范项目', new Date(Date.UTC(2024, 0, 17)), ''],
+    ]),
+    'Sheet1',
+  );
+  const parsed = parseAtlasUploads(
+    [{ name: '储能_项目信息表_20261204.xlsx', buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }) }],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const event = parsed.data.projectEvents[0];
+  assert.equal(event.startedAt, '2024-01-17', '日期单元格不能原样显示成 1/17/24');
+});
+
 test('企业信息表「上市」列：是 / 否 与其他写法统一归一为上市标记', () => {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(
@@ -1003,6 +1258,97 @@ test('企业营销信息表：解析为营销记录并挂到企业（含中收�
   assert.equal(first.feeLevel, 'D');
 });
 
+test('企业营销信息表：营销中 / 有存款 / 有贷款 / 存款档位 / 重点结算产品类型 都能识别', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '序号',
+        '企业名称',
+        '统一社会信用代码',
+        '营销中',
+        '已开户',
+        '有存款',
+        '存款档位',
+        '有贷款',
+        '贷款档位',
+        '重点结算产品类型',
+      ],
+      [
+        '1',
+        '中兴通讯股份有限公司',
+        '9144030027939873X7',
+        '是',
+        '是',
+        '是',
+        'C',
+        '是',
+        'B',
+        '云跨行',
+      ],
+      [
+        '2',
+        '武汉长江计算科技有限公司',
+        '91420100MA49G4LC2U',
+        '是',
+        '是',
+        '是',
+        'B',
+        '否',
+        '',
+        '无',
+      ],
+    ]),
+    'Sheet1',
+  );
+  const parsed = parseAtlasUploads(
+    [
+      {
+        name: '算力_企业营销信息表_20261201.xlsx',
+        buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  assert.equal(parsed.data.marketingRecords.length, 2);
+  assert.match(parsed.recognized[0], /企业营销信息表/);
+  const [first, second] = parsed.data.marketingRecords;
+  assert.equal(first.marketed, true, '「营销中」等同已营销');
+  assert.equal(first.deposit, true, '「有存款」等同已存款');
+  assert.equal(first.depositLevel, 'C', '「存款档位」等同存款级别');
+  assert.equal(first.loan, true, '「有贷款」等同已贷款');
+  assert.equal(first.loanLevel, 'B', '「贷款档位」等同贷款级别');
+  assert.equal(first.settlement, true, '「重点结算产品类型」填了产品即视为已结算');
+  assert.equal(second.loan, false);
+  assert.equal(second.settlement, false, '「无」视为未结算');
+
+  const part = parseAtlasUploads(
+    [
+      companyUpload([
+        ['中兴通讯股份有限公司', '算力设备与网络', '交换机与网络设备', '广东省', '深圳市'],
+        ['武汉长江计算科技有限公司', '算力设备与网络', 'AI服务器整机', '湖北省', '武汉市'],
+      ]),
+    ],
+    '算力产业',
+  );
+  const merged = mergeAtlasPayloads([part, parsed], '算力产业', [
+    '算力_企业信息表.xlsx',
+    '算力_企业营销信息表_20261201.xlsx',
+  ]);
+  const byName = new Map(merged.data.companies.map((company) => [company.name, company]));
+  assert.equal(byName.get('中兴通讯股份有限公司').marketing.status, 'settlement');
+  assert.deepEqual(byName.get('中兴通讯股份有限公司').marketing.statuses, [
+    'settlement',
+    'loan',
+    'deposit',
+    'account',
+    'marketing',
+  ]);
+  assert.equal(byName.get('武汉长江计算科技有限公司').marketing.status, 'deposit');
+});
+
 test('营销记录与企业信息表合并：按信用代码挂 marketing 状态，中收为最高档', () => {
   const companyBook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(
@@ -1076,6 +1422,52 @@ test('营销记录与企业信息表合并：按信用代码挂 marketing 状态
   assert.equal(byName.get('丙公司').marketing, undefined, '表里没有的企业不挂营销状态');
   assert.equal(merged.data.marketingRecords.length, 3, '链外记录保留在数据源');
   assert.equal(merged.data.counts.marketingCompanyCount, 2);
+});
+
+test('企业营销信息表：补上「有重点产品结算」列后自动解析成 settlement 档', () => {
+  const marketingBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    marketingBook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '已营销',
+        '已开户',
+        '已存款',
+        '已贷款',
+        '存在中收',
+        '有重点产品结算',
+        '重点产品结算级别',
+      ],
+      // 有结算 → 最高档 settlement
+      ['甲公司', '91310000AAAA1111X', '是', '是', '是', '是', '是', '是', 'B'],
+      // 明确写「否」→ 不达成
+      ['乙公司', '91310000BBBB2222Y', '是', '是', '否', '否', '否', '否', ''],
+      // 没有该列内容（空）→ 不达成，也不影响原有最高档
+      ['丙公司', '91310000CCCC3333Z', '是', '是', '否', '否', '是', '', ''],
+    ]),
+    '营销信息',
+  );
+  const parsed = parseAtlasUploads(
+    [
+      {
+        name: '企业营销信息表.xlsx',
+        buffer: XLSX.write(marketingBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const byName = new Map(parsed.data.marketingRecords.map((record) => [record.name, record]));
+  assert.equal(byName.get('甲公司').settlement, true);
+  assert.equal(byName.get('甲公司').settlementLevel, 'B');
+  assert.equal(byName.get('乙公司').settlement, false);
+  assert.equal(byName.get('丙公司').settlement, false);
+  // 记录挂到企业后的营销状态：甲公司 settlement 最高，丙公司回落到 fee
+  const states = parsed.data.marketingRecords.map((record) => buildMarketingState(record));
+  assert.equal(states[0].status, 'settlement');
+  assert.equal(states[2].status, 'fee');
 });
 
 test('企业资质列：7 个「（是/否）」列解析为 company.qualifications', () => {
@@ -1169,4 +1561,107 @@ test('企业资质列：全部为否时不写 qualifications 字段（控制落�
   );
   assert.equal(data.companies[0].qualifications, undefined);
   assert.equal(data.counts.qualifiedCompanyCount, 0);
+});
+
+// ---- 三级环节（集成电路专有）----
+
+function tertiaryCompanyUpload(rows) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '一级环节', '二级环节', '三级环节', '省', '市'],
+      ...rows,
+    ]),
+    '企业信息',
+  );
+  return {
+    name: '集成电路_企业信息表.xlsx',
+    buffer: XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }),
+  };
+}
+
+function tertiarySkeletonUpload(rows) {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([['行业', '序号', '一级环节', '二级环节', '三级环节'], ...rows]),
+    'Sheet1',
+  );
+  return {
+    name: '集成电路_产业链骨架.xlsx',
+    buffer: XLSX.write(workbook, { bookType: 'xlsx', type: 'array' }),
+  };
+}
+
+test('三级环节：企业优先挂三级，没填三级的才回落到二级', () => {
+  const parsed = parseAtlasUploads(
+    [
+      tertiaryCompanyUpload([
+        ['甲企业', '集成电路设计', '数字电路芯片', '片上系统（SoC）', '上海市', '上海市'],
+        ['乙企业', '集成电路设计', '数字电路芯片', '', '上海市', '上海市'],
+        // 环节名本身带斜杠（配套/外围环节）：不能当成多值拆开。
+        ['丙企业', '集成电路材料', '配套/外围环节', '元器件/芯片分销', '广东省', '深圳市'],
+      ]),
+    ],
+    '集成电路',
+    { allowEmptyCompanies: true },
+  );
+  const byName = new Map(parsed.data.companies.map((company) => [company.name, company]));
+
+  const first = byName.get('甲企业');
+  assert.deepEqual(first.level2, ['数字电路芯片']);
+  assert.deepEqual(first.level3, ['片上系统（SoC）']);
+  assert.equal(first.sector, '片上系统（SoC）', '归属节点是三级环节');
+  assert.equal(first.secondarySector, '数字电路芯片', '二级环节单独保留');
+  assert.equal(first.classifications[0].secondary, '数字电路芯片');
+
+  const second = byName.get('乙企业');
+  assert.equal(second.level3, undefined);
+  assert.equal(second.sector, '数字电路芯片', '没有三级环节时挂到二级');
+
+  const third = byName.get('丙企业');
+  assert.deepEqual(third.level2, ['配套/外围环节'], '环节名里的斜杠不是分隔符');
+  assert.equal(third.sector, '元器件/芯片分销');
+
+  const group = parsed.data.atlasPalette.find((item) => item.label === '集成电路设计');
+  assert.deepEqual(group.tertiarySectors, ['片上系统（SoC）']);
+  assert.equal(group.sectorParents['片上系统（SoC）'], '数字电路芯片');
+});
+
+test('骨架表三级环节：图谱按「二级分组 → 三级节点」展开', () => {
+  const parsed = parseAtlasUploads(
+    [
+      tertiarySkeletonUpload([
+        ['集成电路', '1', '集成电路设计', '数字电路芯片', '片上系统（SoC）'],
+        ['集成电路', '2', '集成电路设计', '数字电路芯片', '专用集成电路（ASIC）'],
+        ['集成电路', '3', '集成电路设计', '模拟电路芯片', '电源管理类-非驱动IC'],
+      ]),
+      tertiaryCompanyUpload([
+        ['甲企业', '集成电路设计', '数字电路芯片', '片上系统（SoC）', '上海市', '上海市'],
+        ['乙企业', '集成电路设计', '数字电路芯片', '专用集成电路（ASIC）', '江苏省', '南京市'],
+        ['丙企业', '集成电路设计', '模拟电路芯片', '电源管理类-非驱动IC', '广东省', '深圳市'],
+        // 没有三级环节：直接挂在二级节点下。
+        ['丁企业', '集成电路设计', '模拟电路芯片', '', '广东省', '深圳市'],
+      ]),
+    ],
+    '集成电路',
+    { allowEmptyCompanies: true },
+  );
+  const model = buildIndustryAtlasModel(parsed.data, '集成电路');
+  assert.equal(model.hasTertiary, true);
+  assert.equal(model.sectorCount, 2, '二级环节去重数量');
+
+  const nodes = model.tertiary;
+  const soc = nodes.find((node) => node.label === '片上系统（SoC）');
+  assert.equal(soc.tertiaryLabel, '片上系统（SoC）');
+  assert.equal(soc.secondaryLabel, '数字电路芯片', '三级节点记住自己的二级父环节');
+  assert.equal(soc.primaryLabel, '集成电路设计');
+  assert.equal(soc.count, 1);
+
+  // 没有三级环节的企业落在二级节点上：secondaryLabel 为空，图谱里归到「未细分」组。
+  const secondaryNode = nodes.find((node) => node.label === '模拟电路芯片');
+  assert.equal(secondaryNode.tertiaryLabel, '');
+  assert.equal(secondaryNode.secondaryLabel, '');
+  assert.equal(secondaryNode.count, 1);
 });
