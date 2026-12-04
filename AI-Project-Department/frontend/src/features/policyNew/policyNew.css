@@ -46,7 +46,6 @@
 }
 .pn-title-lockup span { display: block; color: #8297a4; letter-spacing: .16em; font-size: 9px; font-weight: 800; }
 .pn-title-lockup strong { display: block; font-size: 22px; letter-spacing: -.04em; color: var(--pn-ink); }
-.pn-toolbar-meta { color: var(--pn-muted); font-size: 12px; }
 
 .pn-canvas-eyebrow {
   color: #8297a4; font-family: 'DIN Alternate', 'Avenir Next', sans-serif;

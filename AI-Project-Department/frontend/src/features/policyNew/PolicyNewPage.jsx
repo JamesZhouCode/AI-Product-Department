@@ -193,9 +193,6 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
           <span className="pn-canvas-eyebrow">POLICY LIBRARY</span>
           <strong>政策分析</strong>
         </div>
-        <div className="pn-toolbar-meta">
-          储能 · 算力 · 集成电路 · 授信视角解读 · 原文可回溯
-        </div>
       </header>
 
       <div className="pn-canvas">
