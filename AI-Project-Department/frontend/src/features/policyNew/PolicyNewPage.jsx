@@ -16,8 +16,18 @@ const CHAIN_BY_INDUSTRY = {
 };
 const PAGE_SIZE = 10;
 
+// 组内排序：国家总纲（十五五纲要）置顶，其余按年份由新到旧；同年保持稳定。
+const FIVE_YEAR_PLAN = /国民经济和社会发展第十五个五年规划纲要/;
+const byRecency = (a, b) => {
+  const ap = FIVE_YEAR_PLAN.test(a.title || '') ? 1 : 0;
+  const bp = FIVE_YEAR_PLAN.test(b.title || '') ? 1 : 0;
+  if (ap !== bp) return bp - ap;
+  return (Number(b.year) || 0) - (Number(a.year) || 0);
+};
+
 // 原文路径统一在这里拼，后续换后端只改这一处。
-const pdfUrl = (name) => publicPath(`policies/${encodeURIComponent(name)}`);
+// 按赛道分子目录后路径形如「储能/xxx.pdf」，需逐段编码，不能把分隔符 / 编成 %2F。
+const pdfUrl = (name) => publicPath(`policies/${name.split('/').map(encodeURIComponent).join('/')}`);
 
 function Chip({ children, tone = '' }) {
   return <span className={`pn-chip ${tone}`}>{children}</span>;
@@ -178,7 +188,7 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
   }, [chainPolicies, level, nature, usage, province, keyword]);
 
   const grouped = LEVELS
-    .map((l) => ({ ...l, items: filtered.filter((p) => p.level === l.key), onOpen: setSelected }))
+    .map((l) => ({ ...l, items: filtered.filter((p) => p.level === l.key).sort(byRecency), onOpen: setSelected }))
     .filter((g) => g.items.length);
 
   const resetFilters = () => {
