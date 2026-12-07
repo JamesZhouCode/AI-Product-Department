@@ -26,7 +26,7 @@ const byRecency = (a, b) => {
 };
 
 // 原文路径统一在这里拼，后续换后端只改这一处。
-// 按赛道分子目录后路径形如「储能/xxx.pdf」，需逐段编码，不能把分隔符 / 编成 %2F。
+// 按赛道分子目录后路径形如「storage/xxx.pdf」，需逐段编码，不能把分隔符 / 编成 %2F。
 const pdfUrl = (name) => publicPath(`policies/${name.split('/').map(encodeURIComponent).join('/')}`);
 
 function Chip({ children, tone = '' }) {
