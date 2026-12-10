@@ -7,8 +7,12 @@
   GET    /api/atlas/data?industry=        合并后的数据源（后上传者覆盖先上传者）
   GET    /api/atlas/files?industry=       文件清单
   GET    /api/atlas/file/<id>/content     下载 Excel 原件
-  DELETE /api/atlas/file/<id>             删除单个文件（其企业/关系/详情同时消失）
-  DELETE /api/atlas/group?industry=       清空某产业组全部上传数据（恢复默认数据源）
+  DELETE /api/atlas/file/<id>             删除单个文件（整行归档进回收站，可恢复）
+  DELETE /api/atlas/group?industry=       清空某产业组全部上传数据（同样归档进回收站）
+  GET    /api/atlas/trash?industry=       回收站列表（最近删除的文件）
+  POST   /api/atlas/trash/<id>/restore    从回收站恢复某份文件
+  DELETE /api/atlas/trash/<id>            彻底删除回收站里的一条记录
+  DELETE /api/atlas/trash?industry=       清空某产业组的回收站
 
 启动：python agent/service.py（默认 127.0.0.1:8787）
 """
@@ -27,8 +31,14 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from atlas_store import AtlasStore, normalize_group, utc_now  # noqa: E402
+from atlas_store import (  # noqa: E402
+    TRASH_RETENTION_DAYS,
+    AtlasStore,
+    normalize_group,
+    utc_now,
+)
 from finreport_store import FinReportStore, normalize_chain_code  # noqa: E402
+from static_site import StaticSite  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
@@ -39,6 +49,13 @@ MAX_BODY = 512 * 1024 * 1024
 # 设置后上传/删除需带 X-Atlas-Token；默认内网演示不校验。
 TOKEN = os.environ.get("ATLAS_TOKEN") or ""
 
+# 前端静态目录：容器内为 /app/dist；本地未显式指定时自动取 frontend/dist（存在则顺带托管）
+STATIC_ROOT = os.environ.get("STATIC_ROOT") or ""
+if not STATIC_ROOT:
+    _candidate = BASE_DIR.parent / "frontend" / "dist"
+    STATIC_ROOT = str(_candidate) if (_candidate / "index.html").is_file() else ""
+STATIC_SITE = StaticSite(STATIC_ROOT) if STATIC_ROOT else None
+
 # /api/health 返回的产业组标签（code 即 industryGroupFor 的三个组 id）。
 INDUSTRY_LABELS = {
     "integrated-circuit": "集成电路",
@@ -47,6 +64,7 @@ INDUSTRY_LABELS = {
 }
 
 _FILE_ID_RE = re.compile(r"^/api/atlas/file/(\d+)(/data|/content)?$")
+_TRASH_ID_RE = re.compile(r"^/api/atlas/trash/(\d+)(/restore)?$")
 _FINREPORT_COMP_RE = re.compile(r"^/api/finreport/companies/([^/]+)(/checks)?$")
 _FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
 
@@ -141,6 +159,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_files(params)
             if path == "/api/atlas/offchain-relations":
                 return self._handle_offchain_relations(params)
+            if path == "/api/atlas/trash":
+                return self._handle_trash_list(params)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/content":
                 return self._handle_file_content(int(match.group(1)))
@@ -162,10 +182,25 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 if fr_comp.group(2) == "/checks":
                     return self._handle_finreport_checks(code, params)
                 return self._handle_finreport_company(code, params)
+            # 非 /api 路径交给静态前端（Range 分片、gzip、ETag 由 StaticSite 处理）
+            if (
+                not path.startswith("/api/")
+                and STATIC_SITE is not None
+                and STATIC_SITE.serve(self, path)
+            ):
+                return None
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001 —— 统一兜底返回 JSON 错误
             traceback.print_exc()
             return self._send_json(500, {"error": str(failure)})
+
+    def do_HEAD(self):
+        path, _ = self._query()
+        if not path.startswith("/api/") and STATIC_SITE is not None and STATIC_SITE.serve(self, path):
+            return None
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def do_PUT(self):
         path, params = self._query()
@@ -185,6 +220,9 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/data":
                 return self._handle_payload(int(match.group(1)))
+            trash = _TRASH_ID_RE.match(path)
+            if trash and trash.group(2) == "/restore":
+                return self._handle_trash_restore(int(trash.group(1)))
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001
             traceback.print_exc()
@@ -195,6 +233,11 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/atlas/group":
                 return self._handle_delete_group(params)
+            if path == "/api/atlas/trash":
+                return self._handle_trash_purge_all(params)
+            trash = _TRASH_ID_RE.match(path)
+            if trash and not trash.group(2):
+                return self._handle_trash_purge(int(trash.group(1)))
             match = _FILE_ID_RE.match(path)
             if match and not match.group(2):
                 return self._handle_delete(int(match.group(1)))
@@ -335,7 +378,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._check_token():
             return None
         group = self.store.file_group(file_id)
-        if not group or not self.store.delete_file(file_id):
+        archived = self.store.delete_file(file_id) if group else None
+        if not archived:
             return self._send_json(404, {"error": f"文件 {file_id} 不存在"})
         merged = self.store.read_merged(group)
         files = (merged or {}).get("files") or []
@@ -345,10 +389,14 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             {
                 "deleted": True,
                 "fileId": file_id,
+                "trashId": archived["trashId"],
+                "fileName": archived["fileName"],
                 "industryId": group,
                 "remainingFiles": len(files),
                 "companyCount": len(companies),
                 "cleared": bool((merged or {}).get("cleared")),
+                "restorable": True,
+                "message": "已移入回收站，可在「最近删除」里恢复",
             },
         )
 
@@ -359,7 +407,73 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not industry:
             return self._send_json(400, {"error": "缺少 industry 参数"})
         deleted = self.store.delete_group(industry)
-        return self._send_json(200, {"deleted": deleted, "industryId": normalize_group(industry)})
+        return self._send_json(
+            200,
+            {
+                "deleted": deleted,
+                "industryId": normalize_group(industry),
+                "restorable": True,
+                "message": f"已移入回收站 {deleted} 份文件，可在「最近删除」里恢复",
+            },
+        )
+
+    # ---- 回收站 -----------------------------------------------------------
+
+    def _handle_trash_list(self, params):
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        group = normalize_group(industry)
+        items = self.store.list_deleted(group)
+        return self._send_json(
+            200,
+            {
+                "industryId": group,
+                "retentionDays": TRASH_RETENTION_DAYS,
+                "files": items,
+                "count": len(items),
+            },
+        )
+
+    def _handle_trash_restore(self, trash_id):
+        if not self._check_token():
+            return None
+        restored = self.store.restore_file(trash_id)
+        if not restored:
+            return self._send_json(404, {"error": f"回收站记录 {trash_id} 不存在"})
+        merged = self.store.read_merged(restored["industryGroup"])
+        companies = ((merged or {}).get("data") or {}).get("companies") or []
+        return self._send_json(
+            200,
+            {
+                "restored": True,
+                "fileId": restored["fileId"],
+                "fileName": restored["fileName"],
+                "industryId": restored["industryGroup"],
+                "overwrote": restored["overwrote"],
+                "companyCount": len(companies),
+                "remainingFiles": len((merged or {}).get("files") or []),
+            },
+        )
+
+    def _handle_trash_purge(self, trash_id):
+        if not self._check_token():
+            return None
+        if not self.store.purge_deleted(trash_id):
+            return self._send_json(404, {"error": f"回收站记录 {trash_id} 不存在"})
+        return self._send_json(200, {"purged": True, "trashId": trash_id})
+
+    def _handle_trash_purge_all(self, params):
+        if not self._check_token():
+            return None
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        purged = self.store.purge_all_deleted(industry)
+        return self._send_json(
+            200,
+            {"purged": purged, "industryId": normalize_group(industry)},
+        )
 
 
     # ---- 财报 SQLite 处理器 -----------------------------------------------
@@ -623,6 +737,35 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         )
 
 
+def _runtime_banner() -> str:
+    """打印运行时版本与 SQLite 兼容性结论，便于在旧环境部署时快速定位问题。"""
+    import sqlite3
+
+    ver = sqlite3.sqlite_version_info
+    notes: list[str] = []
+    if ver < (3, 24, 0):
+        notes.append("⚠ SQLite < 3.24：UPSERT 不可用，财报导入会失败，请升级")
+    elif ver < (3, 25, 0):
+        notes.append("SQLite 3.24：窗口函数不可用，已走 Python 侧排名兼容路径")
+    if ver < (3, 27, 0):
+        notes.append("SQLite < 3.27：VACUUM INTO 不可用，快照脚本自动降级为 backup API")
+
+    fts = "可用"
+    try:
+        probe = sqlite3.connect(":memory:")
+        probe.execute("CREATE VIRTUAL TABLE _fts_probe USING fts5(x)")
+        probe.close()
+    except Exception:  # noqa: BLE001 —— 仅探测，失败即代表未编译 FTS5
+        fts = "⚠ 不可用（财报企业名搜索会报错，需带 FTS5 的 libsqlite3）"
+
+    lines = [
+        f"  python       : {sys.version.split()[0]}",
+        f"  sqlite       : {sqlite3.sqlite_version}（FTS5 {fts}）",
+    ]
+    lines.extend(f"  compat       : {note}" for note in notes)
+    return "\n".join(lines)
+
+
 def serve():
     store = AtlasStore(DB_PATH)
     fr_store = FinReportStore(FINREPORT_DB_PATH)
@@ -633,7 +776,8 @@ def serve():
     print(
         f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"
         f"  atlas db     : {DB_PATH}\n"
-        f"  finreport db : {FINREPORT_DB_PATH}"
+        f"  finreport db : {FINREPORT_DB_PATH}\n"
+        f"{_runtime_banner()}"
     )
     try:
         server.serve_forever()

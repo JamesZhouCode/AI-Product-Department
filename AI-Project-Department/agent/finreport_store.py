@@ -351,6 +351,22 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def cover_sort_key(item: tuple[Any, int, str]) -> tuple[int, float, int]:
+    """复刻 SQL 的 `ORDER BY (revenue IS NULL) ASC, revenue DESC, company_id ASC`。
+
+    SQLite 3.24 没有窗口函数（ROW_NUMBER/OVER 需 3.25+），环节覆盖度排名改在
+    Python 侧完成，这里保持与原 ORDER BY 完全一致的排序语义：
+    有营收的排前面 → 营收高的在前 → 并列按 company_id 升序。
+    """
+    revenue, company_id, _name = item
+    if revenue is None:
+        return (1, 0.0, company_id)
+    try:
+        return (0, -float(revenue), company_id)
+    except (TypeError, ValueError):
+        return (0, 0.0, company_id)
+
+
 def normalize_chain_code(value: str) -> str:
     text = str(value or "").strip().lower()
     for ch in ("（", "）", "(", ")", " ", "·", "_", "—", "-"):
@@ -1851,63 +1867,43 @@ class FinReportStore:
             cc_filters.append("cc.is_primary = 1")
         cc_where = ("WHERE " + " AND ".join(cc_filters)) if cc_filters else ""
 
-        l1_cover_rows = conn.execute(
+        # 兼容 SQLite 3.24：原实现用 ROW_NUMBER()/COUNT(*) OVER (PARTITION BY ...)，
+        # 窗口函数要 3.25 才有。这里只取一次明细（fr_company_chain 千级行），
+        # 在 Python 侧完成「按环节分组 + 每组取营收前 2」，语义与原窗口查询一致。
+        cover_rows = conn.execute(
             f"""
-            WITH ranked AS (
-              SELECT cc.chain_code, cc.level1_segment, c.short_name,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY cc.chain_code, cc.level1_segment
-                       ORDER BY (k.revenue IS NULL) ASC, k.revenue DESC, c.company_id ASC
-                     ) AS rn,
-                     COUNT(*) OVER (PARTITION BY cc.chain_code, cc.level1_segment) AS covered_cnt
-              FROM fr_company_chain cc
-              JOIN fr_company c ON c.company_id = cc.company_id
-              LEFT JOIN fr_company_period_kpi k
-                ON k.company_id = cc.company_id AND k.period_code = ? AND k.period_type = 'FY'
-              {cc_where}
-            )
-            SELECT chain_code, level1_segment, short_name, covered_cnt
-            FROM ranked
-            WHERE rn <= 2
-            ORDER BY chain_code, level1_segment, rn
+            SELECT cc.chain_code, cc.level1_segment, cc.level2_segment,
+                   c.short_name, c.company_id, k.revenue
+            FROM fr_company_chain cc
+            JOIN fr_company c ON c.company_id = cc.company_id
+            LEFT JOIN fr_company_period_kpi k
+              ON k.company_id = cc.company_id AND k.period_code = ? AND k.period_type = 'FY'
+            {cc_where}
             """,
             cc_params,
         ).fetchall()
 
-        l2_cover_rows = conn.execute(
-            f"""
-            WITH ranked AS (
-              SELECT cc.chain_code, cc.level1_segment, cc.level2_segment, c.short_name,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY cc.chain_code, cc.level1_segment, cc.level2_segment
-                       ORDER BY (k.revenue IS NULL) ASC, k.revenue DESC, c.company_id ASC
-                     ) AS rn,
-                     COUNT(*) OVER (PARTITION BY cc.chain_code, cc.level1_segment, cc.level2_segment) AS covered_cnt
-              FROM fr_company_chain cc
-              JOIN fr_company c ON c.company_id = cc.company_id
-              LEFT JOIN fr_company_period_kpi k
-                ON k.company_id = cc.company_id AND k.period_code = ? AND k.period_type = 'FY'
-              {cc_where}
-            )
-            SELECT chain_code, level1_segment, level2_segment, short_name, covered_cnt
-            FROM ranked
-            WHERE rn <= 2 AND level2_segment <> ''
-            ORDER BY chain_code, level1_segment, level2_segment, rn
-            """,
-            cc_params,
-        ).fetchall()
+        def rank_cover(part_keys: tuple[str, ...]) -> dict[tuple[str, ...], dict[str, Any]]:
+            buckets: dict[tuple[str, ...], list[tuple[Any, int, str]]] = {}
+            for r in cover_rows:
+                key = tuple(r[k] for k in part_keys)
+                buckets.setdefault(key, []).append((r["revenue"], r["company_id"], r["short_name"]))
+            ranked: dict[tuple[str, ...], dict[str, Any]] = {}
+            for key, items in buckets.items():
+                items.sort(key=cover_sort_key)
+                ranked[key] = {
+                    "coveredCount": len(items),
+                    "previewNames": [it[2] for it in items[:2]],
+                }
+            return ranked
 
-        l1_cov: dict[tuple[str, str], dict[str, Any]] = {}
-        for r in l1_cover_rows:
-            key = (r["chain_code"], r["level1_segment"])
-            entry = l1_cov.setdefault(key, {"coveredCount": r["covered_cnt"], "previewNames": []})
-            entry["previewNames"].append(r["short_name"])
-
-        l2_cov: dict[tuple[str, str, str], dict[str, Any]] = {}
-        for r in l2_cover_rows:
-            key = (r["chain_code"], r["level1_segment"], r["level2_segment"])
-            entry = l2_cov.setdefault(key, {"coveredCount": r["covered_cnt"], "previewNames": []})
-            entry["previewNames"].append(r["short_name"])
+        l1_cov = rank_cover(("chain_code", "level1_segment"))
+        # 二级环节：level2_segment 为空的自成一组，原查询用 <> '' 把它整组排除
+        l2_cov = {
+            key: val
+            for key, val in rank_cover(("chain_code", "level1_segment", "level2_segment")).items()
+            if key[2] != ""
+        }
 
         children_by_l1: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for sub in sub_rows:

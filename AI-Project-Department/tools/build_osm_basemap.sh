@@ -65,12 +65,16 @@ if [[ "${SKIP_DOWNLOAD:-0}" != "1" ]]; then
 fi
 
 # ---------- 3. 切片 ----------
-log "Planetiler 切片（z0-z14，8 核约 1-2 小时）"
+# 只切到 z12：前端唯一消费的 OSM 图层是 landcover/water/waterway/
+# transportation/transportation_name，z13-14 的体积几乎全花在 building、
+# housenumber、poi 上，而前端不渲染建筑/POI。z0-z14 为 3.9GB，z0-z12 为 1.1GB，
+# 省下约 72% 体积；z12 以上由 MapLibre 自动 overzoom，道路与注记仍然连续。
+log "Planetiler 切片（z0-z12，8 核约 20-40 分钟）"
 rm -f china-osm.pmtiles
 java -Xmx10g -jar planetiler.jar \
   --osm-path=china-latest.osm.pbf \
   --output=china-osm.pmtiles \
-  --maxzoom=14 \
+  --maxzoom=12 \
   --force \
   --storage=mmap \
   --tmpdir=tmp
