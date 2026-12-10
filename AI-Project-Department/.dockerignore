@@ -1,0 +1,25 @@
+# 构建上下文裁剪：只保留 agent 代码与 frontend/dist
+.git
+.gitignore
+**/node_modules
+frontend/dist-*
+frontend/public
+frontend/src
+frontend/scripts
+frontend/test
+frontend/docs
+frontend/outputs
+frontend/node_modules
+agent/data
+agent/tests
+agent/__pycache__
+**/__pycache__
+**/*.pyc
+tools
+outputs
+docs
+.workbuddy
+dist-docker
+*.zip
+*.tar.gz
+*.tar

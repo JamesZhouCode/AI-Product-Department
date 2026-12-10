@@ -1,0 +1,30 @@
+services:
+  atlas:
+    image: atlas-chain:20261208
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      platforms:
+        - linux/amd64
+    container_name: atlas-chain
+    restart: unless-stopped
+    ports:
+      - "8080:8080"        # 服务器上按需改成 80:8080
+    environment:
+      TZ: Asia/Shanghai
+      # 公网部署务必设置；内网演示可留空（为空即不校验上传/删除）
+      ATLAS_TOKEN: ${ATLAS_TOKEN:-}
+    volumes:
+      # 数据库目录：atlas.db / finreport.db 落在这里，容器重建不丢
+      - ./data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request;json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=4))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
