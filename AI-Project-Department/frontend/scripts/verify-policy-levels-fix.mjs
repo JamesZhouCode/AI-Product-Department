@@ -51,7 +51,7 @@ const ic = results['集成电路'];
 
 assert('进入政策分析页', storage.groups.length > 0);
 assert('储能保留 02 区域监管细则', storage.groups.some((g) => g.includes('区域监管细则')));
-assert('算力无 02 区域监管细则', !compute.groups.some((g) => g.includes('区域监管细则')));
+assert('算力有 02 区域监管细则（C26 复用长三角创新联合体规则）', compute.groups.some((g) => g.includes('区域监管细则')));
 assert('集成电路有 02 区域监管细则（R04）', ic.groups.some((g) => g.includes('区域监管细则')));
 
 const icTitles = ic.cards.map((c) => c.title);
@@ -70,6 +70,19 @@ for (const g of icGroups) {
   }
   if (g.head?.includes('区域监管')) {
     assert('长三角创新联合体指引在集成电路 02 组', g.titles.some((t) => t.includes('创新联合体')));
+  }
+}
+
+// 算力 02 层内核对 C26
+await page.locator('select').first().selectOption({ label: '算力产业' }).catch(() => {});
+await page.waitForTimeout(600);
+const calcGroups = await page.evaluate(() => [...document.querySelectorAll('.pn-level-group')].map((g) => ({
+  head: g.querySelector('.pn-level-head > b')?.textContent.trim(),
+  titles: [...g.querySelectorAll('.pn-policy-main b')].map((e) => e.textContent.trim()),
+})));
+for (const g of calcGroups) {
+  if (g.head?.includes('区域监管')) {
+    assert('长三角创新联合体指引在算力 02 组（C26）', g.titles.some((t) => t.includes('创新联合体')));
   }
 }
 

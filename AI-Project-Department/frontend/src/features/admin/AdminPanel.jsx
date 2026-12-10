@@ -39,6 +39,15 @@ import {
 } from './atlasBackend';
 import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
 import AdminFinReportTab from './AdminFinReportTab';
+import PolicyAdminPanel from '../policyNew/PolicyAdminPanel';
+
+// 顶层产业名 → 政策赛道（与政策页口径一致）。
+const POLICY_CHAIN_BY_INDUSTRY = {
+  '储能产业': '储能',
+  '电力装备（含储能）': '储能',
+  '算力产业': '算力',
+  '集成电路': '集成电路',
+};
 import './AdminPanel.css';
 
 const EXCEL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -702,7 +711,7 @@ export default function AdminPanel({
           <div>
             <span className="admin-eyebrow">ADMIN / 管理员数据中心</span>
             <h2>
-              {industry} · {section === 'finreport' ? '财报分析数据源' : '产业图谱数据源'}
+              {industry} · {section === 'finreport' ? '财报分析数据源' : section === 'policy' ? '政策库' : '产业图谱数据源'}
             </h2>
           </div>
           <button type="button" className="admin-close" aria-label="关闭管理面板" onClick={onClose}>
@@ -732,6 +741,16 @@ export default function AdminPanel({
             >
               财报分析数据
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'policy'}
+              className={`admin-tab ${section === 'policy' ? 'is-active' : ''}`}
+              data-testid="admin-tab-policy"
+              onClick={() => setSection('policy')}
+            >
+              政策库
+            </button>
           </nav>
         )}
 
@@ -759,6 +778,12 @@ export default function AdminPanel({
           </form>
         ) : section === 'finreport' ? (
           <AdminFinReportTab industry={industry} onFinReportChange={onFinReportChange} />
+        ) : section === 'policy' ? (
+          <PolicyAdminPanel
+            password={password}
+            chain={POLICY_CHAIN_BY_INDUSTRY[industry] || ''}
+            industry={industry}
+          />
         ) : (
           <div className="admin-body">
             <div className={`admin-source-state ${status ? 'is-custom' : ''}`}>

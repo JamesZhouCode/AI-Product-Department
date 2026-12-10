@@ -14,6 +14,15 @@
   DELETE /api/atlas/trash/<id>            彻底删除回收站里的一条记录
   DELETE /api/atlas/trash?industry=       清空某产业组的回收站
 
+政策库（独立 policy.db）：
+  GET    /api/policies?chain=             政策列表（按赛道），前端政策页数据源
+  GET    /api/policies/stats              政策库统计
+  GET    /api/policies/pdf?name=          下载政策原文 PDF（按文件名，同名去重）
+  POST   /api/policies                    新增/更新一条政策（JSON，需 token）
+  POST   /api/policies/batch              批量导入政策（JSON 数组，需 token）
+  PUT    /api/policies/pdf?name=          上传政策 PDF（raw body，需 token）
+  DELETE /api/policies/<id>?deletePdf=1   删除一条政策（默认保留 PDF，需 token）
+
 启动：python agent/service.py（默认 127.0.0.1:8787）
 """
 
@@ -47,10 +56,16 @@ from finreport_zip_importer import (  # noqa: E402
     get_upload_tmp_dir,
 )
 from static_site import StaticSite  # noqa: E402
+from policy_store import PolicyStore  # noqa: E402
+from policy_zip_importer import (  # noqa: E402
+    PolicyZipImportManager,
+    MAX_ZIP_UPLOAD_BYTES as POLICY_MAX_ZIP_UPLOAD_BYTES,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
 FINREPORT_DB_PATH = os.environ.get("FINREPORT_DB") or str(BASE_DIR / "data" / "finreport.db")
+POLICY_DB_PATH = os.environ.get("POLICY_DB") or str(BASE_DIR / "data" / "policy.db")
 HOST = os.environ.get("AGENT_HOST") or "127.0.0.1"
 PORT = int(os.environ.get("AGENT_PORT") or "8787")
 MAX_BODY = 512 * 1024 * 1024
@@ -76,6 +91,8 @@ _TRASH_ID_RE = re.compile(r"^/api/atlas/trash/(\d+)(/restore)?$")
 _FINREPORT_COMP_RE = re.compile(r"^/api/finreport/companies/([^/]+)(/checks)?$")
 _FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
 _FINREPORT_JOB_RE = re.compile(r"^/api/finreport/import/jobs/([A-Za-z0-9_-]+)$")
+_POLICY_ID_RE = re.compile(r"^/api/policies/([^/]+)$")
+_POLICY_JOB_RE = re.compile(r"^/api/policies/import/jobs/([A-Za-z0-9_-]+)$")
 
 
 class AtlasServiceHandler(BaseHTTPRequestHandler):
@@ -84,6 +101,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     store: AtlasStore = None  # 由 serve() 注入
     finreport_store: FinReportStore | None = None  # 由 serve() 注入
     finreport_importer: FinReportZipImportManager = FinReportZipImportManager()
+    policy_store: PolicyStore | None = None  # 由 serve() 注入
+    policy_importer: PolicyZipImportManager = PolicyZipImportManager()
 
     # ---- 基础工具 ---------------------------------------------------------
 
@@ -167,6 +186,16 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/health":
                 return self._handle_health()
+            # ---- 政策库（独立 policy.db） ----
+            if path == "/api/policies":
+                return self._handle_policy_list(params)
+            if path == "/api/policies/stats":
+                return self._handle_policy_stats()
+            if path == "/api/policies/pdf":
+                return self._handle_policy_pdf_download(params)
+            policy_job = _POLICY_JOB_RE.match(path)
+            if policy_job:
+                return self._handle_policy_import_job(policy_job.group(1))
             if path == "/api/atlas/data":
                 return self._handle_data(params)
             if path == "/api/atlas/files":
@@ -228,6 +257,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/atlas/file":
                 return self._handle_upload(params)
+            if path == "/api/policies/pdf":
+                return self._handle_policy_pdf_upload(params)
             if path == "/api/finreport/workbook":
                 return self._handle_finreport_upload(params)
             return self._send_json(404, {"error": f"未知路径 {path}"})
@@ -242,6 +273,12 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_finreport_zip_replace(params)
             if path == "/api/finreport/statement-averages":
                 return self._handle_finreport_statement_averages(params, is_post=True)
+            if path == "/api/policies":
+                return self._handle_policy_save(single=True)
+            if path == "/api/policies/batch":
+                return self._handle_policy_save(single=False)
+            if path == "/api/policies/import/zip":
+                return self._handle_policy_zip_replace(params)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/data":
                 return self._handle_payload(int(match.group(1)))
@@ -256,6 +293,11 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     def do_DELETE(self):
         path, params = self._query()
         try:
+            if path == "/api/policies/all":
+                return self._handle_policy_clear_all(params)
+            match_policy = _POLICY_ID_RE.match(path)
+            if match_policy:
+                return self._handle_policy_delete(unquote(match_policy.group(1)), params)
             if path == "/api/atlas/group":
                 return self._handle_delete_group(params)
             if path == "/api/atlas/trash":
@@ -303,6 +345,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 "periods": fr_stats["periods"],
                 "chains": len(fr_stats["chains"]),
             }
+        if self.policy_store is not None:
+            payload["policies"] = self.policy_store.stats()
         return self._send_json(200, payload)
 
     def _handle_upload(self, params):
@@ -502,6 +546,187 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             {"purged": purged, "industryId": normalize_group(industry)},
         )
 
+
+    # ---- 政策库 SQLite 处理器 ---------------------------------------------
+
+    def _require_policy(self):
+        if self.policy_store is None:
+            self._send_json(503, {"error": "政策数据库服务未初始化"})
+            return False
+        return True
+
+    def _handle_policy_list(self, params):
+        if not self._require_policy():
+            return None
+        chain = unquote(params.get("chain") or "").strip()
+        policies = self.policy_store.list_policies(chain)
+        return self._send_json(200, {"policies": policies, "total": len(policies)})
+
+    def _handle_policy_stats(self):
+        if not self._require_policy():
+            return None
+        return self._send_json(200, self.policy_store.stats())
+
+    def _handle_policy_pdf_download(self, params):
+        if not self._require_policy():
+            return None
+        name = unquote(params.get("name") or "").strip().replace("\\", "/")
+        record = self.policy_store.read_pdf(name)
+        if not record:
+            return self._send_json(404, {"error": f"未找到政策原文：{name}"})
+        content, size = record
+        # PDF 用 inline 展示（PdfViewer 走 fetch + blob），下载由前端另存。
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _handle_policy_pdf_upload(self, params):
+        if not self._check_token() or not self._require_policy():
+            return None
+        name = unquote(params.get("name") or "").strip().replace("\\", "/")
+        body = self._read_body()
+        if not body or not body.startswith(b"%PDF"):
+            return self._send_json(400, {"error": "上传内容不是有效 PDF（缺少 %PDF 文件头）"})
+        try:
+            res = self.policy_store.put_pdf(name, body)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        return self._send_json(200, {"saved": True, **res, "message": "PDF 已入库"})
+
+    def _handle_policy_save(self, single: bool):
+        if not self._check_token() or not self._require_policy():
+            return None
+        body = self._read_body()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as failure:
+            return self._send_json(400, {"error": f"请求体不是合法 JSON：{failure}"})
+        if single:
+            if not isinstance(payload, dict):
+                return self._send_json(400, {"error": "单条导入需要 JSON 对象"})
+            try:
+                saved = self.policy_store.upsert_policy(payload)
+            except ValueError as exc:
+                return self._send_json(400, {"error": str(exc)})
+            return self._send_json(200, {"saved": True, "id": saved["id"], "message": "政策已保存"})
+        if not isinstance(payload, list):
+            return self._send_json(400, {"error": "批量导入需要 JSON 数组"})
+        try:
+            res = self.policy_store.upsert_many(payload)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        return self._send_json(200, {"saved": True, **res, "message": "批量导入完成"})
+
+    def _handle_policy_delete(self, policy_id, params):
+        if not self._check_token() or not self._require_policy():
+            return None
+        policy = self.policy_store.get_policy(policy_id)
+        if not policy:
+            return self._send_json(404, {"error": f"政策 {policy_id} 不存在"})
+        pdf_name = str(policy.get("pdf") or "")
+        delete_pdf = str(params.get("deletePdf") or "").lower() in ("1", "true", "yes")
+        if not self.policy_store.delete_policy(policy_id):
+            return self._send_json(500, {"error": "删除政策失败"})
+        pdf_deleted = False
+        if delete_pdf and pdf_name and self.policy_store.pdf_references(pdf_name) == 0:
+            pdf_deleted = self.policy_store.delete_pdf(pdf_name)
+        return self._send_json(
+            200,
+            {
+                "deleted": True,
+                "id": policy_id,
+                "pdfDeleted": pdf_deleted,
+                "message": "政策已删除" + ("，原文一并删除" if pdf_deleted else "，原文保留"),
+            },
+        )
+
+    def _handle_policy_clear_all(self, params):
+        """清空政策库全部政策与 PDF；需口令 + confirm=clear 双重确认。"""
+        if not self._check_token() or not self._require_policy():
+            return None
+        if str(params.get("confirm") or "").lower() != "clear":
+            return self._send_json(
+                400,
+                {"error": "危险操作：请带 confirm=clear 参数确认清空（不可恢复）"},
+            )
+        removed = self.policy_store.clear_all()
+        return self._send_json(
+            200,
+            {
+                "cleared": True,
+                **removed,
+                "message": f"已清空 {removed['policies']} 条政策、{removed['pdfs']} 份原文（不可恢复）",
+            },
+        )
+
+    def _stream_policy_zip_to_file(self) -> tuple[Path, int, str]:
+        """流式接收政策整包 ZIP 直写临时文件并算 SHA256。"""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            raise ValueError("上传的 ZIP 文件为空")
+        if length > POLICY_MAX_ZIP_UPLOAD_BYTES:
+            raise OverflowError(
+                f"ZIP 文件过大（{length} 字节，上限 {POLICY_MAX_ZIP_UPLOAD_BYTES} 字节）"
+            )
+        tmp_fd, tmp_path_str = tempfile.mkstemp(prefix="policy_import_", suffix=".zip")
+        tmp_path = Path(tmp_path_str)
+        hasher = hashlib.sha256()
+        written = 0
+        try:
+            with os.fdopen(tmp_fd, "wb") as f:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    hasher.update(chunk)
+                    written += len(chunk)
+                    remaining -= len(chunk)
+            if written != length:
+                raise ValueError(f"上传连接中断（已接收 {written}/{length} 字节）")
+            return tmp_path, written, hasher.hexdigest()
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    def _handle_policy_zip_replace(self, params):
+        if not self._check_token() or not self._require_policy():
+            return None
+        zip_name = unquote(params.get("name") or "政策整包.zip")
+        try:
+            tmp_path, zip_size, zip_sha = self._stream_policy_zip_to_file()
+        except OverflowError as exc:
+            return self._send_json(413, {"error": str(exc)})
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        try:
+            job = self.policy_importer.start_from_file(
+                tmp_path,
+                zip_name=zip_name,
+                zip_size=zip_size,
+                zip_sha=zip_sha,
+                policy_store=self.policy_store,
+            )
+            return self._send_json(202, job)
+        except RuntimeError as exc:
+            tmp_path.unlink(missing_ok=True)
+            return self._send_json(409, {"error": str(exc)})
+        except ValueError as exc:
+            tmp_path.unlink(missing_ok=True)
+            return self._send_json(400, {"error": str(exc)})
+
+    def _handle_policy_import_job(self, job_id):
+        if not self._require_policy():
+            return None
+        job = self.policy_importer.get_job(job_id)
+        if not job:
+            return self._send_json(404, {"error": f"未找到导入任务：{job_id}"})
+        return self._send_json(200, job)
 
     # ---- 财报 SQLite 处理器 -----------------------------------------------
 
@@ -925,14 +1150,17 @@ def serve():
     store = AtlasStore(DB_PATH)
     fr_store = FinReportStore(FINREPORT_DB_PATH)
     cleanup_stale_temp_zips(fr_store)
+    policy_store = PolicyStore(POLICY_DB_PATH)
     AtlasServiceHandler.store = store
     AtlasServiceHandler.finreport_store = fr_store
+    AtlasServiceHandler.policy_store = policy_store
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
     server.daemon_threads = True
     print(
         f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"
         f"  atlas db     : {DB_PATH}\n"
         f"  finreport db : {FINREPORT_DB_PATH}\n"
+        f"  policy db    : {POLICY_DB_PATH}\n"
         f"{_runtime_banner()}"
     )
     try:
@@ -942,6 +1170,7 @@ def serve():
     finally:
         server.server_close()
         fr_store.close()
+        policy_store.close()
         store.close()
 
 

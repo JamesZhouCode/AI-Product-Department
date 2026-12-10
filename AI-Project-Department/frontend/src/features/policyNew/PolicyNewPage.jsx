@@ -1,7 +1,8 @@
 // 政策分析 · 政策库。跟随右上角产业链切换，展示对应链政策；解读提前做好，点开看原文。
+// 数据源：优先读后端 policy.db，后端不可用时回落到内置 policyNewData.js。
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { publicPath } from '../../shared/publicPaths';
-import { LEVELS, POLICIES } from './policyNewData';
+import { LEVELS, POLICIES as BUILTIN_POLICIES } from './policyNewData';
+import { fetchPolicies, policyPdfUrl } from './policyBackend';
 import PdfViewer from './PdfViewer';
 import './policyNew.css';
 
@@ -16,18 +17,24 @@ const CHAIN_BY_INDUSTRY = {
 };
 const PAGE_SIZE = 10;
 
-// 组内排序：国家总纲（十五五纲要）置顶，其余按年份由新到旧；同年保持稳定。
+// 组内排序：国家总纲（十五五纲要）置顶；02 层重点区域（长三角）置顶；其余按年份由新到旧；同年保持稳定。
 const FIVE_YEAR_PLAN = /国民经济和社会发展第十五个五年规划纲要/;
+// 02 层长三角重点区域政策置顶（集成电路 G60、算力创新联合体与枢纽批复），避免被年份挤后。
+const PINNED_L2 = new Set(['R05', 'C26', 'C39']);
 const byRecency = (a, b) => {
   const ap = FIVE_YEAR_PLAN.test(a.title || '') ? 1 : 0;
   const bp = FIVE_YEAR_PLAN.test(b.title || '') ? 1 : 0;
   if (ap !== bp) return bp - ap;
+  if (a.level === 2 && b.level === 2) {
+    const aPin = PINNED_L2.has(a.id) ? 1 : 0;
+    const bPin = PINNED_L2.has(b.id) ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+  }
   return (Number(b.year) || 0) - (Number(a.year) || 0);
 };
 
-// 原文路径统一在这里拼，后续换后端只改这一处。
-// 按赛道分子目录后路径形如「storage/xxx.pdf」，需逐段编码，不能把分隔符 / 编成 %2F。
-const pdfUrl = (name) => publicPath(`policies/${name.split('/').map(encodeURIComponent).join('/')}`);
+// 原文统一走后端接口（PDF 存于 policy.db），文件名中含中文与 / 由接口逐段处理。
+const pdfUrl = (name) => policyPdfUrl(name);
 
 function Chip({ children, tone = '' }) {
   return <span className={`pn-chip ${tone}`}>{children}</span>;
@@ -150,7 +157,26 @@ function LevelGroup({ group, province, setProvince, provinceOptions }) {
 
 export default function PolicyNewPage({ selectedIndustry = '' }) {
   const chain = CHAIN_BY_INDUSTRY[selectedIndustry] || '';
-  const chainPolicies = useMemo(() => POLICIES.filter((p) => p.chain === chain), [chain]);
+  // 政策数据：先用内置数据即时渲染，再由后端数据覆盖；后端失败保持内置数据。
+  const [policies, setPolicies] = useState(BUILTIN_POLICIES);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    fetchPolicies()
+      .then((rows) => { if (alive && Array.isArray(rows) && rows.length) setPolicies(rows); })
+      .catch(() => { /* 后端不可用，保留内置数据 */ });
+    return () => { alive = false; };
+  }, [reloadKey]);
+
+  // 顶栏管理面板改动政策后广播事件，这里重新拉取，保证页面与管理结果一致。
+  useEffect(() => {
+    const onChange = () => setReloadKey((k) => k + 1);
+    window.addEventListener('policy-changed', onChange);
+    return () => window.removeEventListener('policy-changed', onChange);
+  }, []);
+
+  const chainPolicies = useMemo(() => policies.filter((p) => p.chain === chain), [chain, policies]);
   const provinceOptions = useMemo(() => {
     const set = new Set();
     chainPolicies.filter((p) => p.level === 3).forEach((p) => (p.regions || []).forEach((r) => set.add(r)));
