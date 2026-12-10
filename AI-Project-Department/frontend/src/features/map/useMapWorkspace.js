@@ -7,16 +7,13 @@ import { useWorkspaceCompanyActions } from './useWorkspaceCompanyActions';
 import { useWorkspaceFilters } from './useWorkspaceFilters';
 import { useWorkspaceFullscreen } from './useWorkspaceFullscreen';
 import { useMarketingData } from '../marketing/useMarketingData';
-import {
-  MARKETING_STATUSES,
-  MARKETING_STATUS_ORDER,
-  marketingSummary,
-} from '../marketing/marketingModel';
+import { MARKETING_STATUSES, MARKETING_STATUS_ORDER } from '../marketing/marketingModel';
 import { DIRECT_REGION_MUNICIPALITIES } from './regionScope';
 import { MAP_FILTER_GROUPS } from './mapTags';
 import { industryGroupFor } from '../../chainPalette';
 import { isUploadOnlyIndustry } from '../app/industryData';
 import { summarizeOffChainPeers } from './mapFeatures';
+import { mapStatsSummary } from './mapStats';
 import { useOffChainRelations } from './useOffChainRelations';
 
 // 「营销进度」下拉的展示文案（与营销旗图例区分：这里强调客户所处阶段）。
@@ -131,10 +128,10 @@ export function useMapWorkspace({
     [offChain.peerCount, offChainPeerGroups.length, offChainPeers.length],
   );
 
-  // 顶部营销统计（随当前筛选联动，按企业 ID 去重）。
-  const marketingStats = useMemo(
-    () => marketingSummary(filters.visibleCompanies, marketing.marketingStatusById),
-    [filters.visibleCompanies, marketing.marketingStatusById],
+  // 左侧「统计概览」：企业总数 + 分层分布 + 重大营销线索 + 营销阶段，口径见 mapStats.js。
+  const mapStats = useMemo(
+    () => mapStatsSummary(filters.visibleCompanies, marketing.marketingStatusListById),
+    [filters.visibleCompanies, marketing.marketingStatusListById],
   );
 
   // 顶部五个下拉筛选：选项计数直接由企业数据算出（不受当前筛选影响），
@@ -301,7 +298,7 @@ export function useMapWorkspace({
         filters: filters.filters,
         marketingEnabled: flagsMode,
         marketingDataEnabled: marketing.hasTableMarketing,
-        marketingStats,
+        stats: mapStats,
         onSearchChange: filters.onSearchChange,
         activeFilterCount: filters.activeFilterCount,
         onClearFilters: filters.clearFilters,

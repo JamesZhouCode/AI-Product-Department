@@ -31,6 +31,10 @@ import {
   fetchAtlasFileContent,
   fetchAtlasMerged,
   listAtlasFiles,
+  listAtlasTrash,
+  purgeAtlasTrash,
+  purgeAtlasTrashAll,
+  restoreAtlasTrash,
   uploadAtlasFile,
 } from './atlasBackend';
 import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
@@ -83,8 +87,13 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
   const [status, setStatus] = useState(() => readAtlasOverride(industry));
   const [archiveFiles, setArchiveFiles] = useState([]);
   const [backendFiles, setBackendFiles] = useState(null);
+  const [backendHint, setBackendHint] = useState('');
   const [archiveError, setArchiveError] = useState('');
   const [pendingDelete, setPendingDelete] = useState('');
+  const [trash, setTrash] = useState({ files: [], retentionDays: 0, count: 0 });
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [pendingPurge, setPendingPurge] = useState('');
+  const [syncing, setSyncing] = useState('');
   const fileRef = useRef(null);
 
   // 按后端合并结果刷新本地缓存与面板状态，返回剩余数据规模（删除/同步共用）。
@@ -136,8 +145,13 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
     setMessage('');
     setArchiveFiles([]);
     setBackendFiles(null);
+    setBackendHint('');
     setArchiveError('');
     setPendingDelete('');
+    setTrash({ files: [], retentionDays: 0, count: 0 });
+    setTrashOpen(false);
+    setPendingPurge('');
+    setSyncing('');
   }, [industry]);
 
   // 详情长文本存在 IndexedDB：读取存档后补回企业简介 / 主营业务 / 实控人 / 高管。
@@ -177,12 +191,23 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
     let active = true;
     atlasBackendAvailable().then(async (available) => {
       if (!available) {
-        if (active) setBackendFiles([]);
+        // 探测失败时不要静默显示空清单 —— 用户会以为文件都没了。
+        if (active) {
+          setBackendFiles([]);
+          setBackendHint('数据服务未响应，下面的文件清单与回收站可能不是最新，请稍后重试或检查服务。');
+        }
         return;
       }
       try {
         const files = await listAtlasFiles(industry);
-        if (active) setBackendFiles(files);
+        if (active) {
+          setBackendFiles(files);
+          setBackendHint('');
+        }
+        // 回收站条数与文件清单同源：解锁即加载，供「最近删除」区块展示。
+        listAtlasTrash(industry)
+          .then((result) => active && setTrash(result))
+          .catch(() => {});
         // 后端文件更新时间晚于本地缓存 → 说明别处（含本机另一次上传）已重传，
         // 本地缓存的解析结果（例如旧口径的一级/二级环节）必须被覆盖。
         const latest = files.reduce(
@@ -288,6 +313,8 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
           relations: result.data?.relations || [],
           capitalEvents: result.data?.capitalEvents || [],
           projectEvents: result.data?.projectEvents || [],
+          biddingEvents: result.data?.biddingEvents || [],
+          bondEvents: result.data?.bondEvents || [],
           marketingRecords: result.data?.marketingRecords || [],
           chainOrder: result.data?.chainOrder || [],
           recognized: result.recognized || [],
@@ -375,6 +402,8 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
         relations: merged.summary.relationCount,
         capital: (merged.data.capitalEvents || []).length,
         projects: (merged.data.projectEvents || []).length,
+        bidding: (merged.data.biddingEvents || []).length,
+        bond: (merged.data.bondEvents || []).length,
         marketing: (merged.data.marketingRecords || []).length,
       };
       const backendLine = backendSaved
@@ -387,6 +416,8 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
         `导入成功：本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
           summary.capital ? ` / ${summary.capital} 条资本市场波动` : ''
         }${summary.projects ? ` / ${summary.projects} 个重大项目` : ''}${
+          summary.bidding ? ` / ${summary.bidding} 条招投标` : ''
+        }${summary.bond ? ` / ${summary.bond} 条债券发行` : ''}${
           summary.marketing ? ` / ${summary.marketing} 家营销状态` : ''
         }。${backendLine}${emptyLine}产业图谱已切换为上传数据源。${archiveNote}`,
       );
@@ -511,10 +542,17 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
       }
 
       const backendUp = await atlasBackendAvailable();
+      // 合并数据有几十 MB，重新拉取要几秒：明确告诉用户「正在同步」，
+      // 否则列表仍显示旧规模，容易被当成没删掉。
+      setSyncing('正在同步前台数据…');
       const summary = backendUp ? await reloadFromBackend() : await reloadFromLocal();
+      setSyncing('');
 
       setArchiveFiles(await listUploadedFiles(industry));
-      if (backendUp) setBackendFiles(await listAtlasFiles(industry));
+      if (backendUp) {
+        setBackendFiles(await listAtlasFiles(industry));
+        setTrash(await listAtlasTrash(industry).catch(() => trash));
+      }
       setPendingDelete('');
 
       const effect =
@@ -534,10 +572,74 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
       const tail = summary.files
         ? `剩余 ${summary.files} 份上传文件：${summary.companies} 家企业 / ${summary.relations} 条关系，前台已刷新。`
         : '当前产业链已无上传文件，前台不再展示企业 / 关系数据（可点「恢复默认数据」回到系统内置数据）。';
-      setMessage(`已删除「${name}」。${effect}${tail}`);
+      const recoverable =
+        record.source === 'backend'
+          ? `该表已移入回收站，${trash.retentionDays || 30} 天内可在下方「最近删除」里恢复。`
+          : '';
+      setMessage(`已删除「${name}」。${effect}${tail}${recoverable}`);
       onDataSourceChange?.();
     } catch (failure) {
       setError(`删除失败：${failure?.message || String(failure)}`);
+    } finally {
+      setBusy(false);
+      setSyncing('');
+    }
+  };
+
+  // 回收站：恢复一份文件后前台要重新拉一次合并数据，与删除走同一条同步路径。
+  const handleRestoreTrash = async (item) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await restoreAtlasTrash(item.id);
+      setSyncing('正在同步前台数据…');
+      const summary = await reloadFromBackend();
+      setSyncing('');
+      setBackendFiles(await listAtlasFiles(industry));
+      setTrash(await listAtlasTrash(industry));
+      const note = result?.overwrote
+        ? '原同名文件已被这份恢复件覆盖（旧的那份转存进回收站）。'
+        : '';
+      setMessage(
+        `已恢复「${item.fileName}」。${note}当前共 ${summary.files} 份上传文件：${summary.companies} 家企业 / ${summary.relations} 条关系，前台已刷新。`,
+      );
+      onDataSourceChange?.();
+    } catch (failure) {
+      setError(`恢复失败：${failure?.message || String(failure)}`);
+    } finally {
+      setBusy(false);
+      setSyncing('');
+    }
+  };
+
+  const handlePurgeTrash = async (item) => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      await purgeAtlasTrash(item.id);
+      setTrash(await listAtlasTrash(industry));
+      setPendingPurge('');
+      setMessage(`已彻底删除「${item.fileName}」，该操作不可恢复。`);
+    } catch (failure) {
+      setError(`彻底删除失败：${failure?.message || String(failure)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePurgeAllTrash = async () => {
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const result = await purgeAtlasTrashAll(industry);
+      setTrash(await listAtlasTrash(industry));
+      setPendingPurge('');
+      setMessage(`已清空回收站，彻底删除 ${result?.purged ?? 0} 份文件，该操作不可恢复。`);
+    } catch (failure) {
+      setError(`清空回收站失败：${failure?.message || String(failure)}`);
     } finally {
       setBusy(false);
     }
@@ -672,6 +774,11 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
             </div>
 
             <section className="admin-file-section" data-testid="admin-file-list">
+              {backendHint && (
+                <p className="admin-error" role="alert" data-testid="admin-backend-hint">
+                  {backendHint}
+                </p>
+              )}
               <div className="admin-file-section-head">
                 <h3>已上传文件清单</h3>
                 <span>
@@ -730,7 +837,7 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
                               className="admin-file-delete"
                               data-testid="admin-file-delete"
                               disabled={busy}
-                              title="删除该表及其解析数据，前台立即生效"
+                              title="删除该表及其解析数据（先放入回收站，可恢复），前台立即生效"
                               onClick={() => setPendingDelete(rowKey)}
                             >
                               删除
@@ -769,6 +876,116 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
                 </p>
               )}
             </section>
+
+            <section className="admin-file-section admin-trash-section" data-testid="admin-trash">
+              <div className="admin-file-section-head">
+                <h3>
+                  最近删除
+                  {trash.count ? <span className="admin-trash-badge">{trash.count}</span> : null}
+                </h3>
+                <button
+                  type="button"
+                  className="admin-trash-toggle"
+                  data-testid="admin-trash-toggle"
+                  onClick={() => setTrashOpen((open) => !open)}
+                  disabled={busy}
+                >
+                  {trashOpen ? '收起' : trash.count ? '展开' : '查看'}
+                </button>
+              </div>
+              <p className="admin-trash-note">
+                删除的文件会先放进回收站，{trash.retentionDays || 30} 天内可原样恢复（含原件与解析结果）；
+                彻底删除后不可恢复。
+              </p>
+              {trashOpen &&
+                (trash.count ? (
+                  <>
+                    <ul className="admin-file-list">
+                      {trash.files.map((item) => (
+                        <li
+                          className="admin-file-row is-trash"
+                          key={item.id}
+                          data-testid="admin-trash-row"
+                        >
+                          <div className="admin-file-info">
+                            <b title={item.fileName}>{item.fileName}</b>
+                            <small>
+                              <span className="admin-file-kind">{item.kind || '未识别类型'}</span>
+                              {item.companyCount
+                                ? `${item.companyCount} 家企业 / ${item.recordCount} 条记录 · `
+                                : ''}
+                              {formatSize(item.size)} · 删除于 {formatTime(item.deletedAt)}
+                            </small>
+                          </div>
+                          <div className="admin-file-actions">
+                            {pendingPurge === item.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="admin-file-delete is-confirming"
+                                  data-testid="admin-trash-purge-confirm"
+                                  disabled={busy}
+                                  onClick={() => handlePurgeTrash(item)}
+                                >
+                                  确认彻底删除
+                                </button>
+                                <button
+                                  type="button"
+                                  className="admin-file-cancel"
+                                  disabled={busy}
+                                  onClick={() => setPendingPurge('')}
+                                >
+                                  取消
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  className="admin-file-restore"
+                                  data-testid="admin-trash-restore"
+                                  disabled={busy}
+                                  onClick={() => handleRestoreTrash(item)}
+                                >
+                                  恢复
+                                </button>
+                                <button
+                                  type="button"
+                                  className="admin-file-delete"
+                                  data-testid="admin-trash-purge"
+                                  disabled={busy}
+                                  title="从数据库彻底删除，不可恢复"
+                                  onClick={() => setPendingPurge(item.id)}
+                                >
+                                  彻底删除
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      className="admin-ghost danger admin-trash-clear"
+                      data-testid="admin-trash-clear"
+                      disabled={busy}
+                      onClick={handlePurgeAllTrash}
+                    >
+                      清空回收站（{trash.count} 份，不可恢复）
+                    </button>
+                  </>
+                ) : (
+                  <p className="admin-file-empty">回收站是空的。</p>
+                ))}
+            </section>
+
+            {syncing && (
+              <p className="admin-syncing" role="status" data-testid="admin-syncing">
+                <span className="admin-syncing-dot" aria-hidden="true" />
+                {syncing}
+              </p>
+            )}
 
             <div className="admin-actions">
               <button type="button" className="admin-ghost" onClick={downloadTemplate}>

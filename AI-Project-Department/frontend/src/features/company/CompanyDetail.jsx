@@ -219,6 +219,91 @@ function MajorProjectSection({ projects }) {
   );
 }
 
+// 招投标参与记录：来自招投标信息表，按公告日期倒序（解析时已排序）。
+// 展示「角色类型（中标方 / 招标方）+ 项目名称 + 公告日期 + 信息来源」，与营销契机筛选同口径。
+function BiddingSection({ events }) {
+  if (!Array.isArray(events) || !events.length) return null;
+  const won = events.filter((event) => event.role === '中标方').length;
+  return (
+    <section
+      className="bidding-card detail-section"
+      data-testid="company-bidding"
+      aria-label="招投标参与记录"
+    >
+      <div className="section-title">
+        <span>招投标参与记录</span>
+        <em>
+          {events.length} 条 · 中标 {won} / 招标 {events.length - won} · 来源：招投标信息表
+        </em>
+      </div>
+      <div className="capital-market-list">
+        {events.map((event, index) => (
+          <div
+            className="capital-market-row"
+            key={event.id || `${event.projectName || 'bid'}-${event.date || index}`}
+          >
+            <span className={`bidding-role ${event.role === '中标方' ? 'is-win' : 'is-tender'}`}>
+              {event.role || '参与方'}
+            </span>
+            <div className="capital-market-body">
+              <b>{event.projectName || event.title || '项目待补充'}</b>
+              <small>
+                {[
+                  event.date ? `公告 ${event.date}` : '',
+                  [event.province, event.city].filter(Boolean).join(''),
+                  event.amount ? `中标金额 ${event.amount}` : '',
+                  event.source,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '公告信息待补充'}
+              </small>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// 债券发行记录：来自债券信息表（交易所 / 交易商协会受理的债券发行项目），
+// 按受理日期倒序（解析时已排序）。展示「品种 + 债券名称 + 规模 / 状态 / 受理日期」，
+// 与「营销契机 → 发行债券」筛选同口径。
+function BondSection({ events }) {
+  if (!Array.isArray(events) || !events.length) return null;
+  return (
+    <section
+      className="bond-card detail-section"
+      data-testid="company-bonds"
+      aria-label="债券发行记录"
+    >
+      <div className="section-title">
+        <span>债券发行记录</span>
+        <em>{events.length} 只 · 来源：债券信息表</em>
+      </div>
+      <div className="capital-market-list">
+        {events.map((event, index) => (
+          <div className="capital-market-row" key={event.id || `${event.title || 'bond'}-${index}`}>
+            <span className="bond-variety">{event.variety || event.category || '债券'}</span>
+            <div className="capital-market-body">
+              <b>{event.title || '债券名称待补充'}</b>
+              <small>
+                {[
+                  event.scale ? `规模 ${event.scale} 亿元` : '',
+                  event.status,
+                  event.acceptedAt ? `受理 ${event.acceptedAt}` : '',
+                  event.underwriter,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '发行信息待补充'}
+              </small>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 // 股东信息：来自关系数据（股东表 / 十大股东明细），按持股比例取前 10 条大股东。
 // 地图关系线不画股东数据，股东信息只在详情卡展示。
 function ShareholdersSection({ shareholders }) {
@@ -379,9 +464,11 @@ export default function CompanyDetail({
           </b>
         </div>
       </div>
-      {/* 资本市场波动 / 参与重大项目：上传表里有该企业时展示，排在营销记录之前。 */}
+      {/* 资本市场波动 / 重大项目 / 招投标 / 发行债券：上传表里有该企业时展示，排在营销记录之前。 */}
       <CapitalMarketSection events={entity.capitalEvents} />
       <MajorProjectSection projects={entity.projectEvents} />
+      <BiddingSection events={entity.biddingEvents} />
+      <BondSection events={entity.bondEvents} />
       {marketingEnabled && <MarketingPanel profile={marketingProfile} />}
       <MarketingLogPanel
         entityName={entity.name}

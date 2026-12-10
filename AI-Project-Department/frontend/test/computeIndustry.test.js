@@ -32,8 +32,9 @@ test('算力链已注册为独立一级链，可被顶部切换器选中', () =>
   assert.ok(INDUSTRY_OPTIONS.includes('算力产业'), '顶部产业链选项缺少算力产业');
   assert.equal(industryGroupFor('算力产业'), 'compute');
   const catalog = BUILT_IN_INDUSTRY_CATALOG.find((entry) => entry.id === 'compute');
-  assert.ok(catalog, '行业目录缺少 compute 分片');
-  assert.equal(catalog.file, 'industries/companies-compute.json');
+  assert.ok(catalog, '行业目录缺少 compute 入口');
+  assert.equal(catalog.uploadOnly, true);
+  assert.equal(catalog.file, undefined);
 });
 
 test('算力链为 4 个一级环节 / 17 个二级环节，与知识库一一对应', () => {

@@ -391,7 +391,9 @@ export function useMapController({
       center: [104, 38.2],
       zoom: 3.1,
       minZoom: 3.1,
-      maxZoom: 18,
+      // 底图切片到 z12，靠 overzoom 放大；z17 以上放大倍数过高、道路几何退化
+      // 成零星线条，因此把可缩放下限停在 16，避免用户拖到空白画布。
+      maxZoom: 16,
       maxBounds: MAP_BOUNDS,
       // 署名改用自绘控件（见 AttributionToggleControl），关闭 MapLibre 内置署名控件，
       // 避免其 compact 模式随交互自动展开。

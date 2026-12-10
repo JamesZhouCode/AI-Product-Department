@@ -13,6 +13,10 @@ const MAP_LAKE_LINE_COLOR = '#79c2d4';
 const MAP_RIVER_COLOR = '#a9d6e5';
 const MAP_PROVINCE_LINE_COLOR = '#8fb4c8';
 
+// OSM 底图切片的最大层级。为了压体积，切片只做到 z12（z14 版本 3.9GB，
+// z12 版本 1.1GB，省 72%）；z13 以上由 MapLibre 基于该层级 overzoom 放大。
+export const OSM_BASEMAP_MAX_ZOOM = 12;
+
 const chainColorExpression = ['match', ['get', 'chainGroup'], ...ALL_CHAIN_COLOR_STOPS, '#647f96'];
 const circleCompanyFilter = [
   'all',
@@ -507,6 +511,9 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
       [MAP_SOURCE_IDS.osmBasemap]: {
         type: 'vector',
         url: `pmtiles://${publicRoot}map/osm-china.pmtiles`,
+        // 切片只到 z12，必须显式声明 maxzoom，否则 MapLibre 在 z13+ 会直接放弃该源、
+        // 底图整片空白；声明后 z13 以上自动 overzoom（放大 z12 瓦片，路网连续）。
+        maxzoom: OSM_BASEMAP_MAX_ZOOM,
         attribution:
           '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
       },
@@ -701,16 +708,9 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
           'line-width': ['interpolate', ['linear'], ['zoom'], 10.5, 0.35, 13, 1.2, 15, 2.2],
         },
       },
-      // 建筑轮廓，z13 起显示街区肌理。
-      {
-        id: MAP_LAYER_IDS.buildingFill,
-        type: 'fill',
-        source: MAP_SOURCE_IDS.osmBasemap,
-        'source-layer': 'building',
-        minzoom: 13,
-        paint: { 'fill-color': '#e7e2d8', 'fill-opacity': 0.9 },
-      },
       // 主干道路名，沿路标注。
+      // 注：底图切片只到 z12，building（建筑轮廓）图层已无数据源，故不再定义；
+      // z12 以上的细节由 MapLibre 自动 overzoom 渲染，避免 3.9GB→1.1GB 之外的额外体积。
       {
         id: MAP_LAYER_IDS.roadNameLabel,
         type: 'symbol',

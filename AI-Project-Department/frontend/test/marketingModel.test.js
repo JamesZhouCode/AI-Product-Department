@@ -7,6 +7,7 @@ import {
   MARKETING_STATUS_ORDER,
   achievedStatusesFor,
   buildMarketingState,
+  flagStatusesFor,
   groupEventsByCompany,
   marketingProfileFor,
   marketingProfileFromState,
@@ -277,4 +278,11 @@ test('营销表里全部为否 → 未营销；marketingProfileFromState 带 lev
   assert.equal(profile.fromTable, true);
   assert.equal(profile.levels.loan, 'B');
   assert.deepEqual(profile.events, []);
+});
+
+test('地图插旗跳过「营销中」：从「已开户」起才出旗，且保持层级顺序', () => {
+  assert.deepEqual(flagStatusesFor(['deposit', 'account', 'marketing']), ['deposit', 'account']);
+  assert.deepEqual(flagStatusesFor(['marketing']), []);
+  assert.deepEqual(flagStatusesFor([]), []);
+  assert.deepEqual(flagStatusesFor(undefined), []);
 });

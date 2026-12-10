@@ -7,10 +7,13 @@ import {
   buildTieringModel,
   detectVeto,
   evaluateCompany,
+  formatSuggestedLimit,
   matchHeadCustomer,
   parseFoundedYear,
   parseRegisteredCapital,
   profileFor,
+  suggestedLimitFor,
+  summarizeTieringEntries,
   weightComparisonTable,
 } from '../src/features/credit/tieringModel.js';
 
@@ -135,4 +138,143 @@ test('全量概览：档位与表内分层 1:1，否决单列不占档位', () =
   assert.equal(model.positionCounts.leader, 1);
   assert.equal(model.positionCounts.core, 1);
   assert.equal(model.positionCounts.tail, 2);
+});
+
+test('分层统计可按筛选后的企业条目重算，且不再输出七维均分', () => {
+  const companies = [
+    company({ id: 'a' }),
+    company({ id: 'b', tier: 'core' }),
+    company({ id: 'c', tier: 'tail', companyType: 'ordinary' }),
+    company({ id: 'd', tier: 'tail', companyProfile: '已进入破产清算程序。' }),
+  ];
+  const model = buildTieringModel(companies, '算力产业');
+  assert.equal('avgScore' in model, false, '概览不应再带七维均分');
+  assert.equal('dimAverages' in model, false, '概览不应再带维度均分明细');
+
+  const all = summarizeTieringEntries(model.entries);
+  assert.equal(all.totalCompanies, 4);
+  assert.deepEqual(all.tierCounts, model.tierCounts);
+
+  const headOnly = summarizeTieringEntries(
+    model.entries.filter((entry) => entry.evaluation.tier === 'head'),
+  );
+  assert.equal(headOnly.totalCompanies, 1);
+  assert.deepEqual(headOnly.tierCounts, { head: 1, waist: 0, tail: 0 });
+  assert.equal(headOnly.vetoCount, 0);
+  assert.equal(headOnly.positionCounts.leader, 1);
+
+  const vetoOnly = summarizeTieringEntries(
+    model.entries.filter((entry) => entry.evaluation.vetoFlag),
+  );
+  assert.equal(vetoOnly.totalCompanies, 1);
+  assert.equal(vetoOnly.vetoCount, 1);
+  assert.deepEqual(vetoOnly.tierCounts, { head: 0, waist: 0, tail: 1 });
+});
+
+test('表内有七维分数时：总分与逐维直接取表格，不再按行业权重重算', () => {
+  const sheet = company({
+    name: '思源电气股份有限公司',
+    chain: '应用与运营',
+    sector: '电网侧应用',
+    level2: ['电网侧应用'],
+    companyProfile: '成立于1993年，注册资本约7.82亿元。',
+    tierScores: {
+      position: 13,
+      share: 9,
+      tech: 13,
+      linkValue: 12,
+      scale: 13,
+      purity: 10,
+      customer: 11,
+      total: 81,
+    },
+    scoreSource: '管理员上传 Excel',
+  });
+  const evaluation = evaluateCompany(sheet, profileFor('储能产业'));
+  assert.equal(evaluation.scoreSource, 'table');
+  assert.equal(evaluation.score, 81, '总分必须等于 Excel「总分」列');
+  assert.deepEqual(
+    Object.fromEntries(evaluation.dims.map((dim) => [dim.key, dim.score])),
+    { position: 13, tech: 13, share: 9, scale: 13, customer: 11, linkValue: 12, purity: 10 },
+    '逐维分数必须与 Excel 同名列一致',
+  );
+  assert.ok(evaluation.dims.every((dim) => dim.reason.includes('以表格为准')));
+  assert.equal(evaluation.tier, 'head', '档位仍取表内「分层」列');
+});
+
+test('表格填「—」的维度显示 null，总分列优先于七维求和', () => {
+  const blank = company({
+    tierScores: {},
+    scoreSource: '管理员上传 Excel',
+  });
+  const blankEval = evaluateCompany(blank, PROFILE);
+  assert.equal(blankEval.scoreSource, 'table');
+  assert.equal(blankEval.score, null, '表里全为「—」时不能偷偷用模型补分');
+  assert.ok(blankEval.dims.every((dim) => dim.score === null));
+
+  const noTotal = company({
+    tierScores: { position: 10, tech: 10, share: 10, scale: 10, customer: 10, linkValue: 10, purity: 10 },
+    scoreSource: '管理员上传 Excel',
+  });
+  assert.equal(evaluateCompany(noTotal, PROFILE).score, 70, '无总分列时按七维之和兜底');
+
+  const withTotal = company({
+    tierScores: { position: 10, tech: 10, share: 10, scale: 10, customer: 10, linkValue: 10, purity: 10, total: 72 },
+    scoreSource: '管理员上传 Excel',
+  });
+  assert.equal(evaluateCompany(withTotal, PROFILE).score, 72, '总分列优先');
+});
+
+test('没有分数列的历史数据仍回落到模型测算', () => {
+  const legacy = company();
+  const evaluation = evaluateCompany(legacy, PROFILE);
+  assert.equal(evaluation.scoreSource, 'model');
+  assert.ok(Number.isFinite(evaluation.score));
+});
+
+test('主动授信：分层基准 × 得分系数，禁入为 0，封顶 1 亿', () => {
+  // 头部 80 分 → 5,000 万 × 1.0；100 分 → ×1.2；60 分 → ×0.8
+  assert.deepEqual(
+    [suggestedLimitFor({ tier: 'head', score: 80 }).amount, suggestedLimitFor({ tier: 'head', score: 100 }).amount, suggestedLimitFor({ tier: 'head', score: 60 }).amount],
+    [5e7, 6e7, 4e7],
+  );
+  // 腰部 / 尾部分别 2,000 万 / 500 万基准
+  assert.equal(suggestedLimitFor({ tier: 'waist', score: 80 }).amount, 2e7);
+  assert.equal(suggestedLimitFor({ tier: 'tail', score: 80 }).amount, 5e6);
+  // 表内分数为「—」按 1.0；超出 60~100 钳制到 0.8~1.2
+  assert.equal(suggestedLimitFor({ tier: 'waist', score: null }).coef, 1);
+  assert.equal(suggestedLimitFor({ tier: 'waist', score: 130 }).coef, 1.2);
+  // 禁入（一票否决）直接 0，不建议新增授信
+  const vetoed = suggestedLimitFor({ tier: 'tail', score: 90, vetoFlag: true });
+  assert.equal(vetoed.amount, 0);
+  assert.equal(vetoed.veto, true);
+  // 封顶 1 亿：基准再高也不会超过
+  assert.ok(suggestedLimitFor({ tier: 'head', score: 100 }).amount <= 1e8);
+});
+
+test('额度展示：万 / 亿两级，禁入显示 0 万元', () => {
+  assert.equal(formatSuggestedLimit({ amount: 5e7 }), '5,000 万元');
+  assert.equal(formatSuggestedLimit({ amount: 6e6 }), '600 万元');
+  assert.equal(formatSuggestedLimit({ amount: 1e8 }), '1 亿元');
+  assert.equal(formatSuggestedLimit({ amount: 0 }), '0 万元');
+});
+
+test('评估结果自带主动授信，且与档位、得分一致', () => {
+  const head = evaluateCompany(
+    company({
+      tier: 'leader',
+      tierScores: { total: 90, position: 15, tech: 15, share: 12, scale: 13, purity: 12, customer: 12, linkValue: 11 },
+      scoreSource: '管理员上传 Excel',
+    }),
+    PROFILE,
+  );
+  assert.equal(head.tier, 'head');
+  assert.equal(head.suggestedLimit.base, 5e7);
+  assert.equal(head.suggestedLimit.coef, 1.1, '90 分 → 系数 1.1');
+  assert.equal(head.suggestedLimit.amount, 5.5e7);
+
+  const vetoCompany = company({ companyProfile: '该企业成立于2005年，注册资本约20亿元，目前已吊销。' });
+  const vetoed = evaluateCompany(vetoCompany, PROFILE);
+  assert.equal(vetoed.vetoFlag, true);
+  assert.equal(vetoed.suggestedLimit.amount, 0);
 });

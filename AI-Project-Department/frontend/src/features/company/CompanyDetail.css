@@ -945,3 +945,55 @@
   font-weight: 700;
   text-align: center;
 }
+
+/* 招投标参与记录（上传的招投标信息表）：与项目卡片同构，用蓝色条区分 */
+.bidding-card {
+  margin-top: 12px;
+  padding: 12px;
+  background: linear-gradient(145deg, #ffffff 0%, #f1f6fc 100%);
+  border: 1px solid #d6e2f0;
+  border-left: 3px solid #2f6db3;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(31, 72, 124, 0.06);
+}
+.bidding-role {
+  flex: none;
+  min-width: 46px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+}
+.bidding-role.is-win {
+  background: rgba(47, 109, 179, 0.14);
+  color: #2f6db3;
+}
+.bidding-role.is-tender {
+  background: rgba(120, 130, 145, 0.14);
+  color: #667282;
+}
+/* 债券发行记录：与招投标同一套列表布局，品种做成小胶囊标签区分公司债 / ABS / REITs */
+.bond-card {
+  margin-top: 12px;
+  padding: 12px;
+  background: linear-gradient(145deg, #ffffff 0%, #f2f8f4 100%);
+  border: 1px solid #d5e7dc;
+  border-left: 3px solid #2f8f63;
+  border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(31, 96, 68, 0.06);
+}
+.bond-variety {
+  flex: none;
+  max-width: 96px;
+  padding: 2px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(47, 143, 99, 0.14);
+  color: #2f8f63;
+  font-size: 10px;
+  font-weight: 700;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

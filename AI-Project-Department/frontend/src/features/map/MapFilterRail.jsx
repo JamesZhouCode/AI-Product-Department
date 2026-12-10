@@ -26,9 +26,8 @@ function FilterSelect({ label, value, onChange, options, disabled = false, inclu
 export default function MapFilterRail({
   data,
   filters,
-  marketingEnabled,
   marketingDataEnabled = true,
-  marketingStats,
+  stats,
   onSearchChange,
   activeFilterCount,
   onClearFilters,
@@ -44,12 +43,35 @@ export default function MapFilterRail({
 }) {
   const loadingPlaceholder = '—';
   const listedCompanyCount = data.companies.filter(isListedCompany).length;
-  const coveragePercent = marketingStats ? Math.round(marketingStats.coverage * 100) : 0;
-  // 覆盖率不足 1% 但有已营销企业时显示「<1%」，避免四舍五入成 0% 被误读为没有数据。
-  const coverageLabel =
-    marketingStats && marketingStats.marketed > 0 && coveragePercent === 0
-      ? '<1'
-      : `${coveragePercent}`;
+  // 统计概览的四段：企业总数 + 分层分布、重大营销线索（标题右侧为六类来源并集）、
+  // 资本市场三类（IPO / 并购重组 / 再融资，分开统计）、营销阶段。
+  // 数字统一千分位；加载中先显示「—」，避免中途的 0 被当成本产业没有企业。
+  const statValue = (value) =>
+    loading ? loadingPlaceholder : Number(value || 0).toLocaleString('zh-CN');
+  const tierStats = [
+    ['head', '头部'],
+    ['waist', '腰部'],
+    ['tail', '尾部'],
+  ];
+  // 重大营销线索的下方分项：重大项目、招投标、发行债券三个来源，与资本市场三项一起
+  // 按企业去重构成标题右侧的并集总数（同一家企业命中多项只算一条线索）。
+  const leadStats = [
+    ['project', '重大项目', '参与国家级 / 省级 / 分行上报项目的企业'],
+    ['bid', '招投标', '招投标信息表中的招标方 / 中标方企业'],
+    ['bond', '发行债券', '债券信息表中申报发行债券的发行人企业'],
+  ];
+  const stageStats = [
+    ['account', '已开户', '#2f9e6e'],
+    ['deposit', '有存款', '#e08a2f'],
+    ['loan', '有贷款', '#d64545'],
+  ];
+  // 资本市场三类事件分开统计，与「营销契机」下拉里的三个选项一一对应；
+  // 不再合成一个「资本市场」总数，避免和下拉里的分项对不上。
+  const capitalStats = [
+    ['ipo', 'IPO', '资本市场波动表里交易所受理的首发 / 上市企业'],
+    ['merger', '并购重组', '资本市场波动表里的重大资产重组企业'],
+    ['refinance', '再融资', '资本市场波动表里的定向增发 / 配股 / 可转债企业'],
+  ];
   // 搜索框本地草稿态：onSearchChange 带 250ms 防抖（filters.search 延迟更新），
   // 直接用 filters.search 作受控值会导致打字丢字，这里立即回显、外部清空时同步。
   const [searchDraft, setSearchDraft] = useState(filters.search);
@@ -113,37 +135,67 @@ export default function MapFilterRail({
           />
         )}
       </div>
-      {marketingEnabled && marketingStats && (
-        <div className="filter-section marketing-stats-card" aria-label="营销统计">
+      {stats && (
+        <div className="filter-section map-stats-card" aria-label="统计概览">
           <div className="filter-section-title">
-            <b>营销统计</b>
+            <b>统计概览</b>
             <span>随筛选联动</span>
           </div>
-          <div className="marketing-stats-grid">
+          <div className="map-stats-total">
             <div className="stat">
               <span>企业总数</span>
-              <b>{loading ? loadingPlaceholder : marketingStats.total.toLocaleString('zh-CN')}</b>
+              <b>{statValue(stats.total)}</b>
             </div>
-            <div className="stat">
-              <span>已营销</span>
-              <b className="marketed">
-                {loading ? loadingPlaceholder : marketingStats.marketed.toLocaleString('zh-CN')}
+            <div className="tier-row" aria-label="企业分层">
+              {tierStats.map(([key, label]) => (
+                <div className="tier" key={key}>
+                  <span>{label}</span>
+                  <b>{statValue(stats[key])}</b>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="map-stats-lead">
+            <div className="lead-head">
+              <span className="lead-label">重大营销线索</span>
+              <b
+                className="lead-total"
+                title="重大项目 / 招投标 / 发行债券 / IPO / 并购重组 / 再融资 按企业去重取并集"
+              >
+                {statValue(stats.leads)}
               </b>
             </div>
-            <div className="stat">
-              <span>未营销</span>
-              <b>
-                {loading ? loadingPlaceholder : marketingStats.unmarketed.toLocaleString('zh-CN')}
-              </b>
+            <div className="lead-sources" aria-label="线索来源">
+              {leadStats.map(([key, label, hint]) => (
+                <div className="source" key={key} title={hint}>
+                  <span>{label}</span>
+                  <b>{statValue(stats[key])}</b>
+                </div>
+              ))}
             </div>
-            <div className="stat">
-              <span>营销覆盖率</span>
-              <b className="coverage">{loading ? loadingPlaceholder : `${coverageLabel}%`}</b>
-            </div>
+          </div>
+          <div className="map-stats-capital" aria-label="资本市场">
+            {capitalStats.map(([key, label, hint]) => (
+              <div className="source" key={key} title={hint}>
+                <span>{label}</span>
+                <b>{statValue(stats[key])}</b>
+              </div>
+            ))}
+          </div>
+          <div className="map-stats-stages" aria-label="营销阶段">
+            {stageStats.map(([key, label, color]) => (
+              <div className="stat stage" key={key}>
+                <span>
+                  <i style={{ background: color }} aria-hidden="true" />
+                  {label}
+                </span>
+                <b>{statValue(stats[key])}</b>
+              </div>
+            ))}
           </div>
           {!marketingDataEnabled && (
             <p className="marketing-stats-note">
-              当前产业还没上传「企业营销信息表」，企业先按未营销统计。
+              当前产业还没上传「企业营销信息表」，营销阶段先按 0 统计。
             </p>
           )}
         </div>

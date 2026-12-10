@@ -1175,7 +1175,12 @@ test('项目信息表：日期单元格（1/17/24 这类短日期）归一为 IS
     'Sheet1',
   );
   const parsed = parseAtlasUploads(
-    [{ name: '储能_项目信息表_20261204.xlsx', buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }) }],
+    [
+      {
+        name: '储能_项目信息表_20261204.xlsx',
+        buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
     '储能产业',
     { allowEmptyCompanies: true },
   );
@@ -1664,4 +1669,175 @@ test('骨架表三级环节：图谱按「二级分组 → 三级节点」展开
   assert.equal(secondaryNode.tertiaryLabel, '');
   assert.equal(secondaryNode.secondaryLabel, '');
   assert.equal(secondaryNode.count, 1);
+});
+
+test('招投标信息表识别、解析与企业挂载（营销契机筛选口径）', () => {
+  installMockStorage();
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业工商名称',
+        '统一社会信用代码',
+        '角色类型',
+        '原始名称',
+        '公告日期',
+        '公告类型',
+        '公告标题',
+        '项目名称',
+        '省份',
+        '城市',
+        '采购方式',
+        '预算金额',
+        '中标金额',
+        '招标方(原文)',
+        '中标方(原文)',
+        '信息来源',
+      ],
+      [
+        '甲算力科技有限公司',
+        '91310000MA1K1234X1',
+        '中标方',
+        '甲算力',
+        '2026-11-24',
+        '中标结果',
+        '某智算中心服务器采购中标公告',
+        '某智算中心服务器采购',
+        '上海市',
+        '上海市',
+        '公开招标',
+        '',
+        '1200',
+        '乙数据中心有限公司',
+        '甲算力科技有限公司',
+        '公共资源交易平台',
+      ],
+      [
+        '甲算力科技有限公司',
+        '91310000MA1K1234X1',
+        '招标方',
+        '甲算力',
+        '2026-10-02',
+        '招标公告',
+        '甲算力液冷设备采购',
+        '甲算力液冷设备采购',
+        '上海市',
+        '上海市',
+        '邀请招标',
+        '800',
+        '',
+        '甲算力科技有限公司',
+        '',
+        '企业采购平台',
+      ],
+      [
+        '丙通信股份有限公司',
+        '91440300MA12345678',
+        '中标方',
+        '丙通信',
+        '2026-09-18',
+        '中标结果',
+        '交换机框架采购',
+        '交换机框架采购',
+        '广东省',
+        '深圳市',
+        '集中采购',
+        '',
+        '350',
+        '丁运营商',
+        '丙通信股份有限公司',
+        '运营商采购平台',
+      ],
+    ]),
+    '最终版',
+  );
+  const buffer = XLSX.write(book, { bookType: 'xlsx', type: 'array' });
+  const parsed = parseAtlasUploads(
+    [{ name: '算力_招投标信息表_20261207.xlsx', buffer }],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  assert.match(parsed.recognized[0], /招投标信息表/);
+  assert.equal(parsed.data.biddingEvents.length, 3);
+  assert.equal(parsed.data.counts.biddingEventCount, 3);
+  assert.equal(parsed.data.biddingEvents[0].role, '中标方');
+  assert.equal(parsed.data.biddingEvents[0].projectName, '某智算中心服务器采购');
+  assert.equal(parsed.data.biddingEvents[0].creditCode, '91310000MA1K1234X1');
+
+  // 缓存往返：招投标事件仍需回挂到企业，离线刷新后筛选/统计不丢。
+  const saved = saveAtlasOverride('算力产业', {
+    fileName: '算力_招投标信息表_20261207.xlsx',
+    data: parsed.data,
+  });
+  assert.equal(saved.data.biddingEvents.length, 3);
+  const restored = readAtlasOverride('算力产业');
+  assert.equal(restored.data.biddingEvents.length, 3);
+  assert.equal(restored.data.counts.biddingCompanyCount, 0, '仅事件表时没有企业主表');
+});
+
+test('招投标事件与企业信息表合并：按信用代码挂到企业并按公告日期倒序', () => {
+  const companyBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '一级环节', '二级环节', '分层', '省', '市'],
+      [
+        '甲算力科技有限公司',
+        '91310000MA1K1234X1',
+        '算力设备与网络',
+        'AI服务器整机',
+        '龙头',
+        '上海市',
+        '上海市',
+      ],
+      [
+        '丙通信股份有限公司',
+        '91440300MA12345678',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '腰部',
+        '广东省',
+        '深圳市',
+      ],
+    ]),
+    'Sheet1',
+  );
+  const bidBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    bidBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业工商名称', '统一社会信用代码', '角色类型', '公告日期', '项目名称', '公告标题'],
+      ['甲算力科技有限公司', '91310000MA1K1234X1', '中标方', '2026-10-02', '项目A', '公告A'],
+      ['甲算力科技有限公司', '91310000MA1K1234X1', '招标方', '2026-11-24', '项目B', '公告B'],
+      ['丙通信股份有限公司', '91440300MA12345678', '中标方', '2026-09-18', '项目C', '公告C'],
+    ]),
+    '最终版',
+  );
+  const parts = [companyBook, bidBook].map((book, index) =>
+    parseAtlasUploads(
+      [
+        {
+          name: index ? '算力_招投标信息表.xlsx' : '算力_企业信息表.xlsx',
+          buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }),
+        },
+      ],
+      '算力产业',
+      { allowEmptyCompanies: true },
+    ),
+  );
+  const merged = mergeAtlasPayloads(
+    parts,
+    '算力产业',
+    parts.map((part) => part.recognized[0]),
+  );
+  const jia = merged.data.companies.find((company) => company.name === '甲算力科技有限公司');
+  assert.equal(jia.biddingEvents.length, 2);
+  assert.deepEqual(
+    jia.biddingEvents.map((event) => event.date),
+    ['2026-11-24', '2026-10-02'],
+    '招标公告与中标公告都算，按日期倒序',
+  );
+  assert.equal(merged.data.counts.biddingCompanyCount, 2);
+  assert.equal(merged.summary.biddingCount, 3);
 });

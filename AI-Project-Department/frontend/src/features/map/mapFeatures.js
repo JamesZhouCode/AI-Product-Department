@@ -61,7 +61,8 @@ export function companyToFeature(
       // marketingWeight 供聚合 clusterProperties 汇总已营销数（未营销恒为 0）。
       marketingStatus,
       marketingWeight: marketingStatus === 'none' ? 0 : 1,
-      // 营销契机（IPO / 并购重组 / 再融资 / 重大项目）：地图点位左上角挂小灯泡标志。
+      // 营销契机（IPO / 并购重组 / 再融资 / 招投标 / 发行债券 / 重大项目）：
+      // 地图点位左上角挂小灯泡标志。
       hasOpportunity: hasMarketingOpportunity(company),
       selected: false,
     },

@@ -9,7 +9,7 @@ export const SOURCE_META = {
     badge: '清单数据',
     title: '来自客户清单入库数据',
     detail:
-      '该字段来自产业链入链后的企业档案（储能产业 companies-storage.json / 算力产业 companies-compute.json），为当前系统的入库真实口径。',
+      '该字段来自管理员上传并入库的企业信息表，为当前系统的真实数据口径；未上传时页面展示空状态。',
     databases: [],
   },
   catalogRelation: {

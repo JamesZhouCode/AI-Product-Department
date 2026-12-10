@@ -2842,14 +2842,13 @@
 
 /* ===== 分层分类（通用分层分类模型 20261201） ===== */
 
-/* 七维 + 三档 + 否决：KPI 七列 */
+/* 三档 + 否决：KPI 五列，全部随客户清单筛选联动 */
 .credit-kpis.tier-kpis {
-  /* 6 张卡：企业总数 / 头部 / 腰部 / 尾部 / 一票否决 / 七维均分 */
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .tier-panels {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 
@@ -2870,54 +2869,6 @@
 .tier-chip.active {
   background: var(--surface-blue);
   font-weight: 600;
-}
-
-/* 七维均分条 */
-
-.tier-dim-bars {
-  display: grid;
-  gap: 7px;
-}
-
-.tier-dim-bar {
-  display: grid;
-  grid-template-columns: 64px minmax(0, 1fr) 58px;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-}
-
-.tier-dim-bar-name {
-  color: var(--text);
-}
-
-.tier-dim-bar-track {
-  position: relative;
-  height: 7px;
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  overflow: hidden;
-}
-
-.tier-dim-bar-track i {
-  display: block;
-  height: 100%;
-  border-radius: var(--radius-pill);
-}
-
-.tier-dim-bar b {
-  color: var(--ink);
-  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
-  font-size: 12px;
-  text-align: right;
-}
-
-.tier-dim-bar b em {
-  color: var(--muted);
-  font-style: normal;
-  font-size: 10px;
-  font-weight: 400;
 }
 
 /* 分层徽标 */
@@ -2955,6 +2906,19 @@
   color: var(--ink);
   font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
   font-size: 13px;
+}
+
+/* 主动授信：按分层基准 × 得分系数测算，参考值；禁入企业为 0 并以红字提示 */
+.tier-limit {
+  color: var(--ink);
+  font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tier-limit.is-veto {
+  color: #c23b34;
 }
 
 .tier-completeness {

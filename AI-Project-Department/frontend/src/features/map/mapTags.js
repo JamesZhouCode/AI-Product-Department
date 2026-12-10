@@ -79,6 +79,12 @@ export function hasMajorProject(company) {
   return Array.isArray(company?.projectEvents) && company.projectEvents.length > 0;
 }
 
+// 发行债券：数据来自管理员上传的「债券信息表」（交易所 / 交易商协会受理的债券
+// 发行项目），解析时已按发行人名称挂到 company.bondEvents。
+export function hasBondIssue(company) {
+  return Array.isArray(company?.bondEvents) && company.bondEvents.length > 0;
+}
+
 // 「营销契机」：资本市场波动表（交易所受理的 IPO / 再融资 / 并购重组）按事件类型细分，
 // 常见写法（首发、定向增发、重大资产重组…）一并兼容。
 const CAPITAL_TYPE_ALIASES = {
@@ -98,14 +104,17 @@ export function hasCapitalEventType(company, key) {
   });
 }
 
-// 「营销契机」整体口径（地图小灯泡标志）：命中任一资本事件（IPO / 并购重组 / 再融资）
-// 或参与重大项目即为有契机 —— 比顶部筛选多一项重大项目（重大项目已独立成组，
-// 见 PROJECT_TAG_OPTIONS），灯泡仍然是「有契机」的统一标记。
-const OPPORTUNITY_CAPITAL_KINDS = ['ipo', 'merger', 'refinance'];
+// 「营销契机」整体口径（地图红色营销契机标记）：命中任一资本事件（IPO / 并购重组 /
+// 再融资）、有招投标参与记录，或参与重大项目即为有契机。资本事件与招投标同属顶部
+// 「营销契机」下拉，重大项目已独立成组（见 PROJECT_TAG_OPTIONS），但标记仍是
+// 「有契机」的统一标记。
+export const OPPORTUNITY_CAPITAL_KINDS = ['ipo', 'merger', 'refinance'];
 
 export function hasMarketingOpportunity(company) {
   if (!company) return false;
   if (hasMajorProject(company)) return true;
+  if ((company?.biddingEvents || []).length > 0) return true;
+  if (hasBondIssue(company)) return true;
   return OPPORTUNITY_CAPITAL_KINDS.some((key) => hasCapitalEventType(company, key));
 }
 
@@ -133,9 +142,24 @@ const QUALIFICATION_TAG_OPTIONS = QUALIFICATION_TAGS.map((tag) => ({
 // 下拉选项顺序：上市企业置顶，其余资质沿用企业信息表的列顺序。
 const COMPANY_QUALIFICATION_TAGS = [LISTED_TAG_OPTION, ...QUALIFICATION_TAG_OPTIONS];
 
-// 营销契机：只保留资本市场波动（IPO / 再融资 / 并购重组）三类事件。
+// 营销契机：招投标 + 发行债券 + 资本市场波动（IPO / 并购重组 / 再融资）三类事件。
+// 招投标置顶：它是当前唯一有大规模真实数据的来源（算力 1,000+ 家），
+// 资本事件只有几十家，放最后会把它埋在列表底部、不容易被发现；
+// 「发行债券」紧跟招投标（同为公告 / 受理类事件，数据量介于两者之间）。
 // 「重大项目」来自另一张表，已独立成组（见 PROJECT_TAG_OPTIONS），不再混在这里。
 const OPPORTUNITY_TAG_OPTIONS = [
+  {
+    id: 'tag-opportunity-bidding',
+    label: '招投标',
+    hint: '按招投标信息表筛选参与招标 / 中标的企业',
+    matcher: (company) => (company?.biddingEvents || []).length > 0,
+  },
+  {
+    id: 'tag-opportunity-bond',
+    label: '发行债券',
+    hint: '按债券信息表筛选在交易所 / 交易商协会申报发行债券的企业',
+    matcher: (company) => (company?.bondEvents || []).length > 0,
+  },
   {
     id: 'tag-opportunity-ipo',
     label: 'IPO',
@@ -169,9 +193,7 @@ function isNationalProject(company) {
 }
 
 function isProvincialProject(company) {
-  return (company?.projectEvents || []).some((event) =>
-    String(event?.type || '').includes('省级'),
-  );
+  return (company?.projectEvents || []).some((event) => String(event?.type || '').includes('省级'));
 }
 
 function isBranchReportedProject(company) {
@@ -204,7 +226,7 @@ const PROJECT_TAG_OPTIONS = [
 
 /**
  * 地图拓客的五个下拉筛选分组（与界面一一对应）：
- *   企业资质 / 分层分类 / 重大项目 / 营销契机（资本事件）/ 营销进度（营销状态表，见 MapStage）。
+ *   企业资质 / 分层分类 / 重大项目 / 营销契机（资本事件 + 招投标）/ 营销进度（营销状态表，见 MapStage）。
  * 组内多选取并集，组与组之间取交集。
  */
 export const MAP_FILTER_GROUPS = [
@@ -235,10 +257,10 @@ export const MAP_FILTER_GROUPS = [
     id: 'opportunity',
     label: '营销契机',
     tags: OPPORTUNITY_TAG_OPTIONS,
-    // 契机来自资本市场波动表；没上传该表的产业（如集成电路）也保留这个入口，
-    // 选项置灰 + 提示，各产业的筛选下拉保持一致。
+    // 契机来自资本市场波动表、招投标信息表与债券信息表；没上传的产业（如集成电路）
+    // 也保留这个入口，选项置灰 + 提示，各产业的筛选下拉保持一致。
     keepWhenEmpty: true,
-    emptyHint: '当前产业还没有上传「资本市场波动表」，上传后可按营销契机筛选',
+    emptyHint: '当前产业还没有上传「招投标信息表 / 债券信息表 / 资本市场波动表」',
   },
 ];
 

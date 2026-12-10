@@ -23,6 +23,15 @@ export const MARKETING_STATUSES = {
   settlement: { key: 'settlement', label: '重点产品结算', color: '#c2478a', rank: 6 },
 };
 
+// 地图上不插旗的状态：「营销中」只作为营销动作阶段的记录，地图从「已开户」起才插旗，
+// 避免大量刚接触的企业把点位铺满。筛选、统计与详情卡仍照常按该状态计算。
+export const MARKETING_STATUS_WITHOUT_FLAG = new Set(['marketing']);
+
+/** 地图插旗用的状态列表：去掉不插旗的档位，其余保持原顺序（层级从高到低）。 */
+export function flagStatusesFor(statuses = []) {
+  return (statuses || []).filter((key) => key && !MARKETING_STATUS_WITHOUT_FLAG.has(key));
+}
+
 export const MARKETING_STATUS_ORDER = [
   'none',
   'marketing',

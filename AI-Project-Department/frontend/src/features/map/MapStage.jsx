@@ -1,15 +1,22 @@
 import { chainPaletteFor } from '../../chainPalette';
-import { MARKETING_STATUSES, MARKETING_STATUS_ORDER } from '../marketing/marketingModel';
+import {
+  MARKETING_STATUSES,
+  MARKETING_STATUS_ORDER,
+  MARKETING_STATUS_WITHOUT_FLAG,
+} from '../marketing/marketingModel';
 import '../marketing/marketing.css';
 import { relationDirection, relationPeer } from './mapFeatures';
 import { RELATION_LINE_COLOR } from '../../shared/relationTypes.js';
 import MapTagFilterBar from './MapTagFilterBar';
 import './MapStage.css';
 
-// 营销旗图例文案覆盖：第一档与「营销进度」下拉统一叫「营销中」（状态名仍是「已营销」）。
-const MARKETING_LEGEND_LABELS = { marketing: '营销中' };
-// 图例不列的档位：「未营销」是底态不插旗；「中收」照常插旗、照常进详情卡，只是不进图例。
-const MARKETING_LEGEND_HIDDEN = new Set(['none', 'fee']);
+// 图例不列的档位：「未营销」是底态不插旗；不插旗的档位（营销中）不进图例；
+// 「中收」照常插旗、照常进详情卡，只是不进图例。
+const MARKETING_LEGEND_HIDDEN = new Set([
+  'none',
+  'fee',
+  ...MARKETING_STATUS_WITHOUT_FLAG,
+]);
 
 // 图例行尾的显示开关：勾掉即隐藏该行对应的地图标记，图例本身淡出到 40% 提示已关闭。
 function LegendToggle({ label, checked, onChange }) {
@@ -209,8 +216,8 @@ export default function MapStage({
                         style={{ '--flag-color': MARKETING_STATUSES[key].color }}
                         aria-hidden="true"
                       />
-                      {/* 图例文案与「营销进度」下拉一致：第一档叫「营销中」，其余沿用状态名。 */}
-                      {MARKETING_LEGEND_LABELS[key] || MARKETING_STATUSES[key].label}
+                      {/* 图例只列会插旗的档位：营销中 / 未营销 / 中收不在此列。 */}
+                      {MARKETING_STATUSES[key].label}
                     </span>
                   ),
                 )}
@@ -246,7 +253,7 @@ export default function MapStage({
               legendVisibility.opportunity ? '' : 'is-off'
             }`}
           >
-            <span title="IPO / 并购重组 / 再融资 / 重大项目：点位上方的营销契机标记">
+            <span title="IPO / 并购重组 / 再融资 / 招投标 / 发行债券 / 重大项目：点位上方的营销契机标记">
               {/* 与地图标记同义：红色风筝形 + 白色靶点 */}
               <OpportunityMarkIcon />
               营销契机

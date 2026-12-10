@@ -62,11 +62,12 @@ test('下拉分组：企业资质 / 分层分类 / 营销契机，选项与顺�
     {
       id: 'opportunity',
       label: '营销契机',
-      options: ['IPO', '并购重组', '再融资'],
+      // 招投标置顶，「发行债券」紧跟其后（同为公告 / 受理类事件），再是三类资本事件。
+      options: ['招投标', '发行债券', 'IPO', '并购重组', '再融资'],
     },
   ]);
-  // 筛选标签定义 = 三个分组展开，供 mapTagMatches 使用。
-  assert.equal(MAP_FILTER_TAGS.length, 17);
+  // 筛选标签定义 = 四个分组展开，供 mapTagMatches 使用。
+  assert.equal(MAP_FILTER_TAGS.length, 19);
 });
 
 test('企业资质：上市企业按「上市」列筛选，可与资质同组并集', () => {
@@ -249,8 +250,14 @@ test('重大项目：独立分组，按项目级别的三档（国家级 / 省�
     capitalEvents: [{ type: 'IPO' }],
     projectEvents: [{ type: '国家级' }],
   };
-  assert.equal(mapTagMatches(ipoWithProject, ['tag-opportunity-ipo', 'tag-project-national']), true);
-  assert.equal(mapTagMatches(nationalProject, ['tag-opportunity-ipo', 'tag-project-national']), false);
+  assert.equal(
+    mapTagMatches(ipoWithProject, ['tag-opportunity-ipo', 'tag-project-national']),
+    true,
+  );
+  assert.equal(
+    mapTagMatches(nationalProject, ['tag-opportunity-ipo', 'tag-project-national']),
+    false,
+  );
 });
 
 test('营销契机灯泡口径：任一资本事件或重大项目即命中（重大项目独立成组后灯泡不变）', () => {
@@ -270,6 +277,11 @@ test('营销契机灯泡口径：任一资本事件或重大项目即命中（�
     hasMarketingOpportunity({ projectEvents: [{ type: '省级' }] }),
     true,
     '重大项目有契机',
+  );
+  assert.equal(
+    hasMarketingOpportunity({ biddingEvents: [{ id: 'bid-1' }] }),
+    true,
+    '招投标记录有契机',
   );
   assert.equal(hasMarketingOpportunity({ capitalEvents: [], projectEvents: [] }), false);
   assert.equal(hasMarketingOpportunity({}), false);
@@ -353,4 +365,39 @@ test('下拉徽标：每个分组只统计自己组内的已选项（不串组�
   // 空值 / 非数组输入不应抛错。
   assert.deepEqual(selectedTagIdsInGroup(undefined, qualGroup.tags), []);
   assert.deepEqual(selectedTagIdsInGroup(activeTag, undefined), []);
+});
+
+test('营销契机：招投标与资本事件同组，组内取并集', () => {
+  assert.equal(
+    mapTagMatches({ biddingEvents: [{ id: 'b1' }] }, ['tag-opportunity-bidding']),
+    true,
+    '参与投标即命中「招投标」',
+  );
+  assert.equal(mapTagMatches({ biddingEvents: [] }, ['tag-opportunity-bidding']), false);
+  assert.equal(mapTagMatches({}, ['tag-opportunity-bidding']), false);
+  // 同组并集：有 IPO 或有招投标都算命中「营销契机」这一组。
+  assert.equal(
+    mapTagMatches({ capitalEvents: [{ type: 'IPO' }], biddingEvents: [] }, [
+      'tag-opportunity-bidding',
+      'tag-opportunity-ipo',
+    ]),
+    true,
+  );
+});
+
+test('营销契机：发行债券（债券信息表）单独成项，并计入营销契机标记', () => {
+  const withBond = { bondEvents: [{ id: 'bnd-1', title: '2026年面向专业投资者公开发行公司债券' }] };
+  assert.equal(mapTagMatches(withBond, ['tag-opportunity-bond']), true);
+  assert.equal(mapTagMatches({ bondEvents: [] }, ['tag-opportunity-bond']), false);
+  assert.equal(mapTagMatches({}, ['tag-opportunity-bond']), false);
+  // 只有债券、没有招投标 / 资本事件的企业，也要挂「营销契机」标记。
+  assert.equal(hasMarketingOpportunity(withBond), true);
+  // 同组并集：勾了「招投标 + 发行债券」，命中任一即可。
+  assert.equal(
+    mapTagMatches(
+      { biddingEvents: [], bondEvents: [{ id: 'bnd-2' }] },
+      ['tag-opportunity-bidding', 'tag-opportunity-bond'],
+    ),
+    true,
+  );
 });

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { MODEL_VERSION, TIER_META } from './tieringModel';
+import { MODEL_VERSION, TIER_META, formatSuggestedLimit } from './tieringModel';
 
 function formatPercent(value) {
   return `${value}%`;
@@ -80,7 +80,10 @@ export default function TierProfileDrawer({
                 <em>/100</em>
               </b>
               <span className="credit-score-caption">
-                七维加权得分 · 档位取表内「{evaluation.facts.tierLabel}」
+                {evaluation.scoreSource === 'table'
+                  ? '七维得分取自上传表格，未重新测算'
+                  : '七维加权得分（表内无分数列，按模型测算）'}
+                {' · '}档位取表内「{evaluation.facts.tierLabel}」
                 {thresholds?.calibrated
                   ? `（未标注分层企业按 ${thresholds.waist} / ${thresholds.head} 兜底）`
                   : ''}
@@ -100,7 +103,7 @@ export default function TierProfileDrawer({
               <span>
                 关键词「{evaluation.veto.keyword}」：{evaluation.veto.evidence}
               </span>
-              <span>按模型规则标记为「禁入」、不参与七维打分；仍计入尾部（表内长尾）。</span>
+              <span>按模型规则标记为「禁入」；分数仍取上传表格原值、不做调整，仍计入尾部（表内长尾）。</span>
             </div>
           )}
         </div>
@@ -119,14 +122,19 @@ export default function TierProfileDrawer({
                   <div className="tier-dim-head">
                     <i style={{ background: dim.tone }} />
                     <b>{dim.name}</b>
-                    <span className="tier-dim-weight">权重 {dim.weight}</span>
+                    <span className="tier-dim-weight">满分 {dim.max}</span>
                     <strong>
-                      {dim.score}
+                      {dim.score == null ? '—' : dim.score}
                       <em>/{dim.max}</em>
                     </strong>
                   </div>
                   <span className="tier-dim-track">
-                    <i style={{ width: `${(dim.score / dim.max) * 100}%`, background: dim.tone }} />
+                    <i
+                      style={{
+                        width: `${dim.score == null ? 0 : Math.min(100, (dim.score / dim.max) * 100)}%`,
+                        background: dim.tone,
+                      }}
+                    />
                   </span>
                   <p>{dim.reason}</p>
                 </li>
@@ -167,6 +175,20 @@ export default function TierProfileDrawer({
                 <dd>{evaluation.valueTier}</dd>
               </div>
               <div>
+                <dt>主动授信</dt>
+                <dd>
+                  {formatSuggestedLimit(evaluation.suggestedLimit)}
+                  {evaluation.suggestedLimit.veto ? (
+                    <span className="muted">（禁入，不建议新增授信）</span>
+                  ) : (
+                    <span className="muted">
+                      （{tierMeta.label}基准 {Math.round(evaluation.suggestedLimit.base / 1e4).toLocaleString('zh-CN')}{' '}
+                      万 × 得分系数 {evaluation.suggestedLimit.coef}）
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div>
                 <dt>数据完整度</dt>
                 <dd>{formatPercent(evaluation.completeness)}</dd>
               </div>
@@ -180,14 +202,16 @@ export default function TierProfileDrawer({
             <h4>模型出处</h4>
             <p className="tier-source-note">
               {industryLabel} · 通用分层分类模型 {MODEL_VERSION} · 档位取表内「分层」列（1:1
-              对齐上传数据）+ 七维加权评分 {weightNote}（合计 100
-              分，各产业权重不同）。外部榜单与市占率 尚未接入，相关维度统一走「未入榜」路径。
+              对齐上传数据）+ 七维得分直接取上传表格同名列（满分 {weightNote}，合计 100 分），
+              未重新测算。表格填「—」的维度显示「—」，不做推断。主动授信为分层基准（头部
+              5,000 万 / 腰部 2,000 万 / 尾部 500 万）× 得分系数（60 分 0.8 → 100 分 1.2，无分数按
+              1.0）测算，封顶 1 亿、向下取整到 10 万，禁入企业按 0 计。
             </p>
           </section>
         </div>
 
         <div className="credit-drawer-footer">
-          分层结果由上传数据实时计算，为参考值，不构成授信审批结论。
+          分层与得分均由上传数据直接读取，为参考值，不构成授信审批结论。
         </div>
       </aside>
     </div>

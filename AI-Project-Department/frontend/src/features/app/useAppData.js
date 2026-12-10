@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { publicPath } from '../../shared/publicPaths';
 import { normalize } from '../../shared/text';
 import { industryGroupFor } from '../../chainPalette';
 import { isListedCompany, stripSystemTags } from '../map/mapTags';
-import { applyCompanyDetails, readAtlasOverride } from '../admin/atlasDataSource';
-import { applyQualificationIndex } from '../admin/qualificationIndex';
+import { applyCompanyDetails } from '../admin/atlasDataSource';
 import { ensureCompanyDetails } from '../admin/atlasUploadArchive';
 import { buildShareholderIndex } from '../company/companyShareholders';
 import {
@@ -13,17 +12,15 @@ import {
   industryEntryFor,
   isUploadOnlyIndustry,
   parseIndustryCatalog,
-  parseIndustryData,
 } from './industryData';
 import { usePersistedCompanyEdits } from './usePersistedCompanyEdits';
+import { normalizeDataSource } from './dataGuard';
 
 export function useAppData(activeIndustry, dataSourceVersion = 0) {
   const [catalog, setCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [dataError, setDataError] = useState('');
   const [catalogWarning, setCatalogWarning] = useState('');
-  // 已加载过的一级链分片常驻内存，来回切换不重复发起请求。
-  const industryCacheRef = useRef({});
   const [shanghaiDistricts, setShanghaiDistricts] = useState([]);
   const {
     bankRelationOverrides,
@@ -138,15 +135,13 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
 
   const atlasOverride = useMemo(() => {
     const group = currentGroup;
-    // 上传专属产业不读本地缓存：缓存无法判断新旧，宁可显示空状态也不冒险闪旧营销数据。
-    const stored = activeEntry && !uploadOnly ? readAtlasOverride(activeEntry.id) : null;
-    // 后端合并数据为权威源；命中时优先于本地缓存，保证全站看到同一份最新数据。
+    // 全站统一只认后端上传数据：未上传就是空状态，不再读取本地缓存或静态分片，
+    // 避免新拉代码后先看到一份写死的企业清单。
     const remote =
       serverAtlas && serverAtlas.industryId === group && serverAtlas.data ? serverAtlas : null;
-    const base = uploadOnly ? remote : remote || stored;
     // versionTag 让 memo 随上传版本号更新，确保覆盖数据源立即生效。
-    return base ? { ...base, versionTag: dataSourceVersion } : null;
-  }, [activeEntry, currentGroup, dataSourceVersion, serverAtlas, uploadOnly]);
+    return remote ? { ...remote, versionTag: dataSourceVersion } : null;
+  }, [currentGroup, dataSourceVersion, serverAtlas]);
 
   // 管理员上传的公司简介 / 主营业务 / 实控人 / 高管任职文本量大，
   // 单独存 IndexedDB；读取后补回企业对象，供详情卡片展示。
@@ -171,7 +166,7 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
     if (!catalog) return;
     if (!activeEntry) {
       setLoading(false);
-      setDataError(`未找到“${activeIndustry}”的数据分片。`);
+      setDataError(`未找到“${activeIndustry}”的数据入口。`);
       return undefined;
     }
     if (atlasOverride) {
@@ -179,84 +174,22 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
       setDataError('');
       return undefined;
     }
-    if (uploadOnly) {
-      // 上传专属产业（集成电路 / 算力）：内置静态分片一律不用，等后端给出结论。
-      if (!serverSettled) {
-        setLoading(true);
-        setDataError('');
-        return undefined;
-      }
-      const label = activeEntry.label || activeIndustry;
-      setLoading(false);
-      // 「从未上传」不是加载失败，用提示条（dataWarning）表达；只有后端不可用才算错误。
-      setDataError(
-        serverStatus === 'error'
-          ? `数据服务未连接，${label}暂无可用数据；请在「数据管理」重新上传企业信息表，或启动数据服务。`
-          : '',
-      );
-      return undefined;
-    }
     if (!serverSettled) {
-      // 其余产业同样先等后端应答：上传过数据就以它为准，
-      // 避免「先渲染静态分片、再被后端覆盖」的闪屏。
+      // 所有产业都等后端给出明确结论：上传过就用后端数据，否则保持空状态。
       setLoading(true);
       setDataError('');
       return undefined;
     }
-    if (dataSourceVersion > 0) delete industryCacheRef.current[activeEntry.id];
-    if (industryCacheRef.current[activeEntry.id]) {
-      setLoading(false);
-      setDataError('');
-      return;
-    }
-    let cancelled = false;
-    const controller = new AbortController();
-    setLoading(true);
-    setDataError('');
-    fetch(publicPath(`data/${activeEntry.file}`), { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      })
-      .then(async (payload) => {
-        if (cancelled) return null;
-        const parsed = parseIndustryData(payload);
-        // 上中下游统计存放在独立的建链分片（chainFile）里，合并 positions 供图谱页头使用。
-        if (activeEntry.chainFile) {
-          const chainResponse = await fetch(publicPath(`data/${activeEntry.chainFile}`), {
-            signal: controller.signal,
-          }).catch(() => null);
-          if (chainResponse && chainResponse.ok) {
-            const chainPayload = await chainResponse.json();
-            return { ...parsed, positions: chainPayload.positions || [] };
-          }
-        }
-        return parsed;
-      })
-      .then((parsed) => {
-        if (cancelled || !parsed) return;
-        industryCacheRef.current[activeEntry.id] = parsed;
-        setLoading(false);
-      })
-      .catch((error) => {
-        if (cancelled || error.name === 'AbortError') return;
-        setLoading(false);
-        setDataError(`“${activeEntry.label}”数据加载失败：${error.message}`);
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [
-    activeEntry,
-    activeIndustry,
-    catalog,
-    atlasOverride,
-    dataSourceVersion,
-    serverSettled,
-    serverStatus,
-    uploadOnly,
-  ]);
+    const label = activeEntry.label || activeIndustry;
+    setLoading(false);
+    // 「从未上传」不是加载失败，用提示条（dataWarning）表达；只有后端不可用才算错误。
+    setDataError(
+      serverStatus === 'error'
+        ? `数据服务未连接，${label}暂无可用数据；请在「数据管理」重新上传企业信息表，或启动数据服务。`
+        : '',
+    );
+    return undefined;
+  }, [activeEntry, activeIndustry, atlasOverride, catalog, serverSettled, serverStatus]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -283,32 +216,20 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
     return () => controller.abort();
   }, []);
 
-  // 资质兜底索引（tools/build_qualification_index.py 产出）：后端合并数据不可用、
-  // 前端回退到静态分片时，用它把 qualifications 补回去，避免「科技资质」筛选消失。
-  const [qualificationIndex, setQualificationIndex] = useState(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(publicPath('data/company-qualification-index.json'), { signal: controller.signal })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((payload) => setQualificationIndex(payload || null))
-      .catch((error) => {
-        if (error.name !== 'AbortError') setQualificationIndex(null);
-      });
-    return () => controller.abort();
-  }, []);
-
-  const sourceData =
-    atlasOverride?.data || (activeEntry && industryCacheRef.current[activeEntry.id]) || EMPTY_DATA;
-  const enrichedSourceData = useMemo(() => {
-    const companies = applyQualificationIndex(sourceData.companies, qualificationIndex);
-    return companies === sourceData.companies ? sourceData : { ...sourceData, companies };
-  }, [sourceData, qualificationIndex]);
+  const sourceData = atlasOverride?.data || EMPTY_DATA;
+  // 上传表是外部输入：字段缺失/类型错乱会让页面在渲染时抛错白屏。
+  // 统一整形一次（列表补成数组、坐标校验、丢弃两端缺失的关系），后续各页面
+  // 都按稳定形状取值。整形成本是一次浅拷贝，比页面崩溃的代价低得多。
+  const guardedData = useMemo(
+    () => normalizeDataSource(sourceData, { industry: activeEntry?.label || activeIndustry }).data,
+    [sourceData, activeEntry, activeIndustry],
+  );
   // applyCompanyDetails 在有详情数据时会重建整个 companies 数组，必须 memo 化——
   // 否则每次渲染都产生新的 data 引用，下游所有 useMemo/useEffect 全部失效重算，
   // 并会让 useMarketingData 的 fetch effect 无限循环（页面持续卡顿的根因）。
   const data = useMemo(
-    () => applyCompanyDetails(enrichedSourceData, companyDetails),
-    [enrichedSourceData, companyDetails],
+    () => applyCompanyDetails(guardedData, companyDetails),
+    [guardedData, companyDetails],
   );
 
   // 股东索引：只在关系数据变化时重建一次，标签编辑等不会触发重算。
@@ -379,8 +300,8 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
     (uploadOnly && serverSettled && serverStatus === 'empty'
       ? `${uploadOnlyLabel}暂无上传数据，请在「数据管理」上传企业信息表（可连同营销表、产业链骨架表一起上传）。`
       : '') ||
-    (serverStatus === 'error' && !uploadOnly
-      ? '数据服务未连接，当前显示内置静态快照，最新上传的数据不会生效。'
+    (serverStatus === 'error' && serverSettled
+      ? `数据服务未连接，${uploadOnlyLabel}暂无可用数据；请在「数据管理」上传企业信息表，或启动数据服务。`
       : '');
 
   return {

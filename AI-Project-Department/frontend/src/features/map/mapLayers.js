@@ -33,7 +33,6 @@ export const MAP_LAYER_IDS = Object.freeze({
   roadFillMinor: 'road-fill-minor',
   roadFillService: 'road-fill-service',
   roadNameLabel: 'road-name-label',
-  buildingFill: 'building-fill',
   osmTownLabel: 'osm-town-label',
   shanghaiDistrictFill: 'shanghai-district-fill',
   shanghaiDistrictLine: 'shanghai-district-line',

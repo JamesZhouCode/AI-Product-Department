@@ -7,13 +7,14 @@ import {
   parseIndustryData,
 } from '../src/features/app/industryData.js';
 
-test('industry catalog keeps every independent runtime shard addressable', () => {
+test('industry catalog keeps every independent industry addressable without static shards', () => {
   const ids = BUILT_IN_INDUSTRY_CATALOG.map((entry) => entry.id);
-  // 集成电路没有内置分片（uploadOnly），其余产业各自指向唯一分片。
   const files = BUILT_IN_INDUSTRY_CATALOG.map((entry) => entry.file).filter(Boolean);
 
   assert.deepEqual(ids, ['integrated-circuit', 'storage', 'compute']);
-  assert.equal(new Set(files).size, files.length);
+  // 所有产业都不再携带静态数据文件位置，未上传时显示空状态。
+  assert.deepEqual(files, []);
+  assert.ok(BUILT_IN_INDUSTRY_CATALOG.every((entry) => entry.uploadOnly === true));
   const integratedCircuit = industryEntryFor({ industries: BUILT_IN_INDUSTRY_CATALOG }, '集成电路');
   assert.equal(integratedCircuit.file, undefined);
   assert.equal(integratedCircuit.uploadOnly, true);
@@ -22,12 +23,8 @@ test('industry catalog keeps every independent runtime shard addressable', () =>
     'compute',
   );
   assert.equal(
-    industryEntryFor({ industries: BUILT_IN_INDUSTRY_CATALOG }, 'compute').file,
-    'industries/companies-compute.json',
-  );
-  assert.equal(
-    industryEntryFor({ industries: BUILT_IN_INDUSTRY_CATALOG }, '储能产业').file,
-    'industries/companies-storage.json',
+    industryEntryFor({ industries: BUILT_IN_INDUSTRY_CATALOG }, '储能产业').uploadOnly,
+    true,
   );
 });
 

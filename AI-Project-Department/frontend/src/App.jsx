@@ -12,6 +12,7 @@ import SideRail from './features/app/SideRail';
 import { NAV_GROUPS, tabDisabledOf } from './features/app/navGroups';
 import ChainAssistantPage from './features/assistant/ChainAssistantPage';
 import { useAppData } from './features/app/useAppData';
+import ErrorBoundary from './features/app/ErrorBoundary';
 import MapWorkspace from './features/map/MapWorkspace';
 import { useMapWorkspace } from './features/map/useMapWorkspace';
 import { filterCompaniesByRegionScope } from './features/map/regionScopeFilter';
@@ -142,56 +143,61 @@ function App() {
           ecoCount={followed.count}
           {...mapWorkspace.headerProps}
         />
-        <MapWorkspace
-          active={!isAssistant && activeTab === 'map'}
-          dataError={dataError}
-          dataWarning={dataWarning}
-          loading={loading}
-          {...mapWorkspace.mapWorkspaceProps}
-        />
-        {isAssistant && (
-          <ChainAssistantPage
-            selectedIndustry={activeIndustry}
-            data={data}
-            onNavigate={openFromAssistant}
-          />
-        )}
-        {!isAssistant && activeTab === 'policyNew' && (
-          <PolicyNewPage selectedIndustry={activeIndustry} />
-        )}
-        {!isAssistant && activeTab === 'flow' && (
-          <IndustryFlowPage
-            selectedIndustry={activeIndustry}
-            companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
-          />
-        )}
-        {!isAssistant && activeTab === 'fishbone' && (
-          <IntegratedCircuitFishbonePage
-            data={atlasData}
+        {/* 数据来自外部上传表，单个页面渲染抛错不应让整棵树卸载（白屏）。
+            边界只包住正文区（地图 + 各页签）：顶栏 / 导航保留，用户仍能切页签。 */}
+        <ErrorBoundary resetKey={`${activeIndustry}|${activeTab}|${workspace}|${atlasDataVersion}`}>
+          <MapWorkspace
+            active={!isAssistant && activeTab === 'map'}
+            dataError={dataError}
+            dataWarning={dataWarning}
             loading={loading}
-            selectedIndustry={activeIndustry}
-            companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
-            focusLevel2={atlasFocusLevel2}
-            followed={followed}
-            regionScope={regionScope}
+            {...mapWorkspace.mapWorkspaceProps}
           />
-        )}
-        {!isAssistant && activeTab === 'credit' && (
-          <CreditOverviewPage
-            selectedIndustry={activeIndustry}
-            atlas={creditAtlas}
-            followed={followed}
-          />
-        )}
-        {!isAssistant && activeTab === 'finreport' && (
-          <FinReportPage selectedIndustry={activeIndustry} />
-        )}
-        {!isAssistant && activeTab === 'eco' && (
-          <EcoPage followed={followed} onNavigate={handleTabChange} />
-        )}
-        {!isAssistant && activeTab === 'analysis' && (
-          <AnalysisPage selectedIndustry={activeIndustry} onViewAtlas={openAtlas} />
-        )}
+          {isAssistant && (
+            <ChainAssistantPage
+              selectedIndustry={activeIndustry}
+              data={data}
+              onNavigate={openFromAssistant}
+            />
+          )}
+          {!isAssistant && activeTab === 'policyNew' && (
+            <PolicyNewPage selectedIndustry={activeIndustry} />
+          )}
+          {!isAssistant && activeTab === 'flow' && (
+            <IndustryFlowPage
+              selectedIndustry={activeIndustry}
+              companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
+              atlas={creditAtlas}
+            />
+          )}
+          {!isAssistant && activeTab === 'fishbone' && (
+            <IntegratedCircuitFishbonePage
+              data={atlasData}
+              loading={loading}
+              selectedIndustry={activeIndustry}
+              companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
+              focusLevel2={atlasFocusLevel2}
+              followed={followed}
+              regionScope={regionScope}
+            />
+          )}
+          {!isAssistant && activeTab === 'credit' && (
+            <CreditOverviewPage
+              selectedIndustry={activeIndustry}
+              atlas={creditAtlas}
+              followed={followed}
+            />
+          )}
+          {!isAssistant && activeTab === 'finreport' && (
+            <FinReportPage selectedIndustry={activeIndustry} />
+          )}
+          {!isAssistant && activeTab === 'eco' && (
+            <EcoPage followed={followed} onNavigate={handleTabChange} />
+          )}
+          {!isAssistant && activeTab === 'analysis' && (
+            <AnalysisPage selectedIndustry={activeIndustry} onViewAtlas={openAtlas} />
+          )}
+        </ErrorBoundary>
       </div>
       {/* 切产业 / 重新上传数据时的加载遮罩：居中进度条 + 百分比气泡，未满 100% 不放开交互。 */}
       <DataLoadingBar

@@ -369,6 +369,116 @@
   line-height: 1.6;
 }
 
+/* ---- 回收站 ---------------------------------------------------------- */
+
+.admin-trash-section {
+  border-top: 1px dashed #e2e9f2;
+  padding-top: 14px;
+}
+
+.admin-trash-badge {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #eef3fa;
+  color: #4a6b8f;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.admin-trash-toggle {
+  padding: 4px 10px;
+  border: 1px solid #dfe6ef;
+  border-radius: 7px;
+  background: #f8fafc;
+  color: #5b6b7d;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-trash-toggle:hover:not(:disabled) {
+  border-color: #c4cfdb;
+  background: #f1f5f9;
+}
+
+.admin-trash-toggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.admin-trash-note {
+  margin: 0 0 10px;
+  color: #8a97aa;
+  font-size: 11px;
+  line-height: 1.7;
+}
+
+.admin-file-row.is-trash {
+  background: #fbfcfe;
+}
+
+.admin-file-restore {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid #cfe3d5;
+  border-radius: 7px;
+  background: #f4fbf6;
+  color: #2f7a4a;
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-file-restore:hover:not(:disabled) {
+  border-color: #2f7a4a;
+  background: #e9f7ee;
+}
+
+.admin-file-restore:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.admin-trash-clear {
+  margin-top: 10px;
+  align-self: flex-start;
+}
+
+/* 删除 / 恢复后重新拉取合并数据的等待提示 */
+.admin-syncing {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: #f4f8fd;
+  color: #3f6285;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.admin-syncing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3f6285;
+  animation: admin-syncing-pulse 1s ease-in-out infinite;
+}
+
+@keyframes admin-syncing-pulse {
+  0%,
+  100% {
+    opacity: 0.25;
+    transform: scale(0.8);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .admin-actions {
   display: flex;
   gap: 8px;

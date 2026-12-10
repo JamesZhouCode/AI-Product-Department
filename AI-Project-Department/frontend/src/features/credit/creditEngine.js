@@ -1147,7 +1147,7 @@ function computeEvaluation(company) {
     tierLabel: `${tierMeta.label} · ${tierMeta.name}`,
     veto,
     vetoNote,
-    referenceNote: '分层与建议额度为参考值，不构成授信审批结论；授信须按单项业务另行审查。',
+    referenceNote: '分层与主动授信为参考值，不构成授信审批结论；授信须按单项业务另行审查。',
     redlines,
     pendingRedlines,
     riskTags,

@@ -91,7 +91,7 @@ export default function ProjectCreditPanel({ data, industryLabel }) {
           <div>
             <h2>{industryLabel}项目授信分析</h2>
             <p className="muted">
-              项目池 → 合规要素 → 需求消纳 → 现金流与 DSCR → 技术与主体增信 → 分档结论与建议额度 ·
+              项目池 → 合规要素 → 需求消纳 → 现金流与 DSCR → 技术与主体增信 → 分档结论与主动授信 ·
               样本生成于 {data.generatedAt}
             </p>
             <p className="muted">
@@ -113,7 +113,7 @@ export default function ProjectCreditPanel({ data, industryLabel }) {
           />
           <KpiCard label="申请授信" value={projectAmount(overview.loan)} sub="按资本金比例倒算" />
           <KpiCard
-            label="建议授信额度"
+            label="主动授信"
             value={projectAmount(overview.suggested)}
             sub={`覆盖 ${overview.conclusionCounts.support} 个项目`}
             tone="blue"
@@ -420,7 +420,7 @@ function ProjectDetailModal({ project, onClose }) {
                 `${(project.capitalRatio * 100).toFixed(0)}%（${formatWan(project.capitalAmount)}）`,
               ],
               ['申请授信', projectAmount(project.loan)],
-              ['建议额度', projectAmount(project.suggested)],
+              ['主动授信', projectAmount(project.suggested)],
               ['贷款期限', `${project.tenor} 年`],
               ['建设期', `${project.buildMonths} 个月`],
               ['IT 负载', project.itLoadMW ? `${project.itLoadMW} MW` : '—'],
@@ -488,7 +488,7 @@ function ProjectDetailModal({ project, onClose }) {
           >
             <b style={{ color: meta.color }}>{meta.label}</b>
             {project.conclusion === 'support' &&
-              '：要素与现金流均满足准入要求，可按建议额度分笔投放，提款与上架率、租约签署进度挂钩。'}
+              '：要素与现金流均满足准入要求，可按主动授信额度分笔投放，提款与上架率、租约签署进度挂钩。'}
             {project.conclusion === 'prudent' &&
               '：主体与项目基本可行但存在短板，须压降额度、追加增信或延长贷款期限后报批。'}
             {project.conclusion === 'strict' &&

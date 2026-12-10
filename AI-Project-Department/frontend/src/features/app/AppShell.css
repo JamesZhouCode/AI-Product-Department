@@ -52,3 +52,92 @@
   border-radius: 0;
   box-shadow: none;
 }
+
+/* 页面级错误边界：渲染抛错时给出可操作提示，而不是整屏空白 */
+.page-crash {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 24px;
+  height: 100%;
+  overflow: auto;
+}
+
+.page-crash-card {
+  max-width: 620px;
+  padding: 24px;
+  border: 1px solid #f0d2d2;
+  border-radius: 14px;
+  background: #fffafa;
+  box-shadow: 0 10px 28px rgba(192, 57, 43, 0.08);
+}
+
+.page-crash-card h2 {
+  margin: 0 0 10px;
+  color: #b42318;
+  font-size: 17px;
+}
+
+.page-crash-card p {
+  margin: 0 0 14px;
+  color: #55697d;
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.page-crash-detail {
+  margin: 0 0 16px;
+  padding: 10px 12px;
+  max-height: 140px;
+  overflow: auto;
+  border-radius: 8px;
+  background: #fff;
+  border: 1px solid #f3dede;
+  color: #8a4a42;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.page-crash-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.page-crash-primary,
+.page-crash-ghost {
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.page-crash-primary {
+  border: 1px solid #c0392b;
+  background: #c0392b;
+  color: #fff;
+}
+
+.page-crash-primary:hover {
+  background: #a93226;
+}
+
+.page-crash-ghost {
+  border: 1px solid #dfe6ef;
+  background: #f8fafc;
+  color: #5b6b7d;
+}
+
+.page-crash-ghost:hover {
+  border-color: #c4cfdb;
+  background: #f1f5f9;
+}
+
+.page-crash-hint {
+  margin: 12px 0 0;
+  color: #8a97aa;
+  font-size: 11.5px;
+}

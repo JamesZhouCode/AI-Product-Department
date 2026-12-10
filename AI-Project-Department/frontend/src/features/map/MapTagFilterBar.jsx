@@ -4,7 +4,7 @@ import './MapTagFilterBar.css';
 
 // 尚未上线的筛选入口：只占位、置灰、不可点，尾巴上标「开发中」。
 // 放在「营销进度」右侧，保证各产业的地图页顶部筛选顺序稳定，入口不会凭空出现/消失。
-const COMING_SOON_TAGS = ['产业集群'];
+const COMING_SOON_TAGS = ['产业集群', '海外拓展'];
 
 /**
  * 单个下拉筛选：按钮 + 复选面板。
@@ -143,7 +143,7 @@ export default function MapTagFilterBar({
     <div
       className="map-tag-filter-bar"
       role="toolbar"
-      aria-label="企业筛选：企业资质、分层分类、重大项目、营销契机、营销进度、产业集群"
+      aria-label="企业筛选：企业资质、分层分类、重大项目、营销契机、营销进度、产业集群、海外拓展"
     >
       {groups.map((group) => (
         <FilterSelect

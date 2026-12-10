@@ -22,37 +22,30 @@ export const EMPTY_DATA = {
   relations: [],
 };
 
-const DATA_FILE_BY_INDUSTRY = {
-  storage: 'industries/companies-storage.json',
-  compute: 'industries/companies-compute.json',
-};
-
-// 只认管理员上传的数据源、不回落到内置静态分片的产业。
-//   - 算力：内置分片是 2026-11 的旧口径（2,108 家），与上传后的真实数据并存时，
-//     切换产业会先渲染这一屏旧数据再被后端覆盖 —— 表现为「闪一下旧图」；
-//   - 集成电路：内置企业清单（companies.json，4,477 家）与静态快照已整体删除，
-//     该产业只认上传数据，没有上传就是空状态。
-// 统一在这两类产业上禁止静态回落，避免切产业时先展示写死的旧数据。
-const UPLOAD_ONLY_INDUSTRY_IDS = new Set(['compute', 'integrated-circuit']);
+// 所有产业都只认管理员上传的数据源，不再回落到任何内置静态企业分片。
+// 之前储能产业曾保留 companies-storage.json 作为默认数据，导致新拉代码后
+// 还未上传就能看到 2,457 家企业；现已与算力 / 集成电路统一为 uploadOnly。
+const UPLOAD_ONLY_INDUSTRY_IDS = new Set(INDUSTRY_PALETTE.map((industry) => industry.id));
 
 export function isUploadOnlyIndustry(industry) {
-  return UPLOAD_ONLY_INDUSTRY_IDS.has(String(industry || '').trim());
+  if (!industry) return false;
+  return UPLOAD_ONLY_INDUSTRY_IDS.has(String(industry).trim());
 }
 
 // 目录服务不可用时仍保留各条链的正确映射，避免把其他产业链误显示成集成电路。
-// 一级链的 id、名称和 code 以 chainPalette 为运行时显示契约，这里只补数据文件位置。
+// 一级链的 id、名称和 code 以 chainPalette 为运行时显示契约；这里不再携带任何
+// 静态数据文件位置。
 export const BUILT_IN_INDUSTRY_CATALOG = INDUSTRY_PALETTE.map((industry) => ({
   id: industry.id,
   code: industry.code,
   label: industry.label,
-  file: DATA_FILE_BY_INDUSTRY[industry.id],
-  uploadOnly: UPLOAD_ONLY_INDUSTRY_IDS.has(industry.id),
+  uploadOnly: true,
   status: 'ready',
 }));
 
 function isCatalogEntry(value) {
-  // uploadOnly 的产业没有内置文件，只有管理员上传后才有数据。
-  return Boolean(value?.id && value?.label && (value?.file || value?.uploadOnly));
+  // 只有产业元信息有效才纳入目录；数据一律来自上传，不再依赖 file 字段。
+  return Boolean(value?.id && value?.label);
 }
 
 export function parseIndustryCatalog(payload) {

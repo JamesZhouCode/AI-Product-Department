@@ -122,7 +122,7 @@ export default function ProjectRulesModal({ open, onClose, industryLabel = '算�
             <h2>AI 评分规则说明（项目）</h2>
             <p className="muted">
               {industryLabel}项目 AI 评价模型 V1.0 · 五维 {totalMax} 分 · 合规一票否决 + 分档结论 +
-              建议额度测算
+              主动授信测算
             </p>
           </div>
           <button type="button" className="credit-modal-close" onClick={onClose} aria-label="关闭">
@@ -271,17 +271,17 @@ export default function ProjectRulesModal({ open, onClose, industryLabel = '算�
           </section>
 
           <section className="credit-rule-block">
-            <h3>五、建议授信额度测算</h3>
+            <h3>五、主动授信测算</h3>
             <p className="credit-rule-formula">
               申请授信 = 总投资 ×（1 − 资本金比例）× 85%
               <br />
-              建议额度 = 申请授信 × DSCR 系数 × 结论系数
+              主动授信 = 申请授信 × DSCR 系数 × 结论系数
               <br />
               DSCR 系数 = min(max(DSCR ÷ 1.35, 0.45), 1.00)；结论系数 = 可支持 1.00 / 审慎支持 0.72
               / 从严控制 0.35 / 不予准入 0
             </p>
             <p className="muted">
-              结果向下取整到 10 万元，且不超过申请授信额度；不予准入的项目建议额度直接为 0。 85%
+              结果向下取整到 10 万元，且不超过申请授信额度；不予准入的项目主动授信直接为 0。 85%
               的折算系数用于覆盖建设期利息、备付金与放款节奏差异，属于首版口径，可按产品制度调整。
             </p>
           </section>
@@ -329,7 +329,7 @@ export default function ProjectRulesModal({ open, onClose, industryLabel = '算�
           </section>
 
           <p className="credit-rule-disclaimer">
-            AI 辅助分析结果，不替代银行正式授信审批；项目结论与建议额度均不构成授信承诺。
+            AI 辅助分析结果，不替代银行正式授信审批；项目结论与主动授信均不构成授信承诺。
           </p>
         </div>
       </div>

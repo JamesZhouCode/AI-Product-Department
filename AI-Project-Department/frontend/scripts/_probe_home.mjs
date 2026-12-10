@@ -1,0 +1,14 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ headless: true, channel: 'msedge' });
+const page = await browser.newPage({ viewport: { width: 1512, height: 950 } });
+const errors = [];
+page.on('pageerror', (e) => errors.push(e.message));
+page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+await page.goto('http://127.0.0.1:5173', { waitUntil: 'networkidle' });
+await page.waitForTimeout(2500);
+console.log('title', await page.title());
+console.log('body head', (await page.locator('body').innerText()).slice(0, 400).replace(/\n+/g, ' | '));
+console.log('testids', await page.evaluate(() => [...document.querySelectorAll('[data-testid]')].map(e => e.getAttribute('data-testid')).slice(0, 30)));
+console.log('errors', errors.slice(0, 3));
+await page.screenshot({ path: 'outputs/marketing-shots/_probe-home.png' });
+await browser.close();

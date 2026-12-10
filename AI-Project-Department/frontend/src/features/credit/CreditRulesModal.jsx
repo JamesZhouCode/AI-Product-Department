@@ -76,23 +76,24 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
             <p className="muted">
               对企业按「头部 / 腰部 / 尾部」分层，用于产业链图谱建档、准入筛选与客户分层经营。
               档位直接取企业信息表「分层」列（龙头 → 头部、骨干 → 腰部、长尾 → 尾部）， 与上传 Excel
-              逐户、逐档一致；七维加权评分按本行业权重计算，用于同档内排序与授信复核。
+              逐户、逐档一致；七维得分与总分同样直接取上传表格的七个维度列与「总分」列，页面不再重新测算，
+              逐户与 Excel 一致。仅当历史数据没有分数列时，才回落到模型按规则测算。
             </p>
             <div className="credit-rule-formula">
-              满分 100 = 一票否决层（第 0 层，命中打「禁入」标记、不参与打分）+ 七维加权打分
+              满分 100 = 一票否决层（第 0 层，命中打「禁入」标记）+ 七维得分（直接取上传表格）
             </div>
             <ul className="credit-rule-flow">
               <li>第 0 层 · 主体筛查：注销 / 吊销 / 停业 / 清算，以及准入口径 P5、P6</li>
               <li>
                 第 1 层 · 档位映射：表内「分层」龙头 → 头部、骨干 → 腰部、长尾 → 尾部（逐户对齐）
               </li>
-              <li>第 2 层 · 维度打分：七维按本行业权重加权求和，权重合计 {totalWeight} 分</li>
+              <li>第 2 层 · 维度打分：直接取上传表格的七维分与总分（满分合计 {totalWeight} 分），不重新测算</li>
               <li>第 3 层 · 结果输出：档位 + 七维得分与判定依据 + 禁入标记，可逐条追溯</li>
             </ul>
             <p className="muted">
-              每个维度统一采用「入榜 / 未入榜」两条打分路径：入榜按榜单名次或等级给分；
-              未入榜按表内属性（企业地位、注册资本、成立年限、上市状态、环节数等）给分。
-              维度权重按产业配置（见第三节），同一家企业换产业后得分会变，但满分恒为 100。
+              分数口径以业务上传的企业信息表为准：七个维度列与「总分」列直接采用，满分合计 100。
+              表中填「—」的维度显示「—」，不做推断填补。下方「入榜 / 未入榜」路径与产业权重
+              仅用于没有分数列的历史数据的兜底测算，不影响当前表格口径。
             </p>
           </section>
 
@@ -125,14 +126,15 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
             </div>
             <p className="muted">
               否决逻辑三类为通用骨架，不得删除。当前企业信息表只有主体状态可判定（
-              {industryLabel}已命中 {vetoCount} 家）；准入路径 P5 / P6
+              {stats?.filtered ? '当前筛选范围' : industryLabel}已命中 {vetoCount.toLocaleString()}{' '}
+              家）；准入路径 P5 / P6
               需在表内增加「准入路径」列后启用，未接入前不做推断。命中否决的企业仍保留表内档位、
-              计入对应档位数量，但打「禁入」标记且不参与打分。
+              计入对应档位数量，并打「禁入」标记；表内已有的分数照常展示，不改分。
             </p>
           </section>
 
           <section className="credit-rule-block">
-            <h3>三、七维打分（权重合计 {totalWeight} 分）</h3>
+            <h3>三、七维打分（表格口径，满分合计 {totalWeight} 分）</h3>
             <div className="credit-rule-table-wrap">
               <table className="credit-rule-table credit-rule-weight-table">
                 <thead>
@@ -160,15 +162,15 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
                   ))}
                   <tr className="total">
                     <th>合计</th>
-                    <td colSpan={4}>{totalWeight} 分（配置校验通过）</td>
+                    <td colSpan={4}>{totalWeight} 分（表格满分口径，逐户分数直接采用）</td>
                   </tr>
                 </tbody>
               </table>
             </div>
             <p className="muted">
-              档位间用「·」分隔，便于程序解析；权重按行业配置，但合计必须严格等于 100。
-              换算方式：各维度先按通用档位算出原始分（满分 18 / 18 / 15 / 14 / 13 / 12 / 10），
-              再按「原始分 ÷ 原始满分 × 本行业权重」折算，因此换行业后绝对分值变、总分口径不变。
+              「维度」列展示的是表格口径的满分档（合计 100，18 / 18 / 15 / 14 / 13 / 12 / 10），
+              页面上逐户分数直接取上传表格同名列。「入榜 / 未入榜」分档与下方各产业权重对照
+              仅作模型兜底说明（无分数列的历史数据使用），当前上传数据不参与这套折算。
               企业发展阶段只影响指标解释与阈值，不修改分层档位与一票否决。
             </p>
             <div className="credit-rule-table-wrap">
@@ -224,7 +226,7 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
                     <th>对齐口径</th>
                     <th>判定规则</th>
                     <th>输出含义</th>
-                    <th className="num">{industryLabel}实际</th>
+                    <th className="num">{stats?.filtered ? '当前筛选实际' : `${industryLabel}实际`}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -245,7 +247,7 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
                         </td>
                         <td>
                           {key === 'veto'
-                            ? '在长尾企业上叠加：命中任一否决项即打「禁入」标记、不参与打分'
+                            ? '在长尾企业上叠加：命中任一否决项即打「禁入」标记，表内分数照常展示'
                             : '逐户映射，不做二次调整'}
                         </td>
                         <td>{meta.note}</td>
@@ -266,8 +268,9 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
               不单独占一档。表内没有「分层」列的企业才走分数兜底：按本产业表内龙头、骨干的最低分校准
               阈值（当前 H = {thresholds.head}，M = {thresholds.waist}
               {thresholds.calibrated ? '，已由表内分布校准' : '，表内分层不足，暂用通用阈值'}
-              ）。当前 {industryLabel}共 {stats?.total ?? 0} 家，已评价 {stats?.evaluated ?? 0}{' '}
-              家，七维均分 {stats?.avgScore ?? 0}。
+              ）。{stats?.filtered ? '当前筛选范围' : industryLabel}共{' '}
+              {(stats?.total ?? 0).toLocaleString()} 家，已评价{' '}
+              {(stats?.evaluated ?? 0).toLocaleString()} 家；以上数量随客户清单筛选条件联动。
             </p>
           </section>
 
@@ -374,7 +377,7 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
           </section>
 
           <p className="credit-rule-disclaimer">
-            AI 辅助分析结果，不替代银行正式授信审批；分层分类、参考额度均不构成授信结论。
+            AI 辅助分析结果，不替代银行正式授信审批；分层分类、主动授信均不构成授信结论。
           </p>
         </div>
       </div>

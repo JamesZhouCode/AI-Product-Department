@@ -1,32 +1,31 @@
 {
- "generatedAt": "2026-11-23",
- "schemaVersion": 2,
- "note": "按一级产业链分片的企业数据目录。平台只保留集成电路、储能产业、算力产业三条链；集成电路、算力产业只认管理员上传的数据（uploadOnly），储能产业为内置分片。",
- "industries": [
-  {
-   "id": "storage",
-   "code": "ES",
-   "label": "储能产业",
-   "file": "industries/companies-storage.json",
-   "source": "储能产业链-2495户企业全量数据.xlsx（01_全量企业主表，2,495 行明细 / 2,457 个主体，376 家上市）· 7 个一级环节 / 24 个二级环节 · 关系来自储能产业链-客户供应商关系/企业关系图谱-2026-10-21.xlsx",
-   "status": "ready"
-  },
-  {
-   "id": "integrated-circuit",
-   "code": "IC",
-   "label": "集成电路",
-   "uploadOnly": true,
-   "source": "内置企业清单与建链快照已删除，仅展示管理员上传的企业信息表数据",
-   "status": "ready"
-  },
-  {
-   "id": "compute",
-   "code": "CP",
-   "label": "算力产业",
-   "file": "industries/companies-compute.json",
-   "source": "算力产业在链客户池_v2.7.xlsx（2026-11-23，2108 家在链：上市 386 + 非上市 1722；其中 258 家按关键词规则 + 人工覆盖判归环节入链；已去除「算力需求方」环节，移出的 1695 家归档于 compute-chain.json otherCustomers）· 4 个一级环节 / 17 个二级环节",
-   "status": "ready",
-   "note": "2026-11-23 去除算力需求环节后 2108 家在链"
-  }
- ]
+  "generatedAt": "2026-12-07",
+  "schemaVersion": 2,
+  "note": "按一级产业链注册的数据目录。所有产业均为 uploadOnly：不内置任何企业静态分片，未上传时页面显示空状态。",
+  "industries": [
+    {
+      "id": "integrated-circuit",
+      "code": "IC",
+      "label": "集成电路",
+      "uploadOnly": true,
+      "source": "仅展示管理员上传的企业信息表数据",
+      "status": "ready"
+    },
+    {
+      "id": "storage",
+      "code": "ES",
+      "label": "储能产业",
+      "uploadOnly": true,
+      "source": "仅展示管理员上传的企业信息表数据",
+      "status": "ready"
+    },
+    {
+      "id": "compute",
+      "code": "CP",
+      "label": "算力产业",
+      "uploadOnly": true,
+      "source": "仅展示管理员上传的企业信息表数据",
+      "status": "ready"
+    }
+  ]
 }

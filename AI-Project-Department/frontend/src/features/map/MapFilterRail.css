@@ -261,31 +261,159 @@
 }
 
 /* 营销统计卡片（插旗模式）：随当前筛选联动的四项指标 */
-.marketing-stats-card .marketing-stats-grid {
+/* 统计概览卡：企业总数 + 分层分布 / 重大营销线索（五类来源并集）/
+   资本市场（IPO / 并购重组 / 再融资 三类分列）/ 营销阶段 */
+.map-stats-card .map-stats-total {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px 10px;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
 }
-.marketing-stats-card .stat {
+.map-stats-card .stat {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
-.marketing-stats-card .stat span {
+.map-stats-card .stat span {
   color: #62788c;
   font-size: 10px;
+  white-space: nowrap;
 }
-.marketing-stats-card .stat b {
+.map-stats-card .stat b {
   color: #22384a;
   font-size: 15px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
-.marketing-stats-card .stat b.marketed {
-  color: #1769e0;
+.map-stats-card .tier-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-bottom: 1px;
 }
-.marketing-stats-card .stat b.coverage {
-  color: #0b918e;
+.map-stats-card .tier {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  min-width: 0;
+}
+.map-stats-card .tier span {
+  color: #8497a7;
+  font-size: 9px;
+  letter-spacing: 0;
+}
+.map-stats-card .tier b {
+  max-width: 100%;
+  overflow: hidden;
+  color: #33495c;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 重大营销线索：标题右侧展示六类来源（重大项目 / 招投标 / 发行债券 / IPO / 并购重组 / 再融资）
+   按企业去重后的并集总数；下方「重大项目 / 招投标 / 发行债券」三项为来源分项，
+   一家企业命中多项只算一条线索。 */
+.map-stats-card .map-stats-lead {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed rgba(138, 161, 179, 0.35);
+}
+.map-stats-card .map-stats-lead .lead-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.map-stats-card .map-stats-lead .lead-total {
+  color: #33495c;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  white-space: nowrap;
+}
+.map-stats-card .map-stats-lead .lead-label {
+  color: #55697d;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.map-stats-card .lead-sources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
+.map-stats-card .lead-sources .source {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.map-stats-card .lead-sources span {
+  color: #8497a7;
+  font-size: 9px;
+  white-space: nowrap;
+}
+.map-stats-card .lead-sources b {
+  color: #4a6274;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+/* 资本市场（IPO / 并购重组 / 再融资）三类分开列，紧跟重大营销线索；
+   加一条虚线单独成组，避免和上面的「重大项目 / 招投标」两项混成一行。 */
+.map-stats-card .map-stats-capital {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(138, 161, 179, 0.35);
+}
+.map-stats-card .map-stats-capital .source {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.map-stats-card .map-stats-capital span {
+  color: #8497a7;
+  font-size: 9px;
+  white-space: nowrap;
+}
+.map-stats-card .map-stats-capital b {
+  color: #4a6274;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.map-stats-card .map-stats-stages {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px dashed rgba(138, 161, 179, 0.35);
+}
+.map-stats-card .stat.stage b {
+  font-size: 14px;
+}
+.map-stats-card .stat.stage span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.map-stats-card .stat.stage i {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
 }
 /* 还没上传营销表的产业：统计卡照常展示（0 也是真实状态），补一句原因说明 */
 .marketing-stats-note {

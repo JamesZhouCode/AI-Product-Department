@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { normalize } from '../../shared/text';
 import { bankRelationFor } from '../company/bankRelations';
+import { flagStatusesFor } from '../marketing/marketingModel';
 import { companyToFeature, pointKey, staggeredCoordinates } from './mapFeatures';
 
 export function useMapFeatureData({
@@ -121,8 +122,9 @@ export function useMapFeatureData({
     if (!marketingStatusListById?.size) return [];
     const features = [];
     for (const record of staggeredRecords) {
-      const statuses = marketingStatusListById.get(record.company.id);
-      if (!statuses?.length) continue;
+      // 「营销中」不插旗：过滤后再排 flagIndex，旗子从「已开户」起横向展开。
+      const statuses = flagStatusesFor(marketingStatusListById.get(record.company.id));
+      if (!statuses.length) continue;
       const selected = normalize(record.company.name) === normalize(selectedName);
       statuses.forEach((status, flagIndex) => {
         features.push({

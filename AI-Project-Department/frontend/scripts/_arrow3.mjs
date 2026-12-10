@@ -1,0 +1,20 @@
+import { chromium } from 'playwright-core';
+const browser = await chromium.launch({ headless: true, channel: 'msedge' });
+const page = await browser.newPage({ viewport: { width: 1512, height: 950 } });
+await page.goto('http://127.0.0.1:5173', { waitUntil: 'networkidle' });
+await page.waitForTimeout(1500);
+await page.locator('[data-testid="hub-rail-industry"]').click();
+await page.waitForTimeout(2000);
+console.log('subbar:', await page.locator('.subbar button, .subbar a').allTextContents().catch(() => []));
+const mapBtn = page.locator('button, a', { hasText: '地图' });
+console.log('map buttons:', await mapBtn.count());
+await mapBtn.first().click();
+await page.waitForTimeout(4000);
+console.log(await page.evaluate(() => {
+  const map = window.__icMap;
+  if (!map) return { noMap: true };
+  const all = map.queryRenderedFeatures() || [];
+  return { total: all.length, names: all.filter((f) => f.properties?.name).length, xu: all.filter((f) => String(f.properties?.name).includes('许')).map((f) => f.properties.name).slice(0, 5), zoom: map.getZoom().toFixed(2) };
+}));
+await page.screenshot({ path: 'outputs/marketing-shots/_arrow-probe2.png' });
+await browser.close();

@@ -1,50 +1,26 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 
 /**
  * 企业关系明细面板：实控人 / 前十大股东 / 客户 / 供应商。
  *
- * 数据来源 `data/industries/compute-relations.json`（按统一社会信用代码索引，
- * 约 4.7MB），只在打开企业详情时按需加载一次并全局缓存 —— 首屏不背这个包。
- * 储能链没有该分片，请求失败或无对应 key 时整块不渲染，不报错、不占位。
+ * 数据只取管理员上传后挂在企业对象上的字段（topShareholders / customers / suppliers），
+ * 不再读取 public/data/industries/compute-relations.json 这份内置静态明细。
+ * 没有对应字段时整块不渲染，不报错、不占位。
  */
-
-const DETAIL_URL = 'data/industries/compute-relations.json';
-
-let cache = null;
-let pending = null;
-
-function loadDetail() {
-  if (cache) return Promise.resolve(cache);
-  if (pending) return pending;
-  const base = document.baseURI;
-  pending = fetch(new URL(DETAIL_URL, base))
-    .then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.json();
-    })
-    .then((payload) => {
-      cache = payload;
-      pending = null;
-      return payload;
-    })
-    .catch((error) => {
-      pending = null;
-      throw error;
-    });
-  return pending;
-}
 
 const AMOUNT_UNIT = 10000; // 万元 -> 亿元
 
 function fmtAmount(value) {
-  if (!value) return '未披露金额';
-  return value >= AMOUNT_UNIT
-    ? `${(value / AMOUNT_UNIT).toFixed(2)} 亿元`
-    : `${value.toFixed(0)} 万元`;
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric === 0) return '未披露金额';
+  return numeric >= AMOUNT_UNIT
+    ? `${(numeric / AMOUNT_UNIT).toFixed(2)} 亿元`
+    : `${numeric.toFixed(0)} 万元`;
 }
 
 function fmtPct(value) {
-  return value === null || value === undefined ? '' : `${value}%`;
+  if (value === null || value === undefined || value === '') return '';
+  return `${value}%`;
 }
 
 function ShareholderList({ items }) {
@@ -88,41 +64,68 @@ function TradeList({ title, items, total, side }) {
   );
 }
 
+function pctNumber(value) {
+  const numeric = Number(String(value ?? '').replace(/[%％\s]/g, ''));
+  return Number.isFinite(numeric) ? numeric : 0;
+}
+
 export default function CompanyRelationsPanel({ entity }) {
-  const [payload, setPayload] = useState(cache);
-  const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
 
-  const key = entity?.keyValue || entity?.id;
-
-  useEffect(() => {
-    if (cache || !entity) return undefined;
-    let cancelled = false;
-    loadDetail()
-      .then((data) => {
-        if (!cancelled) setPayload(data);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
+  const detail = useMemo(() => {
+    if (!entity) return null;
+    const shareholders = (Array.isArray(entity.topShareholders) ? entity.topShareholders : [])
+      .map((item) => ({
+        name: String(item?.name || '').trim(),
+        pct: item?.sharePct ?? item?.pct ?? '',
+      }))
+      .filter((item) => item.name);
+    const customers = (Array.isArray(entity.customers) ? entity.customers : [])
+      .map((item) => ({
+        name: String(item?.name || '').trim(),
+        amount: item?.amount ?? '',
+        sharePct: item?.sharePct ?? '',
+        year: item?.year ?? '',
+      }))
+      .filter((item) => item.name);
+    const suppliers = (Array.isArray(entity.suppliers) ? entity.suppliers : [])
+      .map((item) => ({
+        name: String(item?.name || '').trim(),
+        amount: item?.amount ?? '',
+        sharePct: item?.sharePct ?? '',
+        year: item?.year ?? '',
+      }))
+      .filter((item) => item.name);
+    const cr10 = shareholders.length
+      ? Math.round(shareholders.slice(0, 10).reduce((sum, item) => sum + pctNumber(item.pct), 0))
+      : null;
+    return {
+      controller: entity.controller || '',
+      controllerType: entity.controllerType || '',
+      controllerStake: entity.controllerStake ?? null,
+      controlDepth: entity.controlDepth ?? null,
+      topHolder: shareholders[0]?.name || '',
+      topHolderStake: shareholders[0]?.pct ?? null,
+      cr10,
+      customerCr5: null,
+      supplierCr5: null,
+      shareholderCount: shareholders.length,
+      shareholders,
+      customers,
+      suppliers,
+      customerTotal: customers.length,
+      supplierTotal: suppliers.length,
+      concentrationFlag: '',
     };
   }, [entity]);
 
-  const detail = useMemo(() => {
-    if (!payload || !key) return null;
-    return payload.byCompany?.[key] || null;
-  }, [payload, key]);
-
-  if (failed || !entity) return null;
   if (!detail) return null;
 
-  const hasEquity = Boolean(detail.controller || detail.topHolder || detail.shareholders?.length);
-  const hasTrade = Boolean(detail.customers?.length || detail.suppliers?.length);
+  const hasEquity = Boolean(detail.controller || detail.topHolder || detail.shareholders.length);
+  const hasTrade = Boolean(detail.customers.length || detail.suppliers.length);
   if (!hasEquity && !hasTrade) return null;
 
-  const holders = open ? detail.shareholders : (detail.shareholders || []).slice(0, 5);
+  const holders = open ? detail.shareholders : detail.shareholders.slice(0, 5);
   const concentrationRisk = (detail.customerCr5 ?? 0) >= 50 || (detail.supplierCr5 ?? 0) >= 50;
 
   return (
@@ -131,12 +134,12 @@ export default function CompanyRelationsPanel({ entity }) {
         <div className="detail-section equity-section">
           <div className="section-title">
             <span>股权与实控人</span>
-            <em>{detail.shareholderCount ? `股东 ${detail.shareholderCount} 户` : '穿透口径'}</em>
+            <em>{detail.shareholderCount ? `股东 ${detail.shareholderCount} 户` : '上传数据口径'}</em>
           </div>
           <div className="kv-grid equity-grid">
             <div>
               <span>实际控制人</span>
-              <b>{detail.controller || '未取到'}</b>
+              <b>{detail.controller || '未披露'}</b>
             </div>
             <div>
               <span>实控人类型</span>
@@ -170,12 +173,9 @@ export default function CompanyRelationsPanel({ entity }) {
             </div>
           </div>
           {concentrationRisk && (
-            <div className="equity-alert">
-              集中度提示：{detail.concentrationFlag || '客户或供应商集中度偏高'}
-              {detail.concentrationYear ? `（${detail.concentrationYear} 年报）` : ''}
-            </div>
+            <div className="equity-alert">集中度提示：客户或供应商集中度偏高</div>
           )}
-          {detail.shareholders?.length > 0 && (
+          {detail.shareholders.length > 0 && (
             <>
               <ShareholderList items={holders} />
               {detail.shareholders.length > 5 && (
@@ -191,7 +191,7 @@ export default function CompanyRelationsPanel({ entity }) {
         <div className="detail-section trade-section">
           <div className="section-title">
             <span>客户与供应商</span>
-            <em>公开披露 / 招投标口径</em>
+            <em>管理员上传口径</em>
           </div>
           <TradeList
             title="主要客户"
@@ -205,10 +205,7 @@ export default function CompanyRelationsPanel({ entity }) {
             total={detail.supplierTotal}
             side="s"
           />
-          <p className="trade-note">
-            仅列交易金额最高的前 {Math.max(detail.customers.length, detail.suppliers.length, 1)}{' '}
-            家； 交易对手不在算力链清单内，故不进入链上关系图。
-          </p>
+          <p className="trade-note">客户与供应商明细均来自管理员上传的数据，未引用内置静态档案。</p>
         </div>
       )}
     </>

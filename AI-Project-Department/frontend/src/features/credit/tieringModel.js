@@ -461,6 +461,41 @@ export function tierFromLabel(tier) {
 
 const round1 = (value) => Math.round(value * 10) / 10;
 
+/* ---------------- 主动授信（参考值，不构成授信审批结论） ----------------
+   口径：按参考分层给基准额度，再按七维得分在 ±20% 内调节。
+     基准：头部 5,000 万 / 腰部 2,000 万 / 尾部 500 万；
+     系数：60 分 → 0.8、80 分 → 1.0、100 分 → 1.2，超出区间钳制；
+           表内分数为「—」时按 1.0（基准额度）；
+     封顶 1 亿，向下取整到 10 万；命中一票否决返回 0（禁入，不建议新增授信）。 */
+export const SUGGESTED_LIMIT_BASE = { head: 5e7, waist: 2e7, tail: 5e6 };
+export const SUGGESTED_LIMIT_CAP = 1e8;
+const SUGGESTED_LIMIT_STEP = 1e5;
+
+export function suggestedLimitFor({ tier, score, vetoFlag }) {
+  const baseTier = ['head', 'waist', 'tail'].includes(tier) ? tier : 'tail';
+  const base = SUGGESTED_LIMIT_BASE[baseTier];
+  if (vetoFlag) return { amount: 0, base, coef: 0, capped: false, veto: true };
+  const coef = score == null ? 1 : Math.min(1.2, Math.max(0.8, 0.8 + ((score - 60) / 40) * 0.4));
+  const raw = base * coef;
+  return {
+    amount: Math.min(
+      SUGGESTED_LIMIT_CAP,
+      Math.floor(raw / SUGGESTED_LIMIT_STEP) * SUGGESTED_LIMIT_STEP,
+    ),
+    base,
+    coef: Math.round(coef * 100) / 100,
+    capped: raw > SUGGESTED_LIMIT_CAP,
+    veto: false,
+  };
+}
+
+/** 额度展示：≥1 亿按亿、其余按万；禁入额度为 0。 */
+export function formatSuggestedLimit(limit) {
+  const amount = limit?.amount || 0;
+  if (amount >= 1e8) return `${round1(amount / 1e8)} 亿元`;
+  return `${Math.round(amount / 1e4).toLocaleString('zh-CN')} 万元`;
+}
+
 function valueTierFor(company, profile) {
   const sector = company.sector || (Array.isArray(company.level2) ? company.level2[0] : '');
   if (sector && profile.sectorTiers[sector]) return profile.sectorTiers[sector];
@@ -573,11 +608,45 @@ export function evaluateCompany(company, profile = GENERIC_PROFILE, options = {}
   const sectorCount = sectorCountOf(company);
   const veto = detectVeto(company);
 
+  // 表内分数优先：企业信息表带「行业地位 / 市场份额 / … / 总分」列时（解析层写入
+  // tierScores + scoreSource），分数一律取表内值，不再用规则重算、也不按行业权重折算。
+  // 表内分数是通用口径原始分，七维满分合计正好 100（18/18/15/14/13/12/10）。
+  // 只有没有分数列的历史数据才回落到下面的规则测算。
+  const tableScores =
+    company.scoreSource === '管理员上传 Excel' &&
+    company.tierScores &&
+    typeof company.tierScores === 'object'
+      ? company.tierScores
+      : null;
+  const hasAnyTableScore =
+    tableScores && Object.values(tableScores).some((value) => Number.isFinite(value));
+
   const dims = [];
   // raw 是通用口径下的原始分，baseMax 是它的满分档；两者相除得到占比，
   // 再乘本行业权重，得到该维度的实际得分。
   const push = (key, raw, baseMax, reason) => {
     const meta = dimsMeta.find((dim) => dim.key === key);
+    if (tableScores) {
+      const value = tableScores[key];
+      const numeric = Number.isFinite(value);
+      dims.push({
+        key,
+        name: meta.name,
+        // 表内分数用通用基准满分，与 Excel「总分 = 七维之和」口径一致。
+        weight: meta.baseWeight,
+        baseWeight: meta.baseWeight,
+        tone: meta.tone,
+        score: numeric ? value : null,
+        max: meta.baseWeight,
+        raw: numeric ? value : null,
+        baseMax: meta.baseWeight,
+        reason: numeric
+          ? `取自上传企业信息表「${meta.name}」列：${value} 分（满分 ${meta.baseWeight}），以表格为准，未重新测算`
+          : `上传表格中「${meta.name}」为「—」，该维度无分数`,
+        scoreSource: 'table',
+      });
+      return;
+    }
     const ratio = baseMax > 0 ? Math.min(1, Math.max(0, raw / baseMax)) : 0;
     const score = round1(ratio * meta.weight);
     dims.push({
@@ -691,24 +760,47 @@ export function evaluateCompany(company, profile = GENERIC_PROFILE, options = {}
       : '没有环节归属，按最低档 4/10 计',
   );
 
-  const total = round1(dims.reduce((sum, dim) => sum + dim.score, 0));
+  // 表内总分直接用；总分列缺失但七维有分时按七维求和；表里全是「—」则留空显示「—」。
+  // 注意不能用模型的重算结果补位，否则又回到「以模型为准」。
+  const total = tableScores
+    ? hasAnyTableScore
+      ? round1(
+          Number.isFinite(tableScores.total)
+            ? tableScores.total
+            : dims.reduce((sum, dim) => sum + (dim.score || 0), 0),
+        )
+      : null
+    : round1(dims.reduce((sum, dim) => sum + dim.score, 0));
   const labelTier = tierFromLabel(tierKey);
   // 档位（头部 / 腰部 / 尾部）：表内分层优先，缺标注才按分数线兜底。
   // 一票否决不再单独占一档，而是叠加的「禁入」标记 —— 它本来就是尾部的一种，
   // 这样头部 + 腰部 + 尾部恒等于表内 龙头 + 骨干 + 长尾，逐户也一一对应。
   const tier =
-    labelTier || (total >= thresholds.head ? 'head' : total >= thresholds.waist ? 'waist' : 'tail');
+    labelTier ||
+    (total != null && total >= thresholds.head
+      ? 'head'
+      : total != null && total >= thresholds.waist
+        ? 'waist'
+        : 'tail');
   const badgeTier = veto ? 'veto' : tier;
 
   const signals = [tierKey, capital, foundedYear, listed, company.sector];
   const known = signals.filter((value) => value != null && value !== '' && value !== false).length;
+  // 表格口径：禁入企业照常展示表内分数；只有走模型兜底时才按原规则不参与打分。
+  const finalScore = veto && !tableScores ? null : total;
 
   return {
-    score: veto ? null : total,
+    // 表格口径：禁入企业照常展示表内分数、保留禁入徽标，不再由模型置空；
+    // 只有走模型兜底时才按原规则让禁入企业不参与打分。
+    score: finalScore,
+    // 得分来源：table = 直接取上传表格；model = 无分数列时按规则测算。
+    scoreSource: tableScores ? 'table' : 'model',
     tier,
     tierLabel: TIER_META[tier].label,
     // 徽标档位：命中一票否决显示「尾部（禁入）」，但计数仍归入尾部。
     badgeTier,
+    // 主动授信：按档位基准 + 七维得分调节，禁入为 0；参考值，不构成授信结论。
+    suggestedLimit: suggestedLimitFor({ tier, score: finalScore, vetoFlag: Boolean(veto) }),
     // label：档位取表内「分层」列；score：表内未标注，按校准阈值兜底。
     tierSource: labelTier ? 'label' : 'score',
     thresholds,
@@ -753,7 +845,45 @@ export function calibrateThresholds(entries) {
   };
 }
 
-/** 全量企业 → 概览（KPI、分层分布、维度均分、筛选项）。 */
+/** 任意企业条目集合 → 分层统计；页面按筛选结果实时汇总，不保留七维均分。 */
+export function summarizeTieringEntries(entries) {
+  const tierCounts = { head: 0, waist: 0, tail: 0 };
+  const positionCounts = { leader: 0, core: 0, tail: 0, unknown: 0 };
+  const valueTiers = { 核心: 0, 关键配套: 0, 辅助: 0, 边缘: 0 };
+  const regions = new Map();
+  let vetoCount = 0;
+  let evaluatedCount = 0;
+
+  (entries || []).forEach(({ company, evaluation }) => {
+    tierCounts[evaluation.tier] += 1;
+    if (evaluation.vetoFlag) vetoCount += 1;
+    if (
+      evaluation.score != null &&
+      (evaluation.scoreSource === 'table' || !evaluation.vetoFlag)
+    ) {
+      evaluatedCount += 1;
+    }
+    const province = company.region?.province || '未知';
+    regions.set(province, (regions.get(province) || 0) + 1);
+    if (valueTiers[evaluation.valueTier] != null) valueTiers[evaluation.valueTier] += 1;
+    positionCounts[['leader', 'core', 'tail'].includes(company.tier) ? company.tier : 'unknown'] +=
+      1;
+  });
+
+  return {
+    totalCompanies: (entries || []).length,
+    evaluatedCount,
+    tierCounts,
+    vetoCount,
+    positionCounts,
+    valueTiers,
+    regions: Array.from(regions, ([province, count]) => ({ province, count })).sort(
+      (a, b) => b.count - a.count,
+    ),
+  };
+}
+
+/** 全量企业 → 概览（分层统计 + 筛选项）。 */
 export function buildTieringModel(companies, industry) {
   const profile = profileFor(industry);
   const entries = (companies || []).map((company) => ({
@@ -768,65 +898,19 @@ export function buildTieringModel(companies, industry) {
     entry.evaluation = evaluateCompany(entry.company, profile, { thresholds });
   });
 
-  const scored = entries.filter((entry) => !entry.evaluation.vetoFlag);
-  const tierCounts = { head: 0, waist: 0, tail: 0 };
-  entries.forEach((entry) => {
-    tierCounts[entry.evaluation.tier] += 1;
-  });
-  const vetoCount = entries.length - scored.length;
-
-  const avgScore = scored.length
-    ? round1(scored.reduce((sum, entry) => sum + entry.evaluation.score, 0) / scored.length)
-    : 0;
-
-  const dimsMeta = dimensionsFor(profile);
-  const dimAverages = dimsMeta.map((dim) => {
-    const sum = scored.reduce((acc, entry) => {
-      const hit = entry.evaluation.dims.find((item) => item.key === dim.key);
-      return acc + (hit ? hit.score : 0);
-    }, 0);
-    return {
-      key: dim.key,
-      name: dim.name,
-      weight: dim.weight,
-      baseWeight: dim.baseWeight,
-      tone: dim.tone,
-      avg: scored.length ? round1(sum / scored.length) : 0,
-    };
-  });
-
-  const regions = new Map();
+  const summary = summarizeTieringEntries(entries);
   const chains = new Map();
-  const valueTiers = { 核心: 0, 关键配套: 0, 辅助: 0, 边缘: 0 };
-  // 表内「分层」列（模型里叫企业地位清单），作为行业地位维度的输入口径单独统计，
-  // 便于和上传数据逐项核对，避免把模型分层误读成上传分层。
-  const positionCounts = { leader: 0, core: 0, tail: 0, unknown: 0 };
-  entries.forEach(({ company, evaluation }) => {
-    const province = company.region?.province || '未知';
-    regions.set(province, (regions.get(province) || 0) + 1);
+  entries.forEach(({ company }) => {
     if (company.chain) chains.set(company.chain, (chains.get(company.chain) || 0) + 1);
-    if (valueTiers[evaluation.valueTier] != null) valueTiers[evaluation.valueTier] += 1;
-    positionCounts[['leader', 'core', 'tail'].includes(company.tier) ? company.tier : 'unknown'] +=
-      1;
   });
 
   return {
     profile,
     industry: profile.label,
     entries,
-    totalCompanies: entries.length,
-    evaluatedCount: scored.length,
-    avgScore,
-    tierCounts,
-    vetoCount,
-    positionCounts,
+    ...summary,
     thresholds,
-    dimensions: dimsMeta,
-    dimAverages,
-    valueTiers,
-    regions: Array.from(regions, ([province, count]) => ({ province, count })).sort(
-      (a, b) => b.count - a.count,
-    ),
+    dimensions: dimensionsFor(profile),
     chains: Array.from(chains, ([chain, count]) => ({ chain, count })),
   };
 }

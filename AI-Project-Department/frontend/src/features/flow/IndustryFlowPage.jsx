@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { CHAIN_COLOR_POOL } from '../../chainPalette';
 import { normalize } from '../../shared/text';
 import CompanyDetailRail from '../company/CompanyDetailRail';
-import CompanyRelationsPanel from '../company/CompanyRelationsPanel';
+import { TIER_THRESHOLDS, TIERING_DIMENSIONS } from '../credit/tieringModel';
 import './flow.css';
 
 // 「产业链流程」页：把一套业务方法论拆成可逐步查看的 4 步，
@@ -52,6 +52,305 @@ function tierMatches(filter, tier) {
   if (filter === 'leader') return tier === 'leader';
   if (filter === 'head') return tier === 'leader' || tier === 'core';
   return true;
+}
+
+/* ---------------- 上传数据 → 流程页模型 ---------------- */
+
+// 流程页不再读取 public/data 下的内置建链快照。这里把管理员上传后的后端合并数据
+// 映射成流程页现有组件需要的形状；没有上传时直接返回 null，页面渲染空状态。
+function buildFlowModelFromAtlas(atlas, selectedIndustry) {
+  const source = atlas || {};
+  const companies = Array.isArray(source.companies) ? source.companies : [];
+  const relations = Array.isArray(source.relations) ? source.relations : [];
+  const palette = Array.isArray(source.atlasPalette) ? source.atlasPalette : [];
+  const paletteByLabel = new Map(palette.map((item) => [normalize(item?.label), item]));
+
+  const chainOrder = [];
+  const pushChain = (label) => {
+    const name = String(label || '').trim();
+    if (name && !chainOrder.some((item) => normalize(item) === normalize(name))) chainOrder.push(name);
+  };
+  (Array.isArray(source.chainOrder) ? source.chainOrder : []).forEach(pushChain);
+  palette.forEach((item) => pushChain(item?.label));
+  companies.forEach((company) => pushChain(company?.chain));
+
+  const levels = [];
+  const levelByKey = new Map();
+  chainOrder.forEach((chain, index) => {
+    const meta = paletteByLabel.get(normalize(chain)) || {};
+    const sectors = [];
+    const pushSector = (label) => {
+      const name = String(label || '').trim();
+      if (name && !sectors.some((item) => normalize(item) === normalize(name))) sectors.push(name);
+    };
+    (Array.isArray(meta.sectors) ? meta.sectors : []).forEach(pushSector);
+    companies
+      .filter((company) => normalize(company?.chain) === normalize(chain))
+      .forEach((company) => pushSector(company?.sector));
+
+    const childrenBySector = new Map();
+    const children = sectors.map((sector) => {
+      const child = {
+        nodeKey: `${chain}|${sector}`,
+        label: sector,
+        companyCount: 0,
+        companies: [],
+        heads: [],
+      };
+      childrenBySector.set(normalize(sector), child);
+      return child;
+    });
+    const level = {
+      code: meta.code || String(index + 1).padStart(2, '0'),
+      label: chain,
+      position: meta.side === 'top' ? '上游' : meta.side === 'bottom' ? '下游' : '中游',
+      note: meta.note || '',
+      childCount: children.length,
+      companyCount: 0,
+      companyRowCount: 0,
+      children,
+    };
+    levelByKey.set(normalize(chain), { level, childrenBySector });
+    levels.push(level);
+  });
+
+  const moatKeys = new Set(['tech', 'customer', 'position', 'linkValue']);
+  const rule = {
+    version: '上传表格口径',
+    label: '分层分类规则',
+    coverage: '取自管理员上传的企业信息表',
+    basis: '七维表内分数直接汇总，未重新测算',
+    scoreTotal: 100,
+    dimensionGroups: [
+      { key: 'base', label: '基础维度', note: '规模与份额' },
+      { key: 'moat', label: '壁垒维度', note: '技术、客户与环节价值' },
+    ],
+    dimensions: TIERING_DIMENSIONS.map((dim) => ({
+      key: dim.key,
+      label: dim.name,
+      kind: moatKeys.has(dim.key) ? 'moat' : 'base',
+      weight: dim.weight,
+      enabled: true,
+      note: dim.basis,
+    })),
+    moatGate: {
+      key: 'moatGate',
+      enabled: false,
+      min: 70,
+      label: '壁垒分门槛',
+      desc: '启用后：总分达到龙头阈值、但壁垒分低于门槛的企业自动降为骨干。',
+    },
+    tiers: [
+      { key: 'leader', label: '龙头', min: TIER_THRESHOLDS.head, max: null, desc: `综合得分 ≥${TIER_THRESHOLDS.head}` },
+      {
+        key: 'core',
+        label: '骨干',
+        min: TIER_THRESHOLDS.waist,
+        max: TIER_THRESHOLDS.head - 1,
+        desc: `综合得分 ${TIER_THRESHOLDS.waist}–${TIER_THRESHOLDS.head - 1}`,
+      },
+      { key: 'tail', label: '长尾', min: 0, max: TIER_THRESHOLDS.waist - 1, desc: `综合得分 <${TIER_THRESHOLDS.waist}` },
+    ],
+    hardGates: [],
+    sources: ['管理员上传的企业信息表'],
+    limitations: '仅展示上传数据；未接入外部评级与公开披露明细。',
+    knownIssues: [],
+    configurable: true,
+    scoreSource: { simulated: false },
+  };
+
+  const tierOf = (company) => {
+    const raw = String(company?.tier || '').trim();
+    if (['leader', '龙头', '头部'].includes(raw)) return 'leader';
+    if (['core', '骨干', '腰部'].includes(raw)) return 'core';
+    if (['tail', '长尾', '尾部'].includes(raw)) return 'tail';
+    const total = Number(company?.tierScores?.total ?? company?.scoreTotal);
+    if (Number.isFinite(total)) {
+      if (total >= TIER_THRESHOLDS.head) return 'leader';
+      if (total >= TIER_THRESHOLDS.waist) return 'core';
+    }
+    return 'tail';
+  };
+
+  const gradeFor = (company, tier) => {
+    if (GRADE_META[company?.grade]) return company.grade;
+    if (tier === 'leader') return '核心主业';
+    if (tier === 'core') return '核心';
+    return '关联';
+  };
+
+  const seenNames = new Set();
+  const gradeCounts = new Map();
+  let listedCount = 0;
+  companies.forEach((company) => {
+    const name = String(company?.name || '').trim();
+    if (!name || seenNames.has(name)) return;
+    seenNames.add(name);
+    const tier = tierOf(company);
+    const grade = gradeFor(company, tier);
+    gradeCounts.set(grade, (gradeCounts.get(grade) || 0) + 1);
+    if (company?.listed === true || company?.companyType === 'listed' || company?.stockCode) {
+      listedCount += 1;
+    }
+    const scoreDetail = {};
+    TIERING_DIMENSIONS.forEach((dim) => {
+      const value = company?.tierScores?.[dim.key];
+      if (value !== undefined && value !== null && value !== '') {
+        const numeric = Number(value);
+        if (Number.isFinite(numeric)) scoreDetail[dim.key] = numeric;
+      }
+    });
+
+    const view = {
+      ...company,
+      name,
+      tier,
+      grade,
+      scoreDetail,
+      products: company?.sector || company?.secondarySector || company?.products || '',
+    };
+    const chainKey = normalize(company?.chain) || '__unknown__';
+    let group = levelByKey.get(chainKey);
+    if (!group) {
+      const level = {
+        code: String(levels.length + 1).padStart(2, '0'),
+        label: '未归环节',
+        position: '—',
+        note: '上传表里没有标注一级环节的企业',
+        childCount: 0,
+        companyCount: 0,
+        companyRowCount: 0,
+        children: [],
+      };
+      group = { level, childrenBySector: new Map() };
+      levelByKey.set(chainKey, group);
+      levels.push(level);
+    }
+    const sector = String(company?.sector || '').trim() || '未细分环节';
+    const sectorKey = normalize(sector);
+    let child = group.childrenBySector.get(sectorKey);
+    if (!child) {
+      child = {
+        nodeKey: `${group.level.label}|${sector}`,
+        label: sector,
+        companyCount: 0,
+        companies: [],
+        heads: [],
+      };
+      group.childrenBySector.set(sectorKey, child);
+      group.level.children.push(child);
+    }
+    child.companies.push(view);
+  });
+
+  levels.forEach((level) => {
+    const names = new Set();
+    let rowCount = 0;
+    level.children.forEach((child) => {
+      child.companyCount = child.companies.length;
+      rowCount += child.companies.length;
+      child.companies.forEach((company) => names.add(company.name));
+    });
+    level.childCount = level.children.length;
+    level.companyCount = names.size;
+    level.companyRowCount = rowCount;
+  });
+
+  const stats = {
+    level1: levels.length,
+    level2: levels.reduce((sum, level) => sum + level.childCount, 0),
+    companies: seenNames.size,
+    listed: listedCount,
+    nonListed: Math.max(seenNames.size - listedCount, 0),
+    rawRows: companies.length,
+    coreMain: gradeCounts.get('核心主业') || 0,
+    coreGrade: gradeCounts.get('核心') || 0,
+  };
+  const relationNames = new Set();
+  relations.forEach((relation) => {
+    if (relation?.from) relationNames.add(normalize(relation.from));
+    if (relation?.to) relationNames.add(normalize(relation.to));
+  });
+
+  const steps = [
+    {
+      id: 'nodes',
+      index: 1,
+      title: '形成环节骨架',
+      note: '先定一级、二级环节，把链的骨架搭起来',
+      detail: '环节骨架取自管理员上传的产业链骨架表与企业信息表；没有上传时不展示任何内置环节。',
+      status: 'ready',
+      stats: { level1: stats.level1, level2: stats.level2 },
+      rule,
+    },
+    {
+      id: 'companies',
+      index: 2,
+      title: '全量企业入链',
+      note: '把上传的企业按一级、二级环节归位',
+      detail: '企业清单只来自管理员上传的企业信息表，不再读取内置静态分片。',
+      status: 'ready',
+      stats: {
+        companies: stats.companies,
+        listed: stats.listed,
+        nonListed: stats.nonListed,
+        rawRows: stats.rawRows,
+        coreMain: stats.coreMain,
+        coreGrade: stats.coreGrade,
+      },
+      rule,
+    },
+    {
+      id: 'heads',
+      index: 3,
+      title: '企业分层分类',
+      note: '按表内分数展示龙头 / 骨干 / 长尾',
+      detail: '七个维度的分数直接取上传表格，页面不重新测算。',
+      status: 'ready',
+      stats: {},
+      rule,
+    },
+    {
+      id: 'relations',
+      index: 4,
+      title: '关键关系展示',
+      note: '展示上传的供销 / 股权关系',
+      detail: '关系数据来自管理员上传的关系表；没有上传关系表时这块为空。',
+      status: 'ready',
+      stats: { total: relations.length, companies: relationNames.size },
+      rule,
+    },
+  ];
+
+  return {
+    industry: source.industry || selectedIndustry || '上传产业',
+    schemaVersion: source.schemaVersion,
+    generatedAt: source.generatedAt,
+    source: source.source || '管理员上传数据',
+    stats,
+    steps,
+    levels,
+    companies,
+    relations,
+    positions: [
+      {
+        id: 'chain',
+        label: '上传产业链',
+        level1Count: stats.level1,
+        level2Count: stats.level2,
+        companyCount: stats.companies,
+      },
+    ],
+    distributions: {
+      grades: Array.from(gradeCounts, ([grade, count]) => ({ grade, count })),
+    },
+    territory: null,
+    customerTerritory: null,
+    customerStats: {},
+    externalMentions: [],
+    externalVerified: [],
+    externalNote: '',
+  };
 }
 
 /* ---------------- 步骤进度条 ---------------- */
@@ -894,10 +1193,9 @@ function RelationsPanel({ step, hubs, total = 0 }) {
   );
 }
 
-/* ---------------- 属地取值：兼容两种数据形态 ----------------
-   storage-chain.json 的 companies[] 带 `territory`；
-   companies-storage.json 的分片企业带 `region` + research.additionalFields.territory*。
-   详情栏/侧栏可能拿到任一种，这里统一成一个结构，避免某条路径显示"待补充"。 */
+/* ---------------- 属地取值：兼容上传数据的两种写法 ----------------
+   上传企业可能带 `territory`，也可能带 `region` + research.additionalFields.territory*。
+   这里统一成一个结构，避免某条路径显示"待补充"。 */
 function territoryOf(company) {
   if (!company) return {};
   if (company.territory?.province) return company.territory;
@@ -1429,8 +1727,6 @@ function RelationRail({ company, edges, onClose, onOpen }) {
           <RelField label="发言主题" value={profile.prefSpeeches} />
           <RelField label="备注" value={profile.prefNote} />
         </section>
-        {/* 算力链：实控人 / 前十大股东 / 客户供应商明细（按信用代码按需加载） */}
-        <CompanyRelationsPanel entity={company} />
       </div>
     </aside>
   );
@@ -1438,26 +1734,16 @@ function RelationRail({ company, edges, onClose, onOpen }) {
 
 /* ---------------- 页面 ---------------- */
 
-// 已建成完整建链数据的行业 → 链文件与企业分片。未列出的行业显示空状态提示，不静默回落。
-// 集成电路的内置企业清单与建链快照已删除，只认上传数据；上传后由产业图谱/地图展示，
-// 这里不再保留静态分片，避免又出现一份写死的企业列表。
-const CHAIN_FILES_BY_INDUSTRY = {
-  储能产业: {
-    chain: 'data/industries/storage-chain.json',
-    shard: 'data/industries/companies-storage.json',
-  },
-  算力产业: {
-    chain: 'data/industries/compute-chain.json',
-    shard: 'data/industries/companies-compute.json',
-  },
-};
-
-const FLOW_INDUSTRIES = Object.keys(CHAIN_FILES_BY_INDUSTRY);
-
-export default function IndustryFlowPage({ selectedIndustry = '', companyDetailPropsFor }) {
-  const [data, setData] = useState(null);
-  const [shard, setShard] = useState(null);
-  const [error, setError] = useState('');
+export default function IndustryFlowPage({
+  selectedIndustry = '',
+  companyDetailPropsFor,
+  atlas = null,
+}) {
+  const data = useMemo(() => {
+    const companies = Array.isArray(atlas?.companies) ? atlas.companies : [];
+    if (!companies.length) return null;
+    return buildFlowModelFromAtlas(atlas, selectedIndustry);
+  }, [atlas, selectedIndustry]);
   const [activeStep, setActiveStep] = useState(0);
   const [expanded, setExpanded] = useState('');
   const [showCompanies, setShowCompanies] = useState(true);
@@ -1471,51 +1757,22 @@ export default function IndustryFlowPage({ selectedIndustry = '', companyDetailP
   const [moatGateOverride, setMoatGateOverride] = useState(null);
 
   useEffect(() => {
-    let cancelled = false;
-    const base = document.baseURI;
-    const files = CHAIN_FILES_BY_INDUSTRY[selectedIndustry];
-    setData(null);
-    setShard(null);
-    setError('');
     setActiveStep(0);
     setExpanded('');
     setSelectedCompany(null);
     setSelectedRelation(null);
-    // 未建设建链数据的行业不发起请求，渲染层会给出可见的空状态提示。
-    if (!files) return undefined;
-    Promise.all([
-      fetch(new URL(files.chain, base).href).then((response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        return response.json();
-      }),
-      // 企业分片用于点击标签后打开企业详情；缺失时不阻塞页面。
-      fetch(new URL(files.shard, base).href)
-        .then((response) => (response.ok ? response.json() : null))
-        .catch(() => null),
-    ])
-      .then(([chainPayload, shardPayload]) => {
-        if (cancelled) return;
-        setData(chainPayload);
-        setShard(shardPayload);
-      })
-      .catch((reason) => {
-        if (!cancelled) setError(reason.message || '数据加载失败');
-      });
-    return () => {
-      cancelled = true;
-    };
   }, [selectedIndustry]);
 
-  // 企业简称 / 全称 -> 分片里的企业对象，供标签点击联动详情
+  // 企业全称 / 简称 -> 上传数据里的企业对象，供标签点击联动详情
   const entityByName = useMemo(() => {
     const map = new Map();
-    (shard?.companies || []).forEach((company) => {
+    (data?.companies || []).forEach((company) => {
       map.set(normalize(company.name), company);
-      const short = company.research?.additionalFields?.stockShort;
+      const short = company.research?.additionalFields?.stockShort || company.stockShort;
       if (short) map.set(normalize(short), company);
     });
     return map;
-  }, [shard]);
+  }, [data]);
 
   const toggleNode = (key) => setExpanded((current) => (current === key ? '' : key));
   const selectStep = (index) => {
@@ -1744,35 +2001,11 @@ export default function IndustryFlowPage({ selectedIndustry = '', companyDetailP
     });
   };
 
-  // 未建设建链数据的行业：给出可见的空状态，不静默显示其他产业链的内容。
-  if (!FLOW_INDUSTRIES.includes(selectedIndustry)) {
-    return (
-      <main className="flow-page">
-        <div className="flow-empty" role="status">
-          「{selectedIndustry || '当前产业链'}
-          」的建链流程数据暂未建成。已建成
-          {FLOW_INDUSTRIES.map((name) => `「${name}」`).join('')}
-          ，请通过右上角产业链切换查看。
-        </div>
-      </main>
-    );
-  }
-
-  if (error) {
-    return (
-      <main className="flow-page">
-        <div className="flow-error" role="alert">
-          {selectedIndustry || '产业链'}数据加载失败：{error}
-        </div>
-      </main>
-    );
-  }
-
   if (!data) {
     return (
       <main className="flow-page">
         <div className="flow-loading" role="status">
-          正在加载{selectedIndustry || '产业链'}数据…
+          {selectedIndustry || '当前产业'}暂无上传数据。请在「数据管理」上传企业信息表与产业链骨架表后查看建链流程。
         </div>
       </main>
     );
@@ -1836,8 +2069,8 @@ export default function IndustryFlowPage({ selectedIndustry = '', companyDetailP
 
       {industryMismatch && (
         <p className="flow-industry-notice">
-          本页演示的是<b>{data.industry}</b>的建链方法；顶部当前一级链为「{selectedIndustry}
-          」，本页暂无该行业独立建链数据，图谱 / 地图页签会跟随该选择切换。
+          当前上传数据属于<b>{data.industry}</b>；顶部选中的是「{selectedIndustry}
+          」，请先上传该产业的数据后再查看对应建链流程。
         </p>
       )}
 

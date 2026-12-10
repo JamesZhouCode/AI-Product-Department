@@ -16,6 +16,10 @@ const STORAGE_VERSION = 3;
 // localStorage 只存「刷新后首屏够用」的关系量：先按上限截断，配额不足时再降级。
 const RELATION_STORAGE_LIMIT = 12000;
 const RELATION_STORAGE_FALLBACK = 2000;
+// 招投标事件（万条级别）缓存时按企业截断：每家只留最近若干条，
+// 保证「是否有招投标」的筛选/统计口径不变，又不撑爆 localStorage。
+const BID_STORAGE_LIMIT = 5;
+const BID_STORAGE_FALLBACK = 2;
 
 const list = (value) => (Array.isArray(value) ? value : []);
 const storage = () =>
@@ -29,11 +33,26 @@ function storageKey(industryId) {
  * 压缩持久化：localStorage 通常只有 5MB，全量企业对象（含重复派生字段）
  * 在 2400 家 + 9000 条关系时会超容。写入时只存原子字段，读取时重建派生字段。
  */
+/** 按企业分组保留最近若干条招投标事件（整批事件按日期已经倒序）。 */
+function packBidEvents(events, limit) {
+  const perCompany = new Map();
+  const result = [];
+  for (const event of Array.isArray(events) ? events : []) {
+    const key = String(event?.creditCode || event?.name || '').trim();
+    const count = perCompany.get(key) || 0;
+    if (count >= limit) continue;
+    perCompany.set(key, count + 1);
+    result.push(event);
+  }
+  return result;
+}
+
 function packData(data, options = {}) {
   const companies = data?.companies || [];
   const relationLimit = Number.isFinite(options.relationLimit)
     ? options.relationLimit
     : RELATION_STORAGE_LIMIT;
+  const bidLimit = Number.isFinite(options.bidLimit) ? options.bidLimit : BID_STORAGE_LIMIT;
   const inChain = new Set(companies.map((company) => String(company.name || '').trim()));
   const relations = [];
   for (const relation of data?.relations || []) {
@@ -121,6 +140,49 @@ function packData(data, options = {}) {
       p: event.projectName,
       d: event.startedAt,
       o: event.note,
+    })),
+    // 招投标事件（万条级别）：按企业分组只留最近 bidLimit 条，字段压到单字母，
+    // 避免 localStorage 配额溢出；命中企业的筛选/统计口径不受截断影响。
+    biddingEvents: packBidEvents(data?.biddingEvents, bidLimit).map((event) => ({
+      n: event.name,
+      c: event.creditCode,
+      r: event.role,
+      o: event.originalName,
+      d: event.date,
+      y: event.noticeType,
+      t: event.title,
+      p: event.projectName,
+      v: event.province,
+      w: event.city,
+      m: event.procurement,
+      b: event.budget,
+      a: event.amount,
+      e: event.tenderee,
+      i: event.winner,
+      s: event.source,
+    })),
+    // 债券发行事件（几千条级别）：债券表是全市场口径，本地缓存只留链内企业的记录
+    // （未命中的发行人挂不到任何企业上，存下来只会白占配额），再按企业截断。
+    bondEvents: packBidEvents(
+      (data?.bondEvents || []).filter((event) =>
+        inChain.has(String(event?.name || '').trim()),
+      ),
+      bidLimit,
+    ).map((event) => ({
+      n: event.name,
+      c: event.creditCode,
+      t: event.title,
+      v: event.variety,
+      g: event.category,
+      a: event.scale,
+      s: event.status,
+      d: event.acceptedAt,
+      u: event.updatedAt,
+      p: event.province,
+      i: event.industry,
+      w: event.underwriter,
+      k: event.code,
+      m: event.market,
     })),
     // 企业营销信息表记录：企业对象上已带营销状态，这里保留原始记录供合并 / 统计使用。
     marketingRecords: (data?.marketingRecords || []).map((record) => ({
@@ -253,9 +315,48 @@ function unpackData(packed) {
     startedAt: event.d || '',
     note: event.o || '',
   }));
-  const withEvents = attachProjectEvents(
-    attachCapitalEvents(companies, capitalEvents),
-    projectEvents,
+  const biddingEvents = (packed.biddingEvents || []).map((event, index) => ({
+    id: `bid-local-${index + 1}`,
+    name: event.n || '',
+    creditCode: event.c || '',
+    role: event.r || '中标方',
+    originalName: event.o || '',
+    date: event.d || '',
+    noticeType: event.y || '',
+    title: event.t || '',
+    projectName: event.p || '',
+    province: event.v || '',
+    city: event.w || '',
+    procurement: event.m || '',
+    budget: event.b || '',
+    amount: event.a || '',
+    tenderee: event.e || '',
+    winner: event.i || '',
+    source: event.s || '',
+  }));
+  const bondEvents = (packed.bondEvents || []).map((event, index) => ({
+    id: `bond-local-${index + 1}`,
+    name: event.n || '',
+    creditCode: event.c || '',
+    title: event.t || '',
+    variety: event.v || '',
+    category: event.g || '',
+    scale: event.a || '',
+    status: event.s || '',
+    acceptedAt: event.d || '',
+    updatedAt: event.u || '',
+    province: event.p || '',
+    industry: event.i || '',
+    underwriter: event.w || '',
+    code: event.k || '',
+    market: event.m || '',
+  }));
+  const withEvents = attachBondEvents(
+    attachBidEvents(
+      attachProjectEvents(attachCapitalEvents(companies, capitalEvents), projectEvents),
+      biddingEvents,
+    ),
+    bondEvents,
   );
   return {
     ...meta,
@@ -265,6 +366,8 @@ function unpackData(packed) {
     relations,
     capitalEvents,
     projectEvents,
+    biddingEvents,
+    bondEvents,
   };
 }
 
@@ -300,7 +403,7 @@ export function saveAtlasOverride(industryId, { fileName, data, uploadedAt, clea
   const store = storage();
   if (!store || !industryId) return null;
   const key = storageKey(industryId);
-  const build = (relationLimit) => ({
+  const build = (relationLimit, bidLimit) => ({
     version: STORAGE_VERSION,
     fileName: String(fileName || (cleared ? '' : '未命名文件')),
     uploadedAt: uploadedAt || new Date().toISOString(),
@@ -308,18 +411,25 @@ export function saveAtlasOverride(industryId, { fileName, data, uploadedAt, clea
     // cleared：上传文件被全部删除后的「空数据源」状态，
     // 与「从未上传」（无存档）区分开，避免前端回落到内置静态分片。
     cleared: Boolean(cleared),
-    data: packData(data, { relationLimit }),
+    data: packData(data, { relationLimit, bidLimit }),
   });
-  // 配额兜底：关系表过大时按上限逐级下调重试，优先保证企业数据能落盘
-  // （关系线少几条不影响前端展示，写入失败则整个数据源都退不回来）。
+  // 配额兜底：关系表 / 招投标事件过大时按上限逐级下调重试，优先保证企业数据能落盘
+  // （关系线少几条、招投标详情少展示几条，都不影响「是否命中」的筛选与统计口径）。
   const relationCount = (data?.relations || []).length;
-  const attempts =
+  const bidCount = (data?.biddingEvents || []).length;
+  const attempts = [];
+  const relationSteps =
     relationCount > RELATION_STORAGE_FALLBACK
       ? [RELATION_STORAGE_LIMIT, RELATION_STORAGE_FALLBACK, 0]
       : [RELATION_STORAGE_LIMIT];
+  const bidSteps =
+    bidCount > 1000 ? [BID_STORAGE_LIMIT, BID_STORAGE_FALLBACK, 1] : [BID_STORAGE_LIMIT];
+  relationSteps.forEach((relationLimit) => {
+    bidSteps.forEach((bidLimit) => attempts.push({ relationLimit, bidLimit }));
+  });
   let lastError = null;
-  for (const limit of attempts) {
-    const payload = build(limit);
+  for (const { relationLimit, bidLimit } of attempts) {
+    const payload = build(relationLimit, bidLimit);
     try {
       store.setItem(key, JSON.stringify(payload));
       return payload;
@@ -425,7 +535,37 @@ const COLUMN_ALIASES = {
   mainBusiness: ['主要业务', '主营业务', '主营描述', 'mainbusiness', 'business'],
   actualController: ['实际控制人', '实控人', '控制人', 'controller'],
   executives: ['高管任职/主要人员', '高管任职', '主要人员', '高管情况', '高管', 'executives'],
+  // 分层分类的七维分数与总分：以业务上传表为唯一口径，页面不再重算。
+  // 表里的分数是通用口径原始分（七维满分合计 100），直接相加即为「总分」。
+  scorePosition: ['行业地位'],
+  scoreShare: ['市场份额'],
+  scoreTech: ['技术壁垒'],
+  scoreLinkValue: ['环节价值'],
+  scoreScale: ['规模盈利'],
+  scorePurity: ['主业纯度'],
+  scoreCustomer: ['客户结构'],
+  scoreTotal: ['总分', '七维总分', '合计得分'],
 };
+
+// 七维分数字段 → 模型维度 key。分数列值为数字或「—」，统一转数值，空/占位视为缺分。
+export const TIERING_SCORE_FIELDS = {
+  position: 'scorePosition',
+  tech: 'scoreTech',
+  share: 'scoreShare',
+  scale: 'scoreScale',
+  customer: 'scoreCustomer',
+  linkValue: 'scoreLinkValue',
+  purity: 'scorePurity',
+};
+
+function parseScoreCell(value) {
+  const text = String(value ?? '')
+    .replace(/,/g, '')
+    .trim();
+  if (!text || /^[-—–]+$/.test(text)) return null;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : null;
+}
 
 // 资本市场波动表（交易所受理的 IPO / 再融资 / 并购重组事件）。
 // 与关系表、企业表分开上传，按统一社会信用代码（其次工商全称）挂到企业上。
@@ -444,6 +584,57 @@ const CAPITAL_ALIASES = {
 
 // 项目信息表（企业参与的重大项目：国家级 / 省级 / 专项项目）。
 // 与企业表、资本表分开上传，按统一社会信用代码（其次工商全称）挂到企业上。
+// 招投标信息表（中标方 / 招标方在公告中的参与记录）。
+// 按企业工商名称 + 统一社会信用代码挂到企业 company.biddingEvents，
+// 地图「营销契机 → 招投标」筛选、「统计概览 → 招投标」与企业详情卡共用这份数据。
+const BID_ALIASES = {
+  name: ['企业工商名称', '工商全称', '企业名称', '公司名称', '工商名称'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  role: ['角色类型'],
+  originalName: ['原始名称'],
+  date: ['公告日期', '发布日期'],
+  noticeType: ['公告类型'],
+  title: ['公告标题'],
+  projectName: ['项目名称'],
+  province: ['省份'],
+  city: ['城市'],
+  procurement: ['采购方式'],
+  budget: ['预算金额'],
+  amount: ['中标金额'],
+  tenderee: ['招标方(原文)', '招标方（原文）', '招标方'],
+  winner: ['中标方(原文)', '中标方（原文）', '中标方'],
+  source: ['信息来源'],
+};
+
+// 债券信息表（交易所 / 交易商协会受理的债券发行项目：公司债 / ABS / 公募 REITs…）。
+// 主体是「发行项目」而非企业名录，按发行人名称挂到 company.bondEvents，
+// 地图「营销契机 → 发行债券」筛选、「统计概览 → 发行债券」与企业详情卡共用这份数据。
+// 多 sheet 的汇总表（上交所 / 深交所 / 北交所 / 交易商协会）会各自命中一次，
+// 解析后按「发行人 + 债券名称 + 受理日期」去重，同一只债券只留一条。
+const BOND_ALIASES = {
+  name: ['发行人', '发行人名称', '发行主体', '发行方'],
+  creditCode: ['统一社会信用代码', '发行人统一社会信用代码', '信用代码'],
+  title: ['债券名称', '债券项目名称', '债券全称'],
+  variety: ['品种', '债券类别', '债券类型'],
+  category: ['产品类别', '资产类别'],
+  scale: [
+    '计划发行规模(亿元)',
+    '计划发行规模（亿元）',
+    '申报规模(亿元)',
+    '申报规模（亿元）',
+    '计划发行金额(亿元)',
+    '计划发行金额（亿元）',
+    '发行规模',
+  ],
+  status: ['项目状态', '审核状态'],
+  acceptedAt: ['受理日期', '申报日期'],
+  updatedAt: ['更新日期', '最新更新日期'],
+  province: ['省份(推断)', '省份（推断）', '发行人省份', '省份'],
+  industry: ['所属行业'],
+  underwriter: ['承销商/管理人', '承销商', '主承销商'],
+  code: ['项目编号', '项目ID'],
+};
+
 const PROJECT_ALIASES = {
   name: ['工商全称', '企业名称', '公司名称', '工商名称'],
   creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
@@ -845,6 +1036,20 @@ function toCompany(row, columns, index, industryLabel) {
   });
   // 7 个资质列（是/否）：只保留为「是」的项，全部为否时不写字段，减小落库体积。
   const qualifications = parseQualifications(row, columns.qualifications);
+  // 七维分数：以表内列为准。任一维有数字就带 tierScores；总分列优先，
+  // 缺失时由评分模型按七维求和兜底（不用模型规则重算）。
+  const tierScores = {};
+  Object.entries(TIERING_SCORE_FIELDS).forEach(([key, field]) => {
+    const score = parseScoreCell(cellValue(row, columns[field]));
+    if (score != null) tierScores[key] = score;
+  });
+  const sheetTotal = parseScoreCell(cellValue(row, columns.scoreTotal));
+  if (sheetTotal != null) tierScores.total = sheetTotal;
+  // 只要表里存在分数列就带上 tierScores（可能为空对象）：空对象表示表里该行是「—」，
+  // 页面应显示「—」而不是偷偷用模型重算出一个分数。
+  const hasScoreColumns =
+    columns.scoreTotal !== undefined ||
+    Object.values(TIERING_SCORE_FIELDS).some((field) => columns[field] !== undefined);
 
   // 二级口径优先级：表里的「二级环节」→「全部环节」→「细分领域/主营定位」，
   // 最后回落到「主要环节」，保证新老模板都能解析出可用的二级环节。
@@ -891,6 +1096,7 @@ function toCompany(row, columns, index, industryLabel) {
     classificationMethod: '管理员上传',
     classificationSource: '管理员上传 Excel',
     ...(tier ? { tier } : {}),
+    ...(hasScoreColumns ? { tierScores, scoreSource: '管理员上传 Excel' } : {}),
     ...(qualifications ? { qualifications } : {}),
     ...(stockCode ? { stockCode } : {}),
     ...(status ? { businessStatus: status } : {}),
@@ -931,6 +1137,26 @@ function isCapitalSheet(header) {
   return (
     pickColumn(header, CAPITAL_ALIASES.type) !== undefined &&
     pickColumn(header, CAPITAL_ALIASES.name) !== undefined
+  );
+}
+
+/** 表头是否属于「招投标信息表」：必须有「角色类型」+「项目名称」+ 企业全称三列。
+ *  项目信息表也有「项目名称」，但没有「角色类型」，据此区分两者。 */
+function isBidSheet(header) {
+  return (
+    pickColumn(header, BID_ALIASES.role) !== undefined &&
+    pickColumn(header, BID_ALIASES.projectName) !== undefined &&
+    pickColumn(header, BID_ALIASES.name) !== undefined
+  );
+}
+
+/** 表头是否属于「债券信息表」：必须有「发行人」+「债券名称」两列。
+ *  企业信息表用的是「工商全称 / 企业名称」，招投标表用的是「招标方 / 中标方」，
+ *  都不会带「发行人」，因此不会被误判。 */
+function isBondSheet(header) {
+  return (
+    pickColumn(header, BOND_ALIASES.name) !== undefined &&
+    pickColumn(header, BOND_ALIASES.title) !== undefined
   );
 }
 
@@ -1441,6 +1667,119 @@ function parseProjectRows(rows, sheetName = '') {
   return events;
 }
 
+function parseBidRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, BID_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), BID_ALIASES);
+  const events = [];
+  const seen = new Set();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const projectName = cellValue(row, columns.projectName);
+    if (!projectName) return;
+    const role = cellValue(row, columns.role) || '中标方';
+    const date = normalizeEventDate(cellValue(row, columns.date));
+    const title = cellValue(row, columns.title);
+    const key = `${name}::${role}::${projectName}::${date}::${title}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    events.push({
+      id: `bid-${sheetName || 'tender'}-${events.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      role,
+      originalName: cellValue(row, columns.originalName),
+      date,
+      noticeType: cellValue(row, columns.noticeType),
+      title,
+      projectName,
+      province: cellValue(row, columns.province),
+      city: cellValue(row, columns.city),
+      procurement: cellValue(row, columns.procurement),
+      budget: cellValue(row, columns.budget),
+      amount: cellValue(row, columns.amount),
+      tenderee: cellValue(row, columns.tenderee),
+      winner: cellValue(row, columns.winner),
+      source: cellValue(row, columns.source),
+    });
+  });
+  return events;
+}
+
+export function bidEventKey(event) {
+  return [
+    String(event?.name || '').trim(),
+    String(event?.role || '').trim(),
+    String(event?.projectName || '').trim(),
+    String(event?.date || '').trim(),
+    String(event?.title || '').trim(),
+  ].join('::');
+}
+
+/**
+ * 发行规模：表格里的「50.00」是单元格格式带出来的两位小数，去掉无意义的尾零，
+ * 统一显示成「50」「5.01」；非数字（空 / 「-」）原样返回空串。
+ */
+function normalizeBondScale(value) {
+  const text = String(value ?? '')
+    .replace(/[,，\s]/g, '')
+    .trim();
+  if (!text) return '';
+  const number = Number(text);
+  if (!Number.isFinite(number)) return text;
+  return String(Math.round(number * 10000) / 10000);
+}
+
+/**
+ * 债券信息表逐行转换：一行 = 一只债券的发行项目。
+ * 只保留「发行人 + 债券名称」都有的行（深交所 / 交易商协会的分表没有发行人列，
+ * 它们的记录已包含在汇总页里，缺发行人的行无法挂到企业上，直接跳过）。
+ */
+function parseBondRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, BOND_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), BOND_ALIASES);
+  const events = [];
+  const seen = new Set();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    const title = cellValue(row, columns.title);
+    if (!name || !title) return;
+    const acceptedAt = normalizeEventDate(cellValue(row, columns.acceptedAt));
+    const key = `${name}::${title}::${acceptedAt}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    events.push({
+      id: `bond-${sheetName || 'bond'}-${events.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      title,
+      variety: cellValue(row, columns.variety),
+      category: cellValue(row, columns.category),
+      scale: normalizeBondScale(cellValue(row, columns.scale)),
+      status: cellValue(row, columns.status),
+      acceptedAt,
+      updatedAt: normalizeEventDate(cellValue(row, columns.updatedAt)),
+      province: cellValue(row, columns.province),
+      industry: cellValue(row, columns.industry),
+      underwriter: cellValue(row, columns.underwriter),
+      code: cellValue(row, columns.code),
+      // 工作表名就是市场（上交所 / 深交所 / 北交所 / 交易商协会 / 汇总页）。
+      market: sheetName,
+    });
+  });
+  return events;
+}
+
+export function bondEventKey(event) {
+  return [
+    String(event?.name || '').trim(),
+    String(event?.title || '').trim(),
+    String(event?.acceptedAt || '').trim(),
+  ].join('::');
+}
+
 export function capitalEventKey(event) {
   return [
     String(event?.name || '').trim(),
@@ -1510,6 +1849,16 @@ export function attachCapitalEvents(companies, events) {
 /** 项目信息事件 → company.projectEvents（按项目开始时间倒序）。 */
 export function attachProjectEvents(companies, events) {
   return attachEvents(companies, events, 'projectEvents', 'startedAt');
+}
+
+/** 招投标事件 → company.biddingEvents（按公告日期倒序）。 */
+export function attachBidEvents(companies, events) {
+  return attachEvents(companies, events, 'biddingEvents', 'date');
+}
+
+/** 债券发行事件 → company.bondEvents（按受理日期倒序）。 */
+export function attachBondEvents(companies, events) {
+  return attachEvents(companies, events, 'bondEvents', 'acceptedAt');
 }
 
 /**
@@ -1639,6 +1988,8 @@ function buildPayload(
   fileNames,
   capitalEvents = [],
   projectEvents = [],
+  biddingEvents = [],
+  bondEvents = [],
   marketingRecords = [],
   chainOrder = [],
   chainSectors = {},
@@ -1725,11 +2076,17 @@ function buildPayload(
   const supplyRelations = relations.filter((relation) => isSupplyRelation(relation));
   const events = Array.isArray(capitalEvents) ? capitalEvents : [];
   const projects = Array.isArray(projectEvents) ? projectEvents : [];
+  const bids = Array.isArray(biddingEvents) ? biddingEvents : [];
+  const bonds = Array.isArray(bondEvents) ? bondEvents : [];
   const marketing = Array.isArray(marketingRecords) ? marketingRecords : [];
-  // 事件挂到企业对象上，前端地图筛选与详情卡直接读 company.capitalEvents / projectEvents；
-  // 营销状态同样挂到 company.marketing，作为地图营销标签条与详情卡的唯一数据源。
+  // 事件挂到企业对象上，前端地图筛选与详情卡直接读 company.capitalEvents / projectEvents /
+  // biddingEvents / bondEvents；营销状态同样挂到 company.marketing，
+  // 作为地图营销标签条与详情卡的唯一数据源。
   const companiesWithEvents = attachMarketingStates(
-    attachProjectEvents(attachCapitalEvents(companies, events), projects),
+    attachBondEvents(
+      attachBidEvents(attachProjectEvents(attachCapitalEvents(companies, events), projects), bids),
+      bonds,
+    ),
     marketing,
   );
 
@@ -1751,8 +2108,16 @@ function buildPayload(
         capitalCompanyCount: new Set(events.map((event) => event.name)).size,
         projectEventCount: projects.length,
         projectCompanyCount: new Set(projects.map((event) => event.name)).size,
+        biddingEventCount: bids.length,
+        biddingCompanyCount: companiesWithEvents.filter(
+          (company) => (company.biddingEvents || []).length > 0,
+        ).length,
         marketingRecordCount: marketing.length,
         marketingCompanyCount: companiesWithEvents.filter((company) => company.marketing).length,
+        bondEventCount: bonds.length,
+        bondCompanyCount: companiesWithEvents.filter(
+          (company) => (company.bondEvents || []).length > 0,
+        ).length,
         qualificationCounts,
         qualifiedCompanyCount,
       },
@@ -1772,6 +2137,9 @@ function buildPayload(
       relations,
       capitalEvents: events,
       projectEvents: projects,
+      biddingEvents: bids,
+      // 债券发行事件（几千条级别，按发行人挂到企业在 companies[].bondEvents 上）。
+      bondEvents: bonds,
       marketingRecords: marketing,
       atlasPalette: atlasPaletteFor(levelGroups),
       warnings: [`数据源由管理员上传 Excel 覆盖：${names || '未命名文件'}`],
@@ -1784,6 +2152,8 @@ function buildPayload(
       relationCount: supplyRelations.length,
       capitalCount: events.length,
       projectCount: projects.length,
+      biddingCount: bids.length,
+      bondCount: bonds.length,
       marketingCount: marketing.length,
       qualificationCounts,
       qualifiedCompanyCount,
@@ -1813,6 +2183,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     const relationSheets = [];
     const capitalSheets = [];
     const projectSheets = [];
+    const bidSheets = [];
+    const bondSheets = [];
     const marketingSheets = [];
     const skeletonSheets = [];
     workbook.SheetNames.forEach((sheetName) => {
@@ -1830,6 +2202,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
         ...RELATION_ALIASES,
         ...CAPITAL_ALIASES,
         ...PROJECT_ALIASES,
+        ...BID_ALIASES,
+        ...BOND_ALIASES,
         ...MARKETING_ALIASES,
         ...SKELETON_ALIASES,
       });
@@ -1841,7 +2215,18 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
         marketingSheets.push(sheetName);
         return;
       }
-      // 项目信息表次优先：「项目名称」列是它独有的，不会与企业表 / 资本表混淆。
+      // 招投标信息表次优先：它也有「项目名称」，但多了「角色类型」列，必须先于项目表判断。
+      if (isBidSheet(header)) {
+        bidSheets.push(sheetName);
+        return;
+      }
+      // 债券信息表：「发行人 + 债券名称」，主体是债券发行项目。
+      // 排在项目表之前：北交所分表的表头是「债券项目名称」，先判项目表会被整张吞掉。
+      if (isBondSheet(header)) {
+        bondSheets.push(sheetName);
+        return;
+      }
+      // 项目信息表：「项目名称」+ 企业全称，但没有「角色类型」。
       if (isProjectSheet(header)) {
         projectSheets.push(sheetName);
         return;
@@ -1886,6 +2271,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
       relationSheets,
       capitalSheets,
       projectSheets,
+      bidSheets,
+      bondSheets,
       marketingSheets,
       skeletonSheets,
     };
@@ -1966,16 +2353,22 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     if (plan.relationSheets.length) parts.push(`关系表 ${plan.relationSheets.length} 张`);
     if (plan.capitalSheets.length) parts.push(`资本市场波动表 ${plan.capitalSheets.length} 张`);
     if (plan.projectSheets.length) parts.push(`项目信息表 ${plan.projectSheets.length} 张`);
+    if (plan.bidSheets.length) parts.push(`招投标信息表 ${plan.bidSheets.length} 张`);
+    if (plan.bondSheets.length) parts.push(`债券信息表 ${plan.bondSheets.length} 张`);
     if (plan.marketingSheets.length) parts.push(`企业营销信息表 ${plan.marketingSheets.length} 张`);
     if (plan.skeletonSheets.length) parts.push(`产业链骨架 ${plan.skeletonSheets.length} 张`);
     recognized.push(`${files[index]?.name || ''}${parts.length ? `（${parts.join(' + ')}）` : ''}`);
   });
 
-  // 第四轮：资本市场波动表 + 项目信息表 + 企业营销信息表（体量小，直接整表转换）。
+  // 第四轮：资本 / 项目 / 招投标 / 债券 / 营销事件表（与轮次无关，直接整表转换）。
   const capitalEvents = [];
   const seenCapital = new Set();
   const projectEvents = [];
   const seenProject = new Set();
+  const biddingEvents = [];
+  const seenBidding = new Set();
+  const bondEvents = [];
+  const seenBond = new Set();
   const marketingRecords = [];
   const seenMarketing = new Set();
   plans.forEach((plan) => {
@@ -1997,6 +2390,24 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
         projectEvents.push(event);
       });
     });
+    plan.bidSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseBidRows(rows, sheetName).forEach((event) => {
+        const key = bidEventKey(event);
+        if (seenBidding.has(key)) return;
+        seenBidding.add(key);
+        biddingEvents.push(event);
+      });
+    });
+    plan.bondSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseBondRows(rows, sheetName).forEach((event) => {
+        const key = bondEventKey(event);
+        if (seenBond.has(key)) return;
+        seenBond.add(key);
+        bondEvents.push(event);
+      });
+    });
     plan.marketingSheets.forEach((sheetName) => {
       const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
       parseMarketingRows(rows, sheetName).forEach((record) => {
@@ -2015,6 +2426,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     recognized,
     capitalEvents,
     projectEvents,
+    biddingEvents,
+    bondEvents,
     marketingRecords,
     chainOrder,
     chainSectors,
@@ -2029,6 +2442,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     relations,
     capitalEvents,
     projectEvents,
+    biddingEvents,
+    bondEvents,
     marketingRecords,
     recognized,
   };
@@ -2055,8 +2470,30 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
   const seenCapital = new Set();
   const projectEvents = [];
   const seenProject = new Set();
+  const biddingEvents = [];
+  const seenBidding = new Set();
+  const bondEvents = [];
+  const seenBond = new Set();
   const marketingRecords = [];
   const seenMarketing = new Set();
+
+  (parts || []).forEach((part) => {
+    (part?.biddingEvents || part?.data?.biddingEvents || []).forEach((event) => {
+      const key = bidEventKey(event);
+      if (seenBidding.has(key)) return;
+      seenBidding.add(key);
+      biddingEvents.push(event);
+    });
+  });
+
+  (parts || []).forEach((part) => {
+    (part?.bondEvents || part?.data?.bondEvents || []).forEach((event) => {
+      const key = bondEventKey(event);
+      if (seenBond.has(key)) return;
+      seenBond.add(key);
+      bondEvents.push(event);
+    });
+  });
 
   (parts || []).forEach((part) => {
     (part?.capitalEvents || part?.data?.capitalEvents || []).forEach((event) => {
@@ -2167,6 +2604,8 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
     recognized,
     capitalEvents,
     projectEvents,
+    biddingEvents,
+    bondEvents,
     marketingRecords,
     chainOrder,
     chainSectors,
@@ -2181,6 +2620,8 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
     relations,
     capitalEvents,
     projectEvents,
+    biddingEvents,
+    bondEvents,
     marketingRecords,
     recognized,
   };

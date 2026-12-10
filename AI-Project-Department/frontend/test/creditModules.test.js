@@ -154,7 +154,7 @@ test('项目池：覆盖全部项目类型、同输入同输出、id 唯一', ()
   );
 });
 
-test('项目测算：投资、资本金、授信与建议额度自洽', () => {
+test('项目测算：投资、资本金、授信与主动授信自洽', () => {
   for (const project of projects) {
     assert.ok(project.investment > 0, project.name);
     assert.ok(project.loan > 0 && project.loan < project.investment);

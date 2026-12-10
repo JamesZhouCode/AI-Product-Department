@@ -33,13 +33,19 @@ async function request(path, options = {}, timeout = DEFAULT_TIMEOUT_MS) {
 
 const authHeaders = () => ({ 'X-Atlas-Token': ADMIN_PASSWORD });
 
-/** 后端数据服务是否可用（健康检查，4s 超时；后端统计首次可能稍慢）。 */
+/** 后端数据服务是否可用（健康检查，10s 超时；后端统计首次可能稍慢）。 */
 export async function atlasBackendAvailable() {
   try {
-    const payload = await request('/api/health', {}, 4000);
+    const payload = await request('/api/health', {}, 10000);
     return payload?.status === 'ok';
   } catch {
-    return false;
+    // 一次超时不代表服务挂了（可能正被大响应占用），重试一次再判死。
+    try {
+      const payload = await request('/api/health', {}, 10000);
+      return payload?.status === 'ok';
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -111,9 +117,42 @@ export async function fetchAtlasFileContent(fileId) {
   return response.blob();
 }
 
-/** 删除后端单个文件（原件与解析数据一并清除）。 */
+/** 删除后端单个文件（原件与解析数据移入回收站，可恢复）。 */
 export async function deleteAtlasFile(fileId) {
   return request(`/api/atlas/file/${fileId}`, { method: 'DELETE', headers: authHeaders() });
+}
+
+/** 回收站列表（最近删除，含保留天数）。 */
+export async function listAtlasTrash(industryId) {
+  const payload = await request(
+    `/api/atlas/trash?industry=${encodeURIComponent(groupKey(industryId))}`,
+  );
+  return {
+    files: payload?.files || [],
+    retentionDays: Number(payload?.retentionDays || 0),
+    count: Number(payload?.count || 0),
+  };
+}
+
+/** 从回收站恢复一份文件（同名文件已存在时后者自动进回收站）。 */
+export async function restoreAtlasTrash(trashId) {
+  return request(`/api/atlas/trash/${trashId}/restore`, {
+    method: 'POST',
+    headers: authHeaders(),
+  });
+}
+
+/** 彻底删除回收站里的一条记录，不可恢复。 */
+export async function purgeAtlasTrash(trashId) {
+  return request(`/api/atlas/trash/${trashId}`, { method: 'DELETE', headers: authHeaders() });
+}
+
+/** 清空某产业组的回收站。 */
+export async function purgeAtlasTrashAll(industryId) {
+  return request(`/api/atlas/trash?industry=${encodeURIComponent(groupKey(industryId))}`, {
+    method: 'DELETE',
+    headers: authHeaders(),
+  });
 }
 
 /** 清空后端某产业组的全部上传数据（恢复默认数据源时调用）。 */

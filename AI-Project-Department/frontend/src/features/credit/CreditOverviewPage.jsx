@@ -9,6 +9,8 @@ import {
   TIERING_DIMENSIONS,
   TIER_META,
   buildTieringModel,
+  formatSuggestedLimit,
+  summarizeTieringEntries,
 } from './tieringModel';
 import './credit.css';
 
@@ -21,7 +23,6 @@ const DEFAULT_FILTERS = {
   region: 'all',
   listed: 'all',
   tier: 'all',
-  valueTier: 'all',
   query: '',
 };
 
@@ -47,6 +48,29 @@ const TIER_SOURCE_TEXT = {
 function dimScoreOf(evaluation, key) {
   const hit = evaluation?.dims?.find((dim) => dim.key === key);
   return hit ? hit.score : -1;
+}
+
+// 客户清单筛选条件。`skipTier` 用于分层分布区：档位是可反复切换的入口，
+// 分布计数按「除档位外的筛选条件」统计，切换档位时仍看得到其他档位的数量。
+function matchesFilters({ company, evaluation }, filters, skipTier = false) {
+  const query = filters.query.trim();
+  if (!skipTier) {
+    if (filters.tier === 'veto' && !evaluation.vetoFlag) return false;
+    if (filters.tier !== 'all' && filters.tier !== 'veto' && evaluation.tier !== filters.tier)
+      return false;
+  }
+  if (filters.chain !== 'all' && company.chain !== filters.chain) return false;
+  if (filters.sector !== 'all') {
+    const sectors = company.level2?.length ? company.level2 : [company.sector];
+    if (!sectors.includes(filters.sector)) return false;
+  }
+  if (filters.region !== 'all' && (company.region?.province || '未知') !== filters.region)
+    return false;
+  if (filters.listed === 'listed' && !evaluation.facts.listed) return false;
+  if (filters.listed === 'nonListed' && evaluation.facts.listed) return false;
+  if (query && !company.name.includes(query) && !(company.stockShort || '').includes(query))
+    return false;
+  return true;
 }
 
 export default function CreditOverviewPage({ selectedIndustry, atlas, followed }) {
@@ -131,27 +155,16 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
     return Array.from(sectors).sort((a, b) => a.localeCompare(b, 'zh-CN'));
   }, [model, filters.chain]);
 
-  const filtered = useMemo(() => {
-    const query = filters.query.trim();
-    return model.entries.filter(({ company, evaluation }) => {
-      if (filters.chain !== 'all' && company.chain !== filters.chain) return false;
-      if (filters.tier === 'veto' && !evaluation.vetoFlag) return false;
-      if (filters.tier !== 'all' && filters.tier !== 'veto' && evaluation.tier !== filters.tier)
-        return false;
-      if (filters.valueTier !== 'all' && evaluation.valueTier !== filters.valueTier) return false;
-      if (filters.sector !== 'all') {
-        const sectors = company.level2?.length ? company.level2 : [company.sector];
-        if (!sectors.includes(filters.sector)) return false;
-      }
-      if (filters.region !== 'all' && (company.region?.province || '未知') !== filters.region)
-        return false;
-      if (filters.listed === 'listed' && !evaluation.facts.listed) return false;
-      if (filters.listed === 'nonListed' && evaluation.facts.listed) return false;
-      if (query && !company.name.includes(query) && !(company.stockShort || '').includes(query))
-        return false;
-      return true;
-    });
-  }, [model, filters]);
+  const filtered = useMemo(
+    () => model.entries.filter((entry) => matchesFilters(entry, filters)),
+    [model, filters],
+  );
+  // KPI 与规则弹窗按当前筛选结果统计；分层分布区按「除档位外」的筛选结果统计。
+  const stats = useMemo(() => summarizeTieringEntries(filtered), [filtered]);
+  const distributionStats = useMemo(
+    () => summarizeTieringEntries(model.entries.filter((entry) => matchesFilters(entry, filters, true))),
+    [model, filters],
+  );
 
   const sorted = useMemo(() => {
     const dir = sort.dir === 'asc' ? 1 : -1;
@@ -200,14 +213,15 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
             <div>
               <h2>{selectedIndustry}客户分层分类</h2>
               <p className="muted">
-                企业信息表「分层」列 → 龙头 / 骨干 / 长尾，逐户映射为头部 / 腰部 /
-                尾部；七维加权评分 （本行业权重，合计 100 分）用于同档内排序与授信复核 · 口径取自《
+                企业信息表「分层」列 → 龙头 / 骨干 / 长尾，逐户映射为头部 / 腰部 / 尾部；
+                七维得分与总分直接取上传表格的同名列（合计 100 分），页面不重新测算 · 口径取自《
                 {profile.label} 通用分层分类模型 {MODEL_VERSION}》（{MODEL_UPDATED_AT}）
               </p>
               <p className="muted">
-                数据源：当前产业已上传的企业信息表（共 {model.totalCompanies.toLocaleString()}
-                家），与地图拓客、产业图谱同源；分层数量与上传 Excel 的龙头 / 骨干 / 长尾完全一致，
-                分层结果为参考值，不构成授信审批结论。
+                数据源：当前产业已上传的企业信息表（全量{' '}
+                {model.totalCompanies.toLocaleString()} 家），与地图拓客、产业图谱同源；全量分层数量与
+                上传 Excel 的龙头 / 骨干 / 长尾完全一致，下方统计随客户清单筛选联动；分层结果为参考值，
+                不构成授信审批结论。
               </p>
             </div>
             <button
@@ -222,45 +236,47 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
           <div className="credit-kpis tier-kpis">
             <KpiCard
               label="企业总数"
-              value={model.totalCompanies.toLocaleString()}
-              sub="上传企业信息表口径"
+              value={stats.totalCompanies.toLocaleString()}
+              sub="当前筛选口径 · 随清单联动"
             />
             <KpiCard
               label="头部"
-              value={model.tierCounts.head.toLocaleString()}
-              sub={`表内龙头 ${model.positionCounts.leader.toLocaleString()} 家 · 优先客户`}
+              value={stats.tierCounts.head.toLocaleString()}
+              sub={`表内龙头 ${stats.positionCounts.leader.toLocaleString()} 家 · 优先客户`}
               tone="green"
             />
             <KpiCard
               label="腰部"
-              value={model.tierCounts.waist.toLocaleString()}
-              sub={`表内骨干 ${model.positionCounts.core.toLocaleString()} 家 · 培育对象`}
+              value={stats.tierCounts.waist.toLocaleString()}
+              sub={`表内骨干 ${stats.positionCounts.core.toLocaleString()} 家 · 培育对象`}
               tone="orange"
             />
             <KpiCard
               label="尾部"
-              value={model.tierCounts.tail.toLocaleString()}
-              sub={`表内长尾 ${model.positionCounts.tail.toLocaleString()} 家 · 观察名单`}
+              value={stats.tierCounts.tail.toLocaleString()}
+              sub={`表内长尾 ${stats.positionCounts.tail.toLocaleString()} 家 · 观察名单`}
               tone="red"
             />
             <KpiCard
               label="其中 · 一票否决"
-              value={model.vetoCount.toLocaleString()}
-              sub="已含在尾部 · 不参与打分"
+              value={stats.vetoCount.toLocaleString()}
+              sub="已含在尾部 · 保留表内分数 · 标注禁入"
               tone="red"
             />
-            <KpiCard label="七维均分" value={model.avgScore} sub="满分 100 · 未计否决企业" />
           </div>
 
           <div className="credit-panels tier-panels">
             <section className="credit-section">
               <h3>分层分布</h3>
-              <p className="muted">点击档位筛选企业 · 档位与表内「分层」列一一对应</p>
+              <p className="muted">
+                点击档位筛选企业 · 档位与表内「分层」列一一对应 · 分布数量随清单筛选联动（不含档位筛选本身）
+              </p>
               <div className="credit-warning-row">
                 {TIER_ORDER.map((key) => {
                   const meta = TIER_META[key];
                   const active = filters.tier === key;
-                  const count = key === 'veto' ? model.vetoCount : model.tierCounts[key];
+                  const count =
+                    key === 'veto' ? distributionStats.vetoCount : distributionStats.tierCounts[key];
                   return (
                     <button
                       key={key}
@@ -277,42 +293,16 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
               </div>
               <p className="tier-position-note">
                 分层口径：企业信息表「分层」列（龙头 → 头部、骨干 → 腰部、长尾 → 尾部），与上传
-                Excel 逐户一致 —— 表内 龙头 {model.positionCounts.leader.toLocaleString()} · 骨干{' '}
-                {model.positionCounts.core.toLocaleString()} · 长尾{' '}
-                {model.positionCounts.tail.toLocaleString()}
-                {model.positionCounts.unknown
-                  ? ` · 未标注 ${model.positionCounts.unknown.toLocaleString()}`
+                Excel 逐户一致 —— 当前筛选范围内表内龙头{' '}
+                {distributionStats.positionCounts.leader.toLocaleString()} · 骨干{' '}
+                {distributionStats.positionCounts.core.toLocaleString()} · 长尾{' '}
+                {distributionStats.positionCounts.tail.toLocaleString()}
+                {distributionStats.positionCounts.unknown
+                  ? ` · 未标注 ${distributionStats.positionCounts.unknown.toLocaleString()}`
                   : ''}
-                ；其中 {model.vetoCount.toLocaleString()}{' '}
-                家命中一票否决，仍计入尾部、但标「禁入」且不参与打分。
+                ；其中 {distributionStats.vetoCount.toLocaleString()}{' '}
+                家命中一票否决，仍计入尾部并标「禁入」；分数仍按上传表格原样展示，不做调整。
               </p>
-            </section>
-
-            <section className="credit-section">
-              <h3>七维均分（满分 = 本行业权重）</h3>
-              <p className="muted" title={profile.weightNote}>
-                本行业权重 {model.dimensions.map((dim) => dim.weight).join(' / ')}
-                ，合计 100 分 · 各产业权重不同（详见 AI 评分规则说明）
-              </p>
-              <div className="tier-dim-bars">
-                {model.dimAverages.map((dim) => (
-                  <div key={dim.key} className="tier-dim-bar">
-                    <span className="tier-dim-bar-name">{dim.name}</span>
-                    <span className="tier-dim-bar-track">
-                      <i
-                        style={{
-                          width: `${Math.max(2, (dim.avg / dim.weight) * 100)}%`,
-                          background: dim.tone,
-                        }}
-                      />
-                    </span>
-                    <b>
-                      {dim.avg}
-                      <em>/{dim.weight}</em>
-                    </b>
-                  </div>
-                ))}
-              </div>
             </section>
           </div>
         </section>
@@ -388,17 +378,6 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
               <option value="tail">尾部（表内长尾）</option>
               <option value="veto">尾部（禁入 · 一票否决）</option>
             </select>
-            <select
-              value={filters.valueTier}
-              onChange={(event) => patchFilter({ valueTier: event.target.value })}
-            >
-              <option value="all">全部环节价值</option>
-              {Object.keys(model.valueTiers).map((name) => (
-                <option key={name} value={name}>
-                  {name}环节（{model.valueTiers[name]}）
-                </option>
-              ))}
-            </select>
           </div>
           <div className="credit-sort-row">
             <span className="muted">排序：</span>
@@ -424,8 +403,8 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th>地区</th>
                   <th>上市</th>
                   <th className="num">七维得分</th>
+                  <th className="num">主动授信</th>
                   <th>参考分层</th>
-                  <th>环节价值</th>
                   <th>数据完整度</th>
                 </tr>
               </thead>
@@ -447,6 +426,28 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                         <b className="tier-score">{evaluation.score}</b>
                       )}
                     </td>
+                    <td className="num">
+                      {evaluation.suggestedLimit ? (
+                        <span
+                          className={`tier-limit ${evaluation.suggestedLimit.veto ? 'is-veto' : ''}`}
+                          title={
+                            evaluation.suggestedLimit.veto
+                              ? '命中一票否决（禁入），不建议新增授信，主动授信按 0 计'
+                              : `参考口径：${TIER_META[evaluation.badgeTier].label}基准 ${Math.round(
+                                  evaluation.suggestedLimit.base / 1e4,
+                                ).toLocaleString('zh-CN')} 万 × 得分系数 ${
+                                  evaluation.suggestedLimit.coef
+                                }（七维 ${
+                                  evaluation.score == null ? '—，按 1.0' : evaluation.score
+                                }），封顶 1 亿；参考值，不构成授信审批结论`
+                          }
+                        >
+                          {formatSuggestedLimit(evaluation.suggestedLimit)}
+                        </span>
+                      ) : (
+                        '—'
+                      )}
+                    </td>
                     <td>
                       <span
                         className={`tier-badge tier-badge-${evaluation.badgeTier}`}
@@ -455,7 +456,6 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                         {TIER_META[evaluation.badgeTier].label}
                       </span>
                     </td>
-                    <td>{evaluation.valueTier}</td>
                     <td className="tier-completeness">
                       <span className="tier-completeness-track">
                         <i style={{ width: `${evaluation.completeness}%` }} />
@@ -522,14 +522,13 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
           industryLabel={selectedIndustry}
           profile={profile}
           stats={{
-            total: model.totalCompanies,
-            evaluated: model.evaluatedCount,
-            tierCounts: model.tierCounts,
-            vetoCount: model.vetoCount,
-            valueTiers: model.valueTiers,
-            avgScore: model.avgScore,
+            total: stats.totalCompanies,
+            evaluated: stats.evaluatedCount,
+            tierCounts: stats.tierCounts,
+            vetoCount: stats.vetoCount,
             thresholds: model.thresholds,
             dimensions: model.dimensions,
+            filtered: true,
           }}
         />
 
