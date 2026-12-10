@@ -34,6 +34,8 @@ function App() {
   const [activeIndustry, setActiveIndustry] = useState(defaultIndustry);
   // 管理员上传 Excel 后递增，驱动数据源重读并刷新所有依赖 data 的页面。
   const [atlasDataVersion, setAtlasDataVersion] = useState(0);
+  // 管理员批量替换财报后递增，驱动财报页清除缓存并重拉当前产业链数据。
+  const [finReportVersion, setFinReportVersion] = useState(0);
   // 图谱 → 分析 的入口已下线；仅保留分析 → 图谱的联动定位。
   const [atlasFocusLevel2, setAtlasFocusLevel2] = useState('');
   // 企业关注名单：图谱卡 / 授信卡 / 生态经营版面共用同一份状态（App 级单实例）。
@@ -140,12 +142,15 @@ function App() {
           onIndustryChange={handleIndustryChange}
           onTabChange={handleTabChange}
           onAtlasDataSourceChange={() => setAtlasDataVersion((version) => version + 1)}
+          onFinReportDataChange={() => setFinReportVersion((version) => version + 1)}
           ecoCount={followed.count}
           {...mapWorkspace.headerProps}
         />
         {/* 数据来自外部上传表，单个页面渲染抛错不应让整棵树卸载（白屏）。
             边界只包住正文区（地图 + 各页签）：顶栏 / 导航保留，用户仍能切页签。 */}
-        <ErrorBoundary resetKey={`${activeIndustry}|${activeTab}|${workspace}|${atlasDataVersion}`}>
+        <ErrorBoundary
+          resetKey={`${activeIndustry}|${activeTab}|${workspace}|${atlasDataVersion}|${finReportVersion}`}
+        >
           <MapWorkspace
             active={!isAssistant && activeTab === 'map'}
             dataError={dataError}
@@ -189,7 +194,11 @@ function App() {
             />
           )}
           {!isAssistant && activeTab === 'finreport' && (
-            <FinReportPage selectedIndustry={activeIndustry} />
+            <FinReportPage
+              selectedIndustry={activeIndustry}
+              atlas={creditAtlas}
+              finReportVersion={finReportVersion}
+            />
           )}
           {!isAssistant && activeTab === 'eco' && (
             <EcoPage followed={followed} onNavigate={handleTabChange} />

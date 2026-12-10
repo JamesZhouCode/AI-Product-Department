@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hashlib
 import json
 import logging
 import math
+import queue
 import re
 import sqlite3
 import threading
@@ -34,6 +36,9 @@ MAX_PAGE_SIZE = 100
 DEFAULT_SEARCH_LIMIT = 20
 MAX_SEARCH_LIMIT = 50
 MAX_COMPARE_IDS = 10
+DEFAULT_POOL_SIZE = 16
+_SQLITE_IN_CHUNK = 500
+MAX_RETAINED_BATCHES = 100
 
 SLOW_MS_POINT = 30.0
 SLOW_MS_LIST = 150.0
@@ -299,6 +304,7 @@ PLANNED_CHAINS = ["低空经济产业链", "生物医药产业链", "人形机�
 CHAIN_ALIASES = {
     "ic": "ic",
     "integrated-circuit": "ic",
+    "integratedcircuit": "ic",
     "集成电路": "ic",
     "集成电路产业链": "ic",
     "storage": "storage",
@@ -367,13 +373,31 @@ def cover_sort_key(item: tuple[Any, int, str]) -> tuple[int, float, int]:
         return (0, 0.0, company_id)
 
 
+def _iter_chunks(items: list[Any], size: int = _SQLITE_IN_CHUNK) -> Iterator[list[Any]]:
+    """按 SQLite 绑定变量安全上限切分 IN (...) 列表，兼容旧版 SQLite（上限 999）。"""
+    for idx in range(0, len(items), size):
+        yield items[idx : idx + size]
+
+
+def _pooled_read(fn: Any) -> Any:
+    """将读方法包裹在有界连接池借出/归还生命周期内，支持嵌套复用同一连接，杜绝线程连接泄漏。"""
+
+    @functools.wraps(fn)
+    def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with self._read_conn():
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 def normalize_chain_code(value: str) -> str:
     text = str(value or "").strip().lower()
+    if text in CHAIN_ALIASES:
+        return CHAIN_ALIASES[text]
+    cleaned = text
     for ch in ("（", "）", "(", ")", " ", "·", "_", "—", "-"):
-        cleaned = text.replace(ch, "")
-        if cleaned in CHAIN_ALIASES:
-            return CHAIN_ALIASES[cleaned]
-    return CHAIN_ALIASES.get(text, text)
+        cleaned = cleaned.replace(ch, "")
+    return CHAIN_ALIASES.get(cleaned, CHAIN_ALIASES.get(text, text))
 
 
 def parse_period_code(raw: str) -> tuple[str, int, str]:
@@ -515,17 +539,21 @@ def _schema_dict() -> dict[str, Any]:
 
 
 class FinReportStore:
-    """产业链财报 SQLite 持久层（线程隔离连接 + WAL 并发读 + BEGIN IMMEDIATE 写事务）。"""
+    """产业链财报 SQLite 持久层（有界连接池 + WAL 并发读 + BEGIN IMMEDIATE 写事务）。"""
 
-    def __init__(self, db_path: str | Path):
+    def __init__(self, db_path: str | Path, *, pool_size: int = DEFAULT_POOL_SIZE):
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._local = threading.local()
-        self._conn_lock = threading.Lock()
-        self._all_conns: set[sqlite3.Connection] = set()
+        self._pool_size = max(2, int(pool_size or DEFAULT_POOL_SIZE))
+        self._pool: queue.LifoQueue[sqlite3.Connection] = queue.LifoQueue(maxsize=self._pool_size)
+        self._closed = False
+        self._close_lock = threading.Lock()
+        self._tx_local = threading.local()
+        self._compat_conn: sqlite3.Connection | None = None
         self._write_lock = threading.RLock()
+        self._cache_lock = threading.Lock()
         self._meta_cache: dict[int, tuple[int, dict[str, Any]]] = {}
-        self._catalog_cache: dict[int, tuple[int, dict[str, Any]]] = {}
+        self._catalog_cache: dict[tuple[int, str], tuple[int, dict[str, Any]]] = {}
         self._version = 0
         self._init_and_migrate()
 
@@ -534,45 +562,110 @@ class FinReportStore:
         return self._path
 
     def _open_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(str(self._path), isolation_level=None, check_same_thread=True)
+        # 连接池按「单次借出独占」调度，同一时刻最多仅一个线程使用同一连接，安全复用且杜绝短命线程句柄泄漏
+        conn = sqlite3.connect(str(self._path), isolation_level=None, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.execute("PRAGMA synchronous = NORMAL")
-        with self._conn_lock:
-            self._all_conns.add(conn)
         return conn
 
+    def _checkout_conn(self) -> sqlite3.Connection:
+        if self._closed:
+            raise sqlite3.ProgrammingError("FinReportStore 已关闭")
+        try:
+            return self._pool.get_nowait()
+        except queue.Empty:
+            return self._open_conn()
+
+    def _checkin_conn(self, conn: sqlite3.Connection) -> None:
+        try:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+        except Exception:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        if self._closed:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            return
+        try:
+            self._pool.put_nowait(conn)
+        except queue.Full:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    @contextlib.contextmanager
+    def _read_conn(self) -> Iterator[sqlite3.Connection]:
+        """从有界连接池借出只读连接，离开上下文立即归还（超出池上限即刻关闭），嵌套调用自动复用。"""
+        tx_conn = getattr(self._tx_local, "tx_conn", None)
+        if tx_conn is not None:
+            yield tx_conn
+            return
+        read_conn = getattr(self._tx_local, "read_conn", None)
+        if read_conn is not None:
+            yield read_conn
+            return
+        conn = self._checkout_conn()
+        self._tx_local.read_conn = conn
+        try:
+            yield conn
+        finally:
+            self._tx_local.read_conn = None
+            self._checkin_conn(conn)
+
     def _conn(self) -> sqlite3.Connection:
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            conn = self._open_conn()
-            self._local.conn = conn
-        return conn
+        """获取当前上下文绑定的连接（优先写事务连接，其次读作用域连接，最后单实例兼容连接）。"""
+        tx_conn = getattr(self._tx_local, "tx_conn", None)
+        if tx_conn is not None:
+            return tx_conn
+        read_conn = getattr(self._tx_local, "read_conn", None)
+        if read_conn is not None:
+            return read_conn
+        with self._close_lock:
+            if self._closed:
+                raise sqlite3.ProgrammingError("FinReportStore 已关闭")
+            if self._compat_conn is None:
+                self._compat_conn = self._open_conn()
+            return self._compat_conn
 
     @contextlib.contextmanager
     def _write_tx(self) -> Iterator[sqlite3.Connection]:
-        """显式 BEGIN IMMEDIATE 写事务（配合写锁避免并发锁升级导致 SQLITE_BUSY）。"""
+        """显式 BEGIN IMMEDIATE 写事务（配合写锁串行化写入，提交后在锁内同步失效缓存）。"""
         with self._write_lock:
-            conn = self._conn()
-            if conn.in_transaction:
+            existing = getattr(self._tx_local, "tx_conn", None)
+            if existing is not None:
                 # 嵌套事务复用外层事务
-                yield conn
+                yield existing
                 return
-            conn.execute("BEGIN IMMEDIATE")
+            conn = self._checkout_conn()
+            self._tx_local.tx_conn = conn
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 yield conn
                 conn.execute("COMMIT")
+                self._invalidate()
             except Exception:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
                 raise
+            finally:
+                self._tx_local.tx_conn = None
+                self._checkin_conn(conn)
 
     def _invalidate(self) -> None:
-        self._version += 1
-        self._meta_cache.clear()
-        self._catalog_cache.clear()
+        with self._cache_lock:
+            self._version += 1
+            self._meta_cache.clear()
+            self._catalog_cache.clear()
 
     def _log_slow(self, label: str, elapsed_ms: float, threshold_ms: float, row_count: int) -> None:
         if elapsed_ms > threshold_ms:
@@ -587,115 +680,129 @@ class FinReportStore:
     def _init_and_migrate(self) -> None:
         ddl = SCHEMA_PATH.read_text(encoding="utf-8")
         with self._write_lock:
-            conn = self._conn()
-            conn.executescript(ddl)
-            # executescript 后重新确认核心 PRAGMA
-            conn.execute("PRAGMA foreign_keys = ON")
-            conn.execute("PRAGMA busy_timeout = 5000")
-            conn.execute("PRAGMA synchronous = NORMAL")
-            cur_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
-            if cur_ver < SCHEMA_VERSION:
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    if cur_ver < 1:
-                        conn.execute(
-                            "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
-                            (1, "v2.0 五页基础分析表宽表初始结构", utc_now()),
-                        )
-                    if cur_ver < 2:
-                        conn.execute("DROP INDEX IF EXISTS ix_fr_recon_company_status")
-                        self._refresh_kpi_rows(conn, company_id=None)
-                        self._refresh_fts_rows(conn, company_id=None)
-                        conn.execute(
-                            "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
-                            (2, "新增 fr_company_period_kpi 物化表、fr_company_fts 全文索引及覆盖索引", utc_now()),
-                        )
-                    if cur_ver < 3:
-                        existing_cols = {
-                            r[1] for r in conn.execute("PRAGMA table_info(fr_chain_segment)").fetchall()
-                        }
-                        for col_name, col_def in (
-                            ("segment_code", "TEXT NOT NULL DEFAULT ''"),
-                            ("position", "TEXT NOT NULL DEFAULT ''"),
-                            ("note", "TEXT NOT NULL DEFAULT ''"),
-                            ("listed_count", "INTEGER NOT NULL DEFAULT 0"),
-                        ):
-                            if col_name not in existing_cols:
-                                conn.execute(f"ALTER TABLE fr_chain_segment ADD COLUMN {col_name} {col_def}")
-                        conn.execute(
-                            """
-                            CREATE TABLE IF NOT EXISTS fr_chain_subsegment (
-                              subsegment_id   INTEGER PRIMARY KEY AUTOINCREMENT,
-                              chain_code      TEXT NOT NULL REFERENCES fr_chain(chain_code) ON DELETE CASCADE,
-                              level1_name     TEXT NOT NULL,
-                              subsegment_name TEXT NOT NULL,
-                              node_key        TEXT NOT NULL DEFAULT '',
-                              code2           TEXT NOT NULL DEFAULT '',
-                              note            TEXT NOT NULL DEFAULT '',
-                              pool_count      INTEGER NOT NULL DEFAULT 0,
-                              listed_count    INTEGER NOT NULL DEFAULT 0,
-                              sort_order      INTEGER NOT NULL DEFAULT 100,
-                              UNIQUE (chain_code, level1_name, subsegment_name)
+            with self._read_conn() as conn:
+                conn.executescript(ddl)
+                # executescript 后重新确认核心 PRAGMA
+                conn.execute("PRAGMA foreign_keys = ON")
+                conn.execute("PRAGMA busy_timeout = 5000")
+                conn.execute("PRAGMA synchronous = NORMAL")
+                cur_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                if cur_ver < SCHEMA_VERSION:
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        if cur_ver < 1:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
+                                (1, "v2.0 五页基础分析表宽表初始结构", utc_now()),
                             )
-                            """
-                        )
-                        conn.execute(
-                            "CREATE INDEX IF NOT EXISTS ix_fr_subseg_chain_l1 "
-                            "ON fr_chain_subsegment(chain_code, level1_name, sort_order)"
-                        )
-                        conn.execute(
-                            "CREATE INDEX IF NOT EXISTS ix_fr_cc_chain_l1_l2 "
-                            "ON fr_company_chain(chain_code, is_primary, level1_segment, level2_segment)"
-                        )
-                        conn.execute(
-                            "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
-                            (3, "对齐产业链主页一二级环节骨架（fr_chain_segment 扩展 + fr_chain_subsegment）", utc_now()),
-                        )
-                    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                    conn.execute("COMMIT")
-                except Exception:
-                    if conn.in_transaction:
-                        conn.execute("ROLLBACK")
-                    raise
-                conn.execute("ANALYZE")
+                        if cur_ver < 2:
+                            conn.execute("DROP INDEX IF EXISTS ix_fr_recon_company_status")
+                            self._refresh_kpi_rows(conn, company_id=None)
+                            self._refresh_fts_rows(conn, company_id=None)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
+                                (2, "新增 fr_company_period_kpi 物化表、fr_company_fts 全文索引及覆盖索引", utc_now()),
+                            )
+                        if cur_ver < 3:
+                            existing_cols = {
+                                r[1] for r in conn.execute("PRAGMA table_info(fr_chain_segment)").fetchall()
+                            }
+                            for col_name, col_def in (
+                                ("segment_code", "TEXT NOT NULL DEFAULT ''"),
+                                ("position", "TEXT NOT NULL DEFAULT ''"),
+                                ("note", "TEXT NOT NULL DEFAULT ''"),
+                                ("listed_count", "INTEGER NOT NULL DEFAULT 0"),
+                            ):
+                                if col_name not in existing_cols:
+                                    conn.execute(f"ALTER TABLE fr_chain_segment ADD COLUMN {col_name} {col_def}")
+                            conn.execute(
+                                """
+                                CREATE TABLE IF NOT EXISTS fr_chain_subsegment (
+                                  subsegment_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                                  chain_code      TEXT NOT NULL REFERENCES fr_chain(chain_code) ON DELETE CASCADE,
+                                  level1_name     TEXT NOT NULL,
+                                  subsegment_name TEXT NOT NULL,
+                                  node_key        TEXT NOT NULL DEFAULT '',
+                                  code2           TEXT NOT NULL DEFAULT '',
+                                  note            TEXT NOT NULL DEFAULT '',
+                                  pool_count      INTEGER NOT NULL DEFAULT 0,
+                                  listed_count    INTEGER NOT NULL DEFAULT 0,
+                                  sort_order      INTEGER NOT NULL DEFAULT 100,
+                                  UNIQUE (chain_code, level1_name, subsegment_name)
+                                )
+                                """
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS ix_fr_subseg_chain_l1 "
+                                "ON fr_chain_subsegment(chain_code, level1_name, sort_order)"
+                            )
+                            conn.execute(
+                                "CREATE INDEX IF NOT EXISTS ix_fr_cc_chain_l1_l2 "
+                                "ON fr_company_chain(chain_code, is_primary, level1_segment, level2_segment)"
+                            )
+                            conn.execute(
+                                "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
+                                (3, "对齐产业链主页一二级环节骨架（fr_chain_segment 扩展 + fr_chain_subsegment）", utc_now()),
+                            )
+                        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                        conn.execute("COMMIT")
+                    except Exception:
+                        if conn.in_transaction:
+                            conn.execute("ROLLBACK")
+                        raise
+                    conn.execute("ANALYZE")
 
     def close(self) -> None:
-        with self._conn_lock:
-            conns = list(self._all_conns)
-            self._all_conns.clear()
-        for conn in conns:
+        with self._close_lock:
+            self._closed = True
+            compat = self._compat_conn
+            self._compat_conn = None
+        if compat is not None:
+            try:
+                compat.close()
+            except Exception:
+                pass
+        while True:
+            try:
+                conn = self._pool.get_nowait()
+            except queue.Empty:
+                break
             try:
                 conn.close()
             except Exception:
                 pass
-        if hasattr(self._local, "conn"):
-            self._local.conn = None
+
+    def pool_size(self) -> int:
+        """当前池中闲置连接数（用于单测验证连接池有界不泄漏）。"""
+        return self._pool.qsize()
 
     def schema_version(self) -> int:
-        return int(self._conn().execute("PRAGMA user_version").fetchone()[0])
+        with self._read_conn() as conn:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
     def analyze(self) -> None:
         with self._write_lock:
-            self._conn().execute("ANALYZE")
+            with self._read_conn() as conn:
+                conn.execute("ANALYZE")
 
     def vacuum(self) -> None:
         """执行 VACUUM 压缩空洞页面并截断 WAL 文件。"""
         with self._write_lock:
-            conn = self._conn()
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            conn.execute("VACUUM")
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            with self._read_conn() as conn:
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("VACUUM")
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def backup_to(self, dest_path: str | Path) -> Path:
         """WAL 模式安全在线热备（使用 SQLite 原生 backup API，严禁直接 cp 文件）。"""
         dest = Path(dest_path)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        src = self._conn()
-        dst_conn = sqlite3.connect(str(dest))
-        try:
-            src.backup(dst_conn)
-        finally:
-            dst_conn.close()
+        with self._read_conn() as src:
+            dst_conn = sqlite3.connect(str(dest))
+            try:
+                src.backup(dst_conn)
+            finally:
+                dst_conn.close()
         return dest
 
     # ========================================================================
@@ -1598,6 +1705,382 @@ class FinReportStore:
             "checksPassed": sum(1 for c in checks if c["status"] in ("pass", "precision_match")),
         }
 
+    def _cleanup_orphans_and_primaries_in_conn(
+        self, conn: sqlite3.Connection, candidate_cids: list[int] | set[int]
+    ) -> tuple[int, list[int]]:
+        """清理不再归属任何产业链的孤儿企业，并确保仍留在其他链的企业有唯一主归属。"""
+        cids = sorted({int(c) for c in candidate_cids if c is not None})
+        if not cids:
+            return 0, []
+        remaining_rows: list[sqlite3.Row] = []
+        for chunk in _iter_chunks(cids):
+            placeholders = ",".join("?" for _ in chunk)
+            remaining_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT company_id, chain_code, is_primary
+                    FROM fr_company_chain
+                    WHERE company_id IN ({placeholders})
+                    ORDER BY company_id ASC, is_primary DESC, chain_code ASC
+                    """,
+                    chunk,
+                ).fetchall()
+            )
+
+        chains_by_cid: dict[int, list[sqlite3.Row]] = {}
+        for r in remaining_rows:
+            chains_by_cid.setdefault(int(r["company_id"]), []).append(r)
+
+        orphan_cids: list[int] = []
+        promoted_cids: list[int] = []
+        for cid in cids:
+            rows = chains_by_cid.get(cid) or []
+            if not rows:
+                orphan_cids.append(cid)
+                continue
+            if not any(int(r["is_primary"]) == 1 for r in rows):
+                conn.execute(
+                    "UPDATE fr_company_chain SET is_primary = 1 WHERE company_id = ? AND chain_code = ?",
+                    (cid, rows[0]["chain_code"]),
+                )
+                promoted_cids.append(cid)
+
+        for chunk in _iter_chunks(orphan_cids):
+            op = ",".join("?" for _ in chunk)
+            conn.execute(f"DELETE FROM fr_company_fts WHERE company_id IN ({op})", chunk)
+            conn.execute(f"DELETE FROM fr_company WHERE company_id IN ({op})", chunk)
+
+        for cid in promoted_cids:
+            self._refresh_fts_rows(conn, company_id=cid)
+
+        return len(orphan_cids), promoted_cids
+
+    def replace_chain_workbooks(
+        self,
+        chain_code: str,
+        items: list[dict[str, Any]],
+        *,
+        chain_meta: dict[str, Any] | None = None,
+        zip_file_name: str = "",
+        zip_file_size: int = 0,
+        zip_file_sha256: str = "",
+        skipped_count: int = 0,
+        failed_count: int = 0,
+        operator: str = "admin_zip_replace",
+    ) -> dict[str, Any]:
+        """单事务整链批量替换：严格仅替换目标 chain_code 的财报归属与报表，不影响其他产业链。"""
+        code = normalize_chain_code(chain_code)
+        if not code:
+            raise ValueError("chain_code 不能为空")
+        if not items:
+            raise ValueError("待入库的财报数据为空，已中止替换以保护原数据")
+
+        total_checks = 0
+        passed_checks = 0
+        written_cids: list[int] = []
+
+        with self._write_tx() as conn:
+            # 确保目标产业链目录行存在
+            existing_chain = conn.execute(
+                "SELECT chain_code FROM fr_chain WHERE chain_code = ?", (code,)
+            ).fetchone()
+            if not existing_chain:
+                meta = chain_meta or {}
+                now_ts = utc_now()
+                conn.execute(
+                    """
+                    INSERT INTO fr_chain(
+                      chain_code, atlas_group_id, name, short_name, en_label, tagline,
+                      color_token, status, pool_total, listed_target, sort_order, updated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        code,
+                        meta.get("atlas_group_id"),
+                        meta.get("name") or f"{code}产业链",
+                        meta.get("short_name") or code,
+                        meta.get("en_label") or "",
+                        meta.get("tagline") or "",
+                        meta.get("color_token") or "--chart-1",
+                        "active",
+                        int(meta.get("pool_total") or 0),
+                        int(meta.get("listed_target") or 0),
+                        int(meta.get("sort_order") or 100),
+                        now_ts,
+                    ),
+                )
+
+            # 记录替换前属于本链的企业，用于替换后清理孤儿企业
+            prev_rows = conn.execute(
+                "SELECT company_id FROM fr_company_chain WHERE chain_code = ?", (code,)
+            ).fetchall()
+            prev_cids = {int(r["company_id"]) for r in prev_rows}
+
+            # 仅解除目标产业链的归属关系，绝不动其他产业链
+            conn.execute("DELETE FROM fr_company_chain WHERE chain_code = ?", (code,))
+
+            periods_seen: set[str] = set()
+            for item in items:
+                parsed = item["parsed"]
+                periods_seen.update(p for p, _ in (parsed.get("bs") or {}).keys())
+                periods_seen.update(p for p, _ in (parsed.get("is") or {}).keys())
+
+            batch_id = self._create_batch_in_conn(
+                conn,
+                file_name=zip_file_name or f"{code}_finreport_batch.zip",
+                company_id=None,
+                template_ver="zip_batch_replace",
+                raw_bytes=None,
+                store_blob=False,
+                file_size=int(zip_file_size or 0),
+                file_sha256=str(zip_file_sha256 or ""),
+                status="success" if failed_count == 0 else "partial",
+                summary={
+                    "chainCode": code,
+                    "mode": "replace",
+                    "succeeded": len(items),
+                    "skipped": int(skipped_count),
+                    "failed": int(failed_count),
+                    "periods": sorted(periods_seen),
+                },
+                operator=operator,
+            )
+
+            now = utc_now()
+            for item in items:
+                parsed = item["parsed"]
+                company_meta = item["company_meta"]
+                membership = item.get("membership") or {}
+
+                cid = self._upsert_company_in_conn(conn, **company_meta)
+                written_cids.append(cid)
+
+                # 若该企业已在其他链有主归属，则本链挂为非主归属，避免抢占或触发唯一索引冲突
+                other_primary = conn.execute(
+                    "SELECT 1 FROM fr_company_chain WHERE company_id = ? AND chain_code <> ? AND is_primary = 1",
+                    (cid, code),
+                ).fetchone()
+                is_primary = other_primary is None
+                self._upsert_company_chain_in_conn(
+                    conn,
+                    cid,
+                    code,
+                    is_primary=is_primary,
+                    level1_segment=membership.get("level1_segment", ""),
+                    level2_segment=membership.get("level2_segment", ""),
+                    level3_segment=membership.get("level3_segment", ""),
+                    tier=membership.get("tier") or "上市企业",
+                    cross_label=membership.get("cross_label", ""),
+                    source_list=membership.get("source_list") or zip_file_name,
+                )
+
+                for sheet_type, note_text in (parsed.get("notes") or {}).items():
+                    if note_text:
+                        conn.execute(
+                            """
+                            INSERT INTO fr_statement_note(company_id, sheet_type, note_text, updated_at)
+                            VALUES(?,?,?,?)
+                            ON CONFLICT(company_id, sheet_type) DO UPDATE SET
+                              note_text = excluded.note_text, updated_at = excluded.updated_at
+                            """,
+                            (cid, sheet_type, note_text, now),
+                        )
+
+                for (p_code, scope), vals in (parsed.get("bs") or {}).items():
+                    self._upsert_statement_row_in_conn(
+                        conn, "fr_balance_sheet", BS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+                    )
+                for (p_code, scope), vals in (parsed.get("is") or {}).items():
+                    self._upsert_statement_row_in_conn(
+                        conn, "fr_income_statement", IS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+                    )
+                for (p_code, scope), vals in (parsed.get("cf") or {}).items():
+                    self._upsert_statement_row_in_conn(
+                        conn, "fr_cash_flow", CF_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+                    )
+                if parsed.get("rev_prod_rows") is not None:
+                    self._replace_rev_comp_in_conn(
+                        conn, cid, parsed["rev_prod_rows"], dim_type="product", batch_id=batch_id
+                    )
+
+                checks = self._compute_recon_in_conn(conn, cid, batch_id=batch_id)
+                total_checks += len(checks)
+                passed_checks += sum(1 for c in checks if c["status"] in ("pass", "precision_match"))
+
+            # 清理不再归属任何产业链的旧企业，并为保留的跨链企业修补主归属
+            removed_orphans, _ = self._cleanup_orphans_and_primaries_in_conn(
+                conn, prev_cids - set(written_cids)
+            )
+
+            # 刷新所有本次写入企业的物化 KPI 与 FTS5 索引
+            for cid in sorted(set(written_cids)):
+                self._refresh_kpi_rows(conn, company_id=cid)
+                self._refresh_fts_rows(conn, company_id=cid)
+
+            # 控制批次审计表体积：仅保留最近 MAX_RETAINED_BATCHES 条批次记录（外键 ON DELETE SET NULL）
+            conn.execute(
+                """
+                DELETE FROM fr_import_batch
+                WHERE batch_id NOT IN (
+                  SELECT batch_id FROM fr_import_batch ORDER BY batch_id DESC LIMIT ?
+                )
+                """,
+                (MAX_RETAINED_BATCHES,),
+            )
+
+        return {
+            "chainCode": code,
+            "batchId": batch_id,
+            "companyCount": len(set(written_cids)),
+            "checksTotal": total_checks,
+            "checksPassed": passed_checks,
+            "removedOrphans": removed_orphans,
+            "periods": sorted(periods_seen),
+        }
+
+    def clear_chain_finreports(self, chain_code: str) -> dict[str, Any]:
+        """清空目标产业链的全部财报归属，仅级联删除不再归属任何其他链的孤儿企业。"""
+        code = normalize_chain_code(chain_code)
+        if not code:
+            raise ValueError("chain_code 不能为空")
+        with self._write_tx() as conn:
+            prev_rows = conn.execute(
+                "SELECT company_id FROM fr_company_chain WHERE chain_code = ?", (code,)
+            ).fetchall()
+            prev_cids = [int(r["company_id"]) for r in prev_rows]
+            conn.execute("DELETE FROM fr_company_chain WHERE chain_code = ?", (code,))
+            removed_orphans, _ = self._cleanup_orphans_and_primaries_in_conn(conn, prev_cids)
+        return {
+            "chainCode": code,
+            "unlinked": len(prev_cids),
+            "removedOrphans": removed_orphans,
+        }
+
+    def read_chain_admin_summary(self, chain_code: str, year: int = 2025) -> dict[str, Any]:
+        """管理面板读取当前产业链的财报入库概览、最近导入批次与已入库企业简表。"""
+        code = normalize_chain_code(chain_code)
+        with self._read_conn() as conn:
+            chain_row = conn.execute(
+                "SELECT chain_code, name, short_name FROM fr_chain WHERE chain_code = ?", (code,)
+            ).fetchone()
+
+            comp_rows = conn.execute(
+                """
+                SELECT c.company_id, c.stock_code, c.short_name, c.full_name,
+                       cc.level1_segment, cc.level2_segment, cc.updated_at
+                FROM fr_company_chain cc
+                JOIN fr_company c ON c.company_id = cc.company_id
+                WHERE cc.chain_code = ?
+                ORDER BY c.stock_code ASC, c.company_id ASC
+                """,
+                (code,),
+            ).fetchall()
+            cids = [int(r["company_id"]) for r in comp_rows]
+
+            periods_by_cid: dict[int, list[str]] = {}
+            checks_by_cid: dict[int, list[int]] = {}
+            all_periods: set[str] = set()
+            total_checks = 0
+            passed_checks = 0
+
+            for chunk in _iter_chunks(cids):
+                placeholders = ",".join("?" for _ in chunk)
+                p_rows = conn.execute(
+                    f"""
+                    SELECT DISTINCT company_id, period_code
+                    FROM fr_balance_sheet
+                    WHERE company_id IN ({placeholders}) AND scope = 'consolidated'
+                    ORDER BY period_code ASC
+                    """,
+                    chunk,
+                ).fetchall()
+                for r in p_rows:
+                    pc = str(r["period_code"])
+                    periods_by_cid.setdefault(int(r["company_id"]), []).append(pc)
+                    all_periods.add(pc)
+
+                chk_rows = conn.execute(
+                    f"""
+                    SELECT company_id,
+                           COUNT(*) AS total_cnt,
+                           SUM(CASE WHEN status IN ('pass', 'precision_match') THEN 1 ELSE 0 END) AS pass_cnt
+                    FROM fr_reconciliation_check
+                    WHERE company_id IN ({placeholders})
+                    GROUP BY company_id
+                    """,
+                    chunk,
+                ).fetchall()
+                for r in chk_rows:
+                    t_cnt = int(r["total_cnt"] or 0)
+                    p_cnt = int(r["pass_cnt"] or 0)
+                    checks_by_cid[int(r["company_id"])] = [p_cnt, t_cnt]
+                    total_checks += t_cnt
+                    passed_checks += p_cnt
+
+            # 查找最近一次属于当前链的批量导入记录（清空后不再展示旧批次）
+            last_batch = None
+            if comp_rows:
+                batch_rows = conn.execute(
+                    """
+                    SELECT batch_id, file_name, file_size, status, summary_json, operator, imported_at
+                    FROM fr_import_batch
+                    WHERE company_id IS NULL
+                    ORDER BY batch_id DESC
+                    LIMIT 30
+                    """
+                ).fetchall()
+                for br in batch_rows:
+                    try:
+                        summary = json.loads(br["summary_json"] or "{}")
+                    except json.JSONDecodeError:
+                        summary = {}
+                    if normalize_chain_code(summary.get("chainCode") or "") == code:
+                        last_batch = {
+                            "batchId": int(br["batch_id"]),
+                            "fileName": br["file_name"],
+                            "fileSize": int(br["file_size"] or 0),
+                            "status": br["status"],
+                            "operator": br["operator"],
+                            "importedAt": br["imported_at"],
+                            "summary": summary,
+                        }
+                        break
+
+        latest_updated = max((str(r["updated_at"] or "") for r in comp_rows), default="")
+        companies_out = []
+        for r in comp_rows:
+            cid = int(r["company_id"])
+            chk = checks_by_cid.get(cid, [0, 0])
+            companies_out.append(
+                {
+                    "id": r["stock_code"] or str(cid),
+                    "companyId": cid,
+                    "stockCode": r["stock_code"] or "",
+                    "shortName": r["short_name"],
+                    "fullName": r["full_name"],
+                    "seg": r["level1_segment"] or "",
+                    "subSeg": r["level2_segment"] or "",
+                    "periods": periods_by_cid.get(cid, []),
+                    "checksPassed": chk[0],
+                    "checksTotal": chk[1],
+                    "updatedAt": r["updated_at"] or "",
+                }
+            )
+
+        return {
+            "chainCode": code,
+            "chainName": chain_row["name"] if chain_row else f"{code}产业链",
+            "shortName": chain_row["short_name"] if chain_row else code,
+            "companyCount": len(companies_out),
+            "periods": sorted(all_periods),
+            "checksPassed": passed_checks,
+            "checksTotal": total_checks,
+            "passRate": round(passed_checks / total_checks, 4) if total_checks else None,
+            "latestUpdatedAt": (last_batch["importedAt"] if last_batch else latest_updated) or "",
+            "lastBatch": last_batch,
+            "companies": companies_out,
+        }
+
     # ========================================================================
     # 辅助装配方法（零 SELECT *，复用统一的 KPI 组装口径）
     # ========================================================================
@@ -1607,17 +2090,17 @@ class FinReportStore:
         if not raw:
             return None
         clean_code = raw.split(".")[0]
-        conn = self._conn()
-        row = conn.execute(
-            "SELECT company_id FROM fr_company WHERE stock_code = ? OR credit_code = ? OR full_name = ? LIMIT 1",
-            (clean_code, raw, raw),
-        ).fetchone()
-        if row:
-            return int(row["company_id"])
-        if raw.isdigit():
-            row = conn.execute("SELECT company_id FROM fr_company WHERE company_id = ?", (int(raw),)).fetchone()
+        with self._read_conn() as conn:
+            row = conn.execute(
+                "SELECT company_id FROM fr_company WHERE stock_code = ? OR credit_code = ? OR full_name = ? LIMIT 1",
+                (clean_code, raw, raw),
+            ).fetchone()
             if row:
                 return int(row["company_id"])
+            if raw.isdigit():
+                row = conn.execute("SELECT company_id FROM fr_company WHERE company_id = ?", (int(raw),)).fetchone()
+                if row:
+                    return int(row["company_id"])
         return None
 
     def _row_to_kpi_summary(
@@ -1691,48 +2174,61 @@ class FinReportStore:
         *,
         context_chain_code: str | None = None,
     ) -> list[dict[str, Any]]:
-        """批量回表装配公司列表卡片（单次 IN 查询，杜绝 N+1，零 SELECT *，严格保持传入 ID 顺序）。"""
+        """批量回表装配公司列表卡片（分批 IN 查询防变量超限，杜绝 N+1，零 SELECT *，严格保持传入 ID 顺序）。"""
         if not company_ids:
             return []
-        placeholders = ",".join("?" for _ in company_ids)
-        comp_rows = conn.execute(
-            f"""
-            SELECT company_id, credit_code, stock_code, short_name, full_name, board, region
-            FROM fr_company
-            WHERE company_id IN ({placeholders})
-            """,
-            company_ids,
-        ).fetchall()
-        cc_rows = conn.execute(
-            f"""
-            SELECT cc.company_id, cc.chain_code, c.short_name AS chain_short, cc.is_primary,
-                   cc.level1_segment, cc.level2_segment, cc.level3_segment, cc.tier, cc.cross_label
-            FROM fr_company_chain cc
-            JOIN fr_chain c ON c.chain_code = cc.chain_code
-            WHERE cc.company_id IN ({placeholders})
-            """,
-            company_ids,
-        ).fetchall()
-        kpi_rows = conn.execute(
-            f"""
-            SELECT company_id, fiscal_year, revenue, gross_profit, net_profit, parent_net_profit,
-                   core_operating_profit, total_assets, net_assets, total_liabilities, ocf,
-                   net_margin, gross_margin, debt_ratio, roe_total, roe_parent,
-                   rd_rate, asset_turnover, cash_coverage
-            FROM fr_company_period_kpi
-            WHERE company_id IN ({placeholders})
-              AND period_type = 'FY'
-              AND fiscal_year BETWEEN ? AND ?
-            """,
-            [*company_ids, year - 2, year],
-        ).fetchall()
+        comp_rows: list[sqlite3.Row] = []
+        cc_rows: list[sqlite3.Row] = []
+        kpi_rows: list[sqlite3.Row] = []
+        for chunk in _iter_chunks(company_ids):
+            placeholders = ",".join("?" for _ in chunk)
+            comp_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT company_id, credit_code, stock_code, short_name, full_name, board, region
+                    FROM fr_company
+                    WHERE company_id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+            )
+            cc_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT cc.company_id, cc.chain_code, c.short_name AS chain_short, cc.is_primary,
+                           cc.level1_segment, cc.level2_segment, cc.level3_segment, cc.tier, cc.cross_label
+                    FROM fr_company_chain cc
+                    JOIN fr_chain c ON c.chain_code = cc.chain_code
+                    WHERE cc.company_id IN ({placeholders})
+                    """,
+                    chunk,
+                ).fetchall()
+            )
+            kpi_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT company_id, fiscal_year, revenue, gross_profit, net_profit, parent_net_profit,
+                           core_operating_profit, total_assets, net_assets, total_liabilities, ocf,
+                           net_margin, gross_margin, debt_ratio, roe_total, roe_parent,
+                           rd_rate, asset_turnover, cash_coverage
+                    FROM fr_company_period_kpi
+                    WHERE company_id IN ({placeholders})
+                      AND period_type = 'FY'
+                      AND fiscal_year BETWEEN ? AND ?
+                    """,
+                    [*chunk, year - 2, year],
+                ).fetchall()
+            )
 
         comp_by_id = {r["company_id"]: r for r in comp_rows}
         prim_by_id: dict[int, sqlite3.Row] = {}
         ctx_by_id: dict[int, sqlite3.Row] = {}
         cross_by_id: dict[int, list[str]] = {}
+        chains_by_id: dict[int, list[str]] = {}
         for r in cc_rows:
             cid = r["company_id"]
+            if r["chain_short"]:
+                chains_by_id.setdefault(cid, []).append(r["chain_short"])
             if context_chain_code and r["chain_code"] == context_chain_code:
                 ctx_by_id[cid] = r
             if r["is_primary"] == 1:
@@ -1766,7 +2262,8 @@ class FinReportStore:
                     "creditCode": comp["credit_code"] or "",
                     "name": comp["short_name"],
                     "full": comp["full_name"],
-                    "chain": prim["chain_short"] if prim else "",
+                    "chain": (active_cc["chain_short"] if active_cc else (prim["chain_short"] if prim else "")),
+                    "chains": sorted(set(chains_by_id.get(cid, []))),
                     "seg": active_cc["level1_segment"] if active_cc else "",
                     "subSeg": sub_seg,
                     "tier": (active_cc["tier"] if active_cc else "") or "上市企业",
@@ -1782,6 +2279,7 @@ class FinReportStore:
     # 核心读接口（轻量目录、SQL 下推总览、真分页列表、FTS5 检索、单户深钻、勾稽分页）
     # ========================================================================
 
+    @_pooled_read
     def stats(self) -> dict[str, Any]:
         conn = self._conn()
         chains = conn.execute(
@@ -1943,11 +2441,14 @@ class FinReportStore:
             )
         return segs_by_chain
 
+    @_pooled_read
     def read_chains_meta(self, year: int = 2025) -> dict[str, Any]:
         """轻量产业链目录 + 一二级环节骨架 + Schema（与产业链主页 *-chain.json 同源）。"""
-        cached = self._meta_cache.get(year)
-        if cached and cached[0] == self._version:
-            return cached[1]
+        with self._cache_lock:
+            snap_ver = self._version
+            cached = self._meta_cache.get(year)
+            if cached and cached[0] == snap_ver:
+                return cached[1]
 
         t0 = time.perf_counter()
         conn = self._conn()
@@ -2012,7 +2513,9 @@ class FinReportStore:
             "chains": chains,
             "plannedChains": [r["name"] for r in planned_rows] or PLANNED_CHAINS,
         }
-        self._meta_cache[year] = (self._version, result)
+        with self._cache_lock:
+            if self._version == snap_ver:
+                self._meta_cache[year] = (snap_ver, result)
         self._log_slow("read_chains_meta", (time.perf_counter() - t0) * 1000.0, SLOW_MS_POINT, len(chains))
         return result
 
@@ -2107,6 +2610,7 @@ class FinReportStore:
             }
         return out
 
+    @_pooled_read
     def read_overview(
         self,
         chain_key: str,
@@ -2196,6 +2700,7 @@ class FinReportStore:
             "segments": segments_live,
         }
 
+    @_pooled_read
     def query_companies_page(
         self,
         *,
@@ -2378,6 +2883,7 @@ class FinReportStore:
             "reportYear": year,
         }
 
+    @_pooled_read
     def search_companies(
         self,
         *,
@@ -2430,29 +2936,52 @@ class FinReportStore:
         self._log_slow("search_companies", (time.perf_counter() - t0) * 1000.0, SLOW_MS_LIST, len(items))
         return {"items": items, "total": total, "limit": limit, "query": q_clean}
 
-    def read_catalog(self, year: int = 2025) -> dict[str, Any]:
-        """兼容接口：返回完整目录（从物化表 + 显式列组装，零 SELECT *，带写版本号缓存）。"""
-        cached = self._catalog_cache.get(year)
-        if cached and cached[0] == self._version:
-            return cached[1]
+    @_pooled_read
+    def read_catalog(self, year: int = 2025, *, chain_code: str | None = None) -> dict[str, Any]:
+        """兼容接口：返回目录（可选按 chain_code 严格过滤归属企业，带写版本号缓存）。"""
+        norm_chain = normalize_chain_code(chain_code) if chain_code else ""
+        cache_key = (year, norm_chain)
+        with self._cache_lock:
+            snap_ver = self._version
+            cached = self._catalog_cache.get(cache_key)
+            if cached and cached[0] == snap_ver:
+                return cached[1]
 
         t0 = time.perf_counter()
         meta = self.read_chains_meta(year=year)
         conn = self._conn()
-        id_rows = conn.execute(
-            """
-            SELECT c.company_id
-            FROM fr_company c
-            JOIN fr_company_chain cc ON cc.company_id = c.company_id AND cc.is_primary = 1
-            LEFT JOIN fr_company_period_kpi k25
-              ON k25.company_id = c.company_id AND k25.period_code = ? AND k25.period_type = 'FY'
-            ORDER BY (k25.revenue IS NULL) ASC, k25.revenue DESC, c.company_id ASC
-            """,
-            (str(year),),
-        ).fetchall()
-        companies = self._hydrate_company_cards(conn, [r["company_id"] for r in id_rows], year=year)
+        if norm_chain:
+            id_rows = conn.execute(
+                """
+                SELECT c.company_id
+                FROM fr_company c
+                JOIN fr_company_chain cc ON cc.company_id = c.company_id AND cc.chain_code = ?
+                LEFT JOIN fr_company_period_kpi k25
+                  ON k25.company_id = c.company_id AND k25.period_code = ? AND k25.period_type = 'FY'
+                ORDER BY (k25.revenue IS NULL) ASC, k25.revenue DESC, c.company_id ASC
+                """,
+                (norm_chain, str(year)),
+            ).fetchall()
+            companies = self._hydrate_company_cards(
+                conn, [r["company_id"] for r in id_rows], year=year, context_chain_code=norm_chain
+            )
+        else:
+            id_rows = conn.execute(
+                """
+                SELECT c.company_id
+                FROM fr_company c
+                JOIN fr_company_chain cc ON cc.company_id = c.company_id AND cc.is_primary = 1
+                LEFT JOIN fr_company_period_kpi k25
+                  ON k25.company_id = c.company_id AND k25.period_code = ? AND k25.period_type = 'FY'
+                ORDER BY (k25.revenue IS NULL) ASC, k25.revenue DESC, c.company_id ASC
+                """,
+                (str(year),),
+            ).fetchall()
+            companies = self._hydrate_company_cards(conn, [r["company_id"] for r in id_rows], year=year)
         result = {**meta, "companies": companies}
-        self._catalog_cache[year] = (self._version, result)
+        with self._cache_lock:
+            if self._version == snap_ver:
+                self._catalog_cache[cache_key] = (snap_ver, result)
         self._log_slow("read_catalog", (time.perf_counter() - t0) * 1000.0, SLOW_MS_AGG, len(companies))
         return result
 
@@ -2689,6 +3218,7 @@ class FinReportStore:
             {"id": next_r["stock_code"] or str(next_r["company_id"]), "name": next_r["short_name"]},
         )
 
+    @_pooled_read
     def read_company_detail(self, identifier: str | int, year: int = 2025) -> dict[str, Any] | None:
         """单户深度财报查询（全显式列，零 SELECT *，含完整现金流、2026H1、勾稽摘要与同链上下户）。"""
         t0 = time.perf_counter()
@@ -2923,6 +3453,7 @@ class FinReportStore:
             },
         }
 
+    @_pooled_read
     def read_reconciliation(
         self,
         identifier: str | int,
@@ -3001,6 +3532,163 @@ class FinReportStore:
             "checks": [dict(r) for r in rows],
         }
 
+    @_pooled_read
+    def read_statement_averages(
+        self,
+        *,
+        codes: list[str] | None = None,
+        chain_key: str = "",
+        year: int = 2025,
+    ) -> dict[str, Any]:
+        """计算指定企业集合（或产业链）在最近完整年报合并口径下三张基础表的逐行行业算术均值。"""
+        t0 = time.perf_counter()
+        conn = self._conn()
+
+        cids: list[int] = []
+        if codes is not None:
+            clean_codes = list(dict.fromkeys(str(x).strip() for x in codes if str(x).strip()))
+            if clean_codes:
+                # 兼容股票代码（stock_code）与数字 company_id，分批 IN 查询防旧版 SQLite 变量超限
+                cid_set: set[int] = set()
+                for chunk in _iter_chunks(clean_codes):
+                    placeholders = ",".join("?" for _ in chunk)
+                    rows = conn.execute(
+                        f"SELECT company_id FROM fr_company WHERE stock_code IN ({placeholders})",
+                        chunk,
+                    ).fetchall()
+                    cid_set.update(int(r["company_id"]) for r in rows)
+                num_ids = [int(x) for x in clean_codes if x.isdigit()]
+                if len(cid_set) < len(clean_codes) and num_ids:
+                    for chunk in _iter_chunks(num_ids):
+                        ph_num = ",".join("?" for _ in chunk)
+                        num_rows = conn.execute(
+                            f"SELECT company_id FROM fr_company WHERE company_id IN ({ph_num})",
+                            chunk,
+                        ).fetchall()
+                        cid_set.update(int(r["company_id"]) for r in num_rows)
+                cids = sorted(cid_set)
+        elif chain_key:
+            chain_code = normalize_chain_code(chain_key)
+            rows = conn.execute(
+                """
+                SELECT DISTINCT company_id
+                FROM fr_company_chain
+                WHERE chain_code = ? AND is_primary = 1
+                """,
+                (chain_code,),
+            ).fetchall()
+            cids = sorted(int(r["company_id"]) for r in rows)
+        else:
+            rows = conn.execute("SELECT company_id FROM fr_company").fetchall()
+            cids = sorted(int(r["company_id"]) for r in rows)
+
+        if not cids:
+            return {
+                "year": year,
+                "scope": "consolidated",
+                "sampleCount": 0,
+                "bsSampleCount": 0,
+                "isSampleCount": 0,
+                "cfSampleCount": 0,
+                "bsAvg": [None] * len(BS_DISPLAY_SPEC),
+                "isAvg": [None] * len(IS_DISPLAY_SPEC),
+                "cfAvg": [None] * len(CF_DISPLAY_SPEC),
+            }
+
+        bs_cols = [col for _, col in BS_DISPLAY_SPEC]
+        is_cols = [col for _, _, col in IS_DISPLAY_SPEC]
+        cf_cols = [col for _, col in CF_DISPLAY_SPEC]
+
+        bs_rows: list[sqlite3.Row] = []
+        is_rows: list[sqlite3.Row] = []
+        cf_rows: list[sqlite3.Row] = []
+        for chunk in _iter_chunks(cids):
+            ph = ",".join("?" for _ in chunk)
+            params_common = [year, *chunk]
+            bs_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {", ".join(bs_cols)}
+                    FROM fr_balance_sheet
+                    WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
+                      AND company_id IN ({ph})
+                    """,
+                    params_common,
+                ).fetchall()
+            )
+            is_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {", ".join(is_cols)}
+                    FROM fr_income_statement
+                    WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
+                      AND company_id IN ({ph})
+                    """,
+                    params_common,
+                ).fetchall()
+            )
+            cf_rows.extend(
+                conn.execute(
+                    f"""
+                    SELECT {", ".join(cf_cols)}
+                    FROM fr_cash_flow
+                    WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
+                      AND company_id IN ({ph})
+                    """,
+                    params_common,
+                ).fetchall()
+            )
+
+        def mean_list(vals: list[float], *, is_ratio: bool = False) -> float | None:
+            clean = [float(v) for v in vals if v is not None]
+            if not clean:
+                return None
+            if is_ratio and len(clean) > 5:
+                bounded = [v for v in clean if -5.0 <= v <= 5.0]
+                if bounded:
+                    clean = bounded
+            return rnd(sum(clean) / len(clean), 4)
+
+        bs_avg: list[float | None] = []
+        for col in bs_cols:
+            if col == "debt_ratio":
+                ratios: list[float] = []
+                for r in bs_rows:
+                    v = r["debt_ratio"]
+                    if v is None:
+                        ta = r["total_assets"]
+                        na = r["net_assets"]
+                        if ta is not None and abs(float(ta)) > 1e-12 and na is not None:
+                            v = (float(ta) - float(na)) / float(ta)
+                    if v is not None:
+                        ratios.append(float(v))
+                bs_avg.append(mean_list(ratios, is_ratio=True))
+            else:
+                bs_avg.append(mean_list([r[col] for r in bs_rows]))
+
+        is_avg = [mean_list([r[col] for r in is_rows]) for col in is_cols]
+        cf_avg = [mean_list([r[col] for r in cf_rows]) for col in cf_cols]
+
+        sample_count = max(len(bs_rows), len(is_rows), len(cf_rows))
+        self._log_slow(
+            "read_statement_averages",
+            (time.perf_counter() - t0) * 1000.0,
+            SLOW_MS_LIST,
+            sample_count,
+        )
+        return {
+            "year": year,
+            "scope": "consolidated",
+            "sampleCount": sample_count,
+            "bsSampleCount": len(bs_rows),
+            "isSampleCount": len(is_rows),
+            "cfSampleCount": len(cf_rows),
+            "bsAvg": bs_avg,
+            "isAvg": is_avg,
+            "cfAvg": cf_avg,
+        }
+
+    @_pooled_read
     def explain_core_queries(self, year: int = 2025) -> dict[str, list[str]]:
         """输出核心查询的 EXPLAIN QUERY PLAN，供上线前评审与自动化测试核验索引命中。"""
         conn = self._conn()

@@ -1,11 +1,25 @@
-import { useEffect, useRef } from 'react';
-import { CHAIN_PILL_CLS, SHEET_TABS, fmtNum, fmtPct, getChainColorVar } from './finreportModel';
+import { useEffect, useMemo, useRef } from 'react';
+import {
+  CHAIN_PILL_CLS,
+  SHEET_TABS,
+  filterAtlasFinCompanies,
+  fmtNum,
+  fmtPct,
+  getChainColorVar,
+} from './finreportModel';
 import { useFinReportCompare, useFinReportSearch } from './useFinReportData';
 import { SearchIcon } from './FinReportIcons';
 
 const MAX_CMD_RESULTS = 30;
 
-export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpenCompany }) {
+export function CommandPaletteModal({
+  open,
+  query,
+  onQueryChange,
+  alignedCompanies = null,
+  onClose,
+  onOpenCompany,
+}) {
   const inputRef = useRef(null);
 
   useEffect(() => {
@@ -16,17 +30,28 @@ export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpe
     return undefined;
   }, [open]);
 
+  const useAligned = Array.isArray(alignedCompanies);
+
+  const alignedMatches = useMemo(() => {
+    if (!open || !useAligned) return [];
+    return filterAtlasFinCompanies(alignedCompanies, { query, sort: 'rev25_desc' });
+  }, [open, useAligned, alignedCompanies, query]);
+
   const {
-    items: displayed,
-    total,
-    loading,
+    items: serverItems,
+    total: serverTotal,
+    loading: serverLoading,
   } = useFinReportSearch({
     query,
     limit: MAX_CMD_RESULTS,
-    enabled: open,
+    enabled: open && !useAligned,
   });
 
   if (!open) return null;
+
+  const displayed = useAligned ? alignedMatches.slice(0, MAX_CMD_RESULTS) : serverItems;
+  const total = useAligned ? alignedMatches.length : serverTotal;
+  const loading = useAligned ? false : serverLoading;
 
   return (
     <div
@@ -44,7 +69,7 @@ export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpe
             type="text"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="输入企业简称、代码、产业环节，直达单户任意报表…"
+            placeholder="输入企业名称、代码、产业环节，直达单户任意报表…"
             className="cl-cmd-input"
           />
           <button type="button" onClick={onClose} className="cl-btn-subtle cl-mono cl-cmd-esc">
@@ -54,7 +79,7 @@ export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpe
 
         <div className="cl-cmd-body cl-scroll">
           <div className="cl-micro-caps cl-muted-text" style={{ padding: '6px 12px' }}>
-            {loading ? '检索中…' : `匹配企业 · ${total} 户`}
+            {loading ? '检索中…' : `匹配上市企业 · ${total} 户`}
             {!loading && total > displayed.length
               ? `（显示前 ${displayed.length} 户，请输入关键词精简）`
               : ''}
@@ -62,51 +87,67 @@ export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpe
 
           {displayed.map((c) => {
             const k = c.kpi || {};
+            const hasReport = c.hasFinReport !== false && Boolean(c.reportId || c.id);
+            const targetId = c.reportId || c.id;
             return (
-              <div key={c.id} className="cl-cmd-row cl-row-hover">
+              <div
+                key={c.id}
+                className={`cl-cmd-row cl-row-hover ${hasReport ? '' : 'is-no-report'}`}
+              >
                 <div
                   className="cl-cmd-row-main"
                   onClick={() => {
-                    onOpenCompany(c.id, 'bs');
+                    if (!hasReport) return;
+                    onOpenCompany(targetId, 'bs');
                     onClose();
                   }}
                 >
                   <div className="cl-comp-cell-name" style={{ flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 600, fontSize: '13px' }}>{c.name}</span>
                     <span className="cl-mono cl-muted-text" style={{ fontSize: '11px' }}>
-                      {c.id}
+                      {c.stockCode || c.id}
                     </span>
                     <span
                       className={`cl-entity-pill ${CHAIN_PILL_CLS[c.chain] || 'cl-pill-neutral'}`}
                       style={{ fontSize: '10.5px', padding: '1px 8px' }}
                     >
-                      {c.chain} · {c.seg}
+                      {c.chain} · {c.segPath || c.seg}
                     </span>
+                    {!hasReport && (
+                      <span className="cl-pill-neutral cl-missing-badge">暂无财报</span>
+                    )}
                   </div>
                   <div
                     className="cl-num cl-muted-text"
                     style={{ fontSize: '11px', marginTop: '3px' }}
                   >
-                    25营收 {fmtNum(k.rev25, 1)}亿 · 毛利率 {fmtPct(k.gm25, 1)} · ROE{' '}
-                    {fmtPct(k.roe25, 1)}
+                    {hasReport
+                      ? `25营收 ${fmtNum(k.rev25, 1)}亿 · 毛利率 ${fmtPct(k.gm25, 1)} · ROE ${fmtPct(k.roe25, 1)}`
+                      : c.full || '已列入主页上市企业清单，财报数据待补充'}
                   </div>
                 </div>
 
-                <div className="cl-cmd-jumps">
-                  {SHEET_TABS.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        onOpenCompany(c.id, t.id);
-                        onClose();
-                      }}
-                      className="cl-btn-spring cl-btn-subtle cl-cmd-jump-btn"
-                    >
-                      {t.short}
-                    </button>
-                  ))}
-                </div>
+                {hasReport ? (
+                  <div className="cl-cmd-jumps">
+                    {SHEET_TABS.map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => {
+                          onOpenCompany(targetId, t.id);
+                          onClose();
+                        }}
+                        className="cl-btn-spring cl-btn-subtle cl-cmd-jump-btn"
+                      >
+                        {t.short}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="cl-muted-text" style={{ fontSize: '11px', flexShrink: 0 }}>
+                    待补财报
+                  </span>
+                )}
               </div>
             );
           })}
@@ -125,11 +166,30 @@ export function CommandPaletteModal({ open, query, onQueryChange, onClose, onOpe
   );
 }
 
-export function PeerCompareModal({ open, compareIds, onClose, onOpenCompany }) {
-  const { items: selected, loading } = useFinReportCompare({
+export function PeerCompareModal({
+  open,
+  compareIds,
+  alignedCompanies = null,
+  onClose,
+  onOpenCompany,
+}) {
+  const localSelected = useMemo(() => {
+    if (!open || !Array.isArray(alignedCompanies) || !compareIds?.length) return [];
+    const byId = new Map();
+    for (const c of alignedCompanies) {
+      byId.set(c.id, c);
+      if (c.reportId) byId.set(c.reportId, c);
+    }
+    return compareIds.map((id) => byId.get(id)).filter(Boolean);
+  }, [open, alignedCompanies, compareIds]);
+
+  const needRemote = open && localSelected.length < (compareIds?.length || 0);
+  const { items: remoteSelected, loading } = useFinReportCompare({
     ids: compareIds,
-    enabled: open,
+    enabled: needRemote,
   });
+
+  const selected = needRemote ? remoteSelected : localSelected;
 
   if (!open) return null;
   if (!loading && selected.length === 0) return null;
@@ -142,7 +202,7 @@ export function PeerCompareModal({ open, compareIds, onClose, onOpenCompany }) {
           className={`cl-entity-pill ${CHAIN_PILL_CLS[c.chain] || 'cl-pill-neutral'}`}
           style={{ fontSize: '11px' }}
         >
-          {c.chain} · {c.seg}
+          {c.chain} · {c.segPath || c.seg}
         </span>
       ),
     },
@@ -221,7 +281,7 @@ export function PeerCompareModal({ open, compareIds, onClose, onOpenCompany }) {
                       <button
                         type="button"
                         onClick={() => {
-                          onOpenCompany(c.id, 'bs');
+                          onOpenCompany(c.reportId || c.id, 'bs');
                           onClose();
                         }}
                         className="cl-clear-link"
@@ -237,7 +297,7 @@ export function PeerCompareModal({ open, compareIds, onClose, onOpenCompany }) {
                         className="cl-mono cl-muted-text"
                         style={{ fontSize: '10px', fontWeight: 400 }}
                       >
-                        {c.id}
+                        {c.stockCode || c.id}
                       </div>
                     </th>
                   ))}

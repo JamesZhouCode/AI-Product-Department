@@ -14,7 +14,7 @@ import {
   getChainColorVar,
   isValidNum,
 } from './finreportModel';
-import { DeltaPill } from './FinReportIcons';
+import { DeltaPill, IndustryDiffPill } from './FinReportIcons';
 
 // 本部（母公司）口径是否可用：本次导入只落合并报表时，隐藏「本部 / 本部 vs 合并」切换。
 function hasParentRows(rows) {
@@ -51,7 +51,7 @@ function sumNullable(list) {
 /* ==========================================================================
    SHEET 01: 基础报表 - 资产负债表（27项标准行 · 含非流动资产/负债合计与2026H1）
    ========================================================================== */
-export function SheetBS({ company, schema, density }) {
+export function SheetBS({ company, schema, industryAvg = null, density }) {
   const [caliber, setCaliber] = useState('C'); // 'C' | 'P' | 'DIFF'
   const [hideEmpty, setHideEmpty] = useState(true);
   const [collapsed, setCollapsed] = useState({});
@@ -65,6 +65,8 @@ export function SheetBS({ company, schema, density }) {
   );
   const h1Label = formatHalfYearLabel(company.halfYear?.periodCode);
   const h1Short = formatHalfYearShort(company.halfYear?.periodCode);
+  const bsAvgArr = caliber === 'C' && industryAvg?.bsSampleCount > 0 ? industryAvg.bsAvg : null;
+  const showIndustryAvg = Array.isArray(bsAvgArr);
 
   const cColor = getChainColorVar(company.chain);
   const showParent = hasParentRows(company.bsP) || hasParentRows(company.halfYear?.bsP);
@@ -105,7 +107,7 @@ export function SheetBS({ company, schema, density }) {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const colCount = caliber === 'DIFF' ? 6 : hasHalfYear ? 8 : 7;
+  const colCount = caliber === 'DIFF' ? 6 : (hasHalfYear ? 7 : 6) + (showIndustryAvg ? 2 : 0);
 
   return (
     <>
@@ -349,13 +351,34 @@ export function SheetBS({ company, schema, density }) {
                     <th>2024年</th>
                     <th>24年较23年</th>
                     <th style={{ color: 'var(--cl-fg)', fontWeight: 600 }}>2025年</th>
-                    <th>25年较24年</th>
-                    {hasHalfYear && (
-                      <th style={{ color: cColor, fontWeight: 600 }}>{h1Label}</th>
-                    )}
-                    <th className="cl-col-last" style={{ width: '132px' }}>
-                      占25总资产
+                    <th className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}>
+                      25年较24年
                     </th>
+                    {hasHalfYear && (
+                      <th
+                        className={showIndustryAvg ? undefined : 'cl-col-last'}
+                        style={{ color: cColor, fontWeight: 600 }}
+                      >
+                        {h1Label}
+                      </th>
+                    )}
+                    {showIndustryAvg && (
+                      <>
+                        <th
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title={`同链 ${industryAvg.bsSampleCount} 户 2025 合并口径均值`}
+                        >
+                          25行业均值
+                        </th>
+                        <th
+                          className="cl-col-last"
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title="2025年合并口径 − 同链25行业均值（单位：亿元，比率项为百分点 pp）"
+                        >
+                          与行业均值差
+                        </th>
+                      </>
+                    )}
                   </>
                 )}
               </tr>
@@ -453,11 +476,6 @@ export function SheetBS({ company, schema, density }) {
                           );
                         }
 
-                        const share =
-                          !isRatio && isValidNum(arr[3]) && totA25 > 0
-                            ? Math.max(0, Math.min(1, arr[3] / totA25))
-                            : null;
-
                         return (
                           <tr
                             key={ri}
@@ -479,35 +497,32 @@ export function SheetBS({ company, schema, density }) {
                             <td className="cl-num" style={{ fontWeight: 600 }}>
                               {isRatio ? fmtPct(arr[3], 2) : fmtNum(arr[3], 2)}
                             </td>
-                            <td>
+                            <td
+                              className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}
+                            >
                               <DeltaPill value={arr[4]} isPP={isRatio} />
                             </td>
                             {hasHalfYear && (
-                              <td className="cl-num cl-h1-cell">
+                              <td
+                                className={`${showIndustryAvg ? '' : 'cl-col-last '}cl-num cl-h1-cell`}
+                              >
                                 {isRatio ? fmtPct(h1Val, 2) : fmtNum(h1Val, 2)}
                               </td>
                             )}
-                            <td className="cl-col-last">
-                              {share !== null ? (
-                                <div className="cl-share-cell">
-                                  <div className="cl-share-track">
-                                    <div
-                                      className="cl-share-fill"
-                                      style={{
-                                        width: `${(share * 100).toFixed(0)}%`,
-                                        background: cColor,
-                                        opacity: 0.8,
-                                      }}
-                                    />
-                                  </div>
-                                  <span className="cl-num cl-share-txt">
-                                    {(share * 100).toFixed(1)}%
-                                  </span>
-                                </div>
-                              ) : (
-                                <span className="cl-empty-dash">—</span>
-                              )}
-                            </td>
+                            {showIndustryAvg && (
+                              <>
+                                <td className="cl-num cl-text-sec">
+                                  {isRatio ? fmtPct(bsAvgArr[ri], 2) : fmtNum(bsAvgArr[ri], 2)}
+                                </td>
+                                <td className="cl-col-last">
+                                  <IndustryDiffPill
+                                    value={arr[3]}
+                                    average={bsAvgArr[ri]}
+                                    isPP={isRatio}
+                                  />
+                                </td>
+                              </>
+                            )}
                           </tr>
                         );
                       })}
@@ -525,7 +540,7 @@ export function SheetBS({ company, schema, density }) {
 /* ==========================================================================
    SHEET 02: 基础报表 - 利润表（27项标准行 · 税金及附加置于期间费用之前 · 含2026H1）
    ========================================================================== */
-export function SheetIS({ company, schema, density }) {
+export function SheetIS({ company, schema, industryAvg = null, density }) {
   const [caliber, setCaliber] = useState('C');
   const [periodKey, setPeriodKey] = useState(3); // 0 | 1 | 3 | 'h1'
   const [backboneOnly, setBackboneOnly] = useState(false);
@@ -540,6 +555,8 @@ export function SheetIS({ company, schema, density }) {
   );
   const h1Label = formatHalfYearLabel(company.halfYear?.periodCode);
   const h1Short = formatHalfYearShort(company.halfYear?.periodCode);
+  const isAvgArr = caliber === 'C' && industryAvg?.isSampleCount > 0 ? industryAvg.isAvg : null;
+  const showIndustryAvg = Array.isArray(isAvgArr);
 
   const effectivePeriod = periodKey === 'h1' && !hasHalfYear ? 3 : periodKey;
   const yLabel =
@@ -553,7 +570,7 @@ export function SheetIS({ company, schema, density }) {
   const cColor = getChainColorVar(company.chain);
 
   const getHeroIsVal = (ri) =>
-    effectivePeriod === 'h1' ? h1ArrC?.[ri] ?? 0 : company.isC?.[ri]?.[effectivePeriod] ?? 0;
+    effectivePeriod === 'h1' ? (h1ArrC?.[ri] ?? 0) : (company.isC?.[ri]?.[effectivePeriod] ?? 0);
 
   const rev = getHeroIsVal(0);
   const gp = getHeroIsVal(2);
@@ -623,10 +640,7 @@ export function SheetIS({ company, schema, density }) {
     }
   });
 
-  const rev25Base = company.isC?.[0]?.[3] || 0;
-  const heroPeriodTabs = hasHalfYear
-    ? [...YEAR_SLOTS, ['h1', h1Short]]
-    : YEAR_SLOTS;
+  const heroPeriodTabs = hasHalfYear ? [...YEAR_SLOTS, ['h1', h1Short]] : YEAR_SLOTS;
 
   return (
     <>
@@ -762,11 +776,34 @@ export function SheetIS({ company, schema, density }) {
                     <th>2024年</th>
                     <th>24年较23年</th>
                     <th style={{ color: 'var(--cl-fg)', fontWeight: 600 }}>2025年</th>
-                    <th>25年较24年</th>
+                    <th className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}>
+                      25年较24年
+                    </th>
                     {hasHalfYear && (
-                      <th style={{ color: cColor, fontWeight: 600 }}>{h1Label}</th>
+                      <th
+                        className={showIndustryAvg ? undefined : 'cl-col-last'}
+                        style={{ color: cColor, fontWeight: 600 }}
+                      >
+                        {h1Label}
+                      </th>
                     )}
-                    <th className="cl-col-last">占25总营收</th>
+                    {showIndustryAvg && (
+                      <>
+                        <th
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title={`同链 ${industryAvg.isSampleCount} 户 2025 合并口径均值`}
+                        >
+                          25行业均值
+                        </th>
+                        <th
+                          className="cl-col-last"
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title="2025年合并口径 − 同链25行业均值（单位：亿元）"
+                        >
+                          与行业均值差
+                        </th>
+                      </>
+                    )}
                   </>
                 )}
               </tr>
@@ -829,11 +866,6 @@ export function SheetIS({ company, schema, density }) {
                   );
                 }
 
-                const pctRev =
-                  caliber === 'C' && rev25Base > 0 && isValidNum(arr[3])
-                    ? arr[3] / rev25Base
-                    : null;
-
                 return (
                   <tr
                     key={ri}
@@ -862,13 +894,22 @@ export function SheetIS({ company, schema, density }) {
                     <td className="cl-num" style={{ fontWeight: 600 }}>
                       {fmtNum(arr[3], 2)}
                     </td>
-                    <td>
+                    <td className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}>
                       <DeltaPill value={arr[4]} isPP={false} />
                     </td>
-                    {hasHalfYear && <td className="cl-num cl-h1-cell">{fmtNum(h1Val, 2)}</td>}
-                    <td className="cl-col-last cl-num cl-muted-text" style={{ fontSize: '11px' }}>
-                      {pctRev !== null ? fmtPct(pctRev, 1) : '—'}
-                    </td>
+                    {hasHalfYear && (
+                      <td className={`${showIndustryAvg ? '' : 'cl-col-last '}cl-num cl-h1-cell`}>
+                        {fmtNum(h1Val, 2)}
+                      </td>
+                    )}
+                    {showIndustryAvg && (
+                      <>
+                        <td className="cl-num cl-text-sec">{fmtNum(isAvgArr[ri], 2)}</td>
+                        <td className="cl-col-last">
+                          <IndustryDiffPill value={arr[3]} average={isAvgArr[ri]} isPP={false} />
+                        </td>
+                      </>
+                    )}
                   </tr>
                 );
               })}
@@ -883,7 +924,7 @@ export function SheetIS({ company, schema, density }) {
 /* ==========================================================================
    SHEET 03: 基础报表 - 现金流量表（33项标准行 · 经营/投资/筹资三类 · 含2026H1）
    ========================================================================== */
-export function SheetCF({ company, schema, density }) {
+export function SheetCF({ company, schema, industryAvg = null, density }) {
   const [caliber, setCaliber] = useState('C'); // 'C' | 'P' | 'DIFF'
   const [periodKey, setPeriodKey] = useState(3); // 0 | 1 | 3 | 'h1'
   const [backboneOnly, setBackboneOnly] = useState(false);
@@ -902,6 +943,8 @@ export function SheetCF({ company, schema, density }) {
   );
   const h1Label = formatHalfYearLabel(company.halfYear?.periodCode);
   const h1Short = formatHalfYearShort(company.halfYear?.periodCode);
+  const cfAvgArr = caliber === 'C' && industryAvg?.cfSampleCount > 0 ? industryAvg.cfAvg : null;
+  const showIndustryAvg = Array.isArray(cfAvgArr);
 
   const effectivePeriod = periodKey === 'h1' && !hasHalfYear ? 3 : periodKey;
   const yLabel =
@@ -916,13 +959,13 @@ export function SheetCF({ company, schema, density }) {
   const cColor = getChainColorVar(company.chain);
 
   const getCfVal = (ri) =>
-    effectivePeriod === 'h1' ? h1Arr?.[ri] ?? null : src[ri]?.[effectivePeriod] ?? null;
-  const getCfDelta = (ri) => (chgIdx !== null ? src[ri]?.[chgIdx] ?? null : null);
+    effectivePeriod === 'h1' ? (h1Arr?.[ri] ?? null) : (src[ri]?.[effectivePeriod] ?? null);
+  const getCfDelta = (ri) => (chgIdx !== null ? (src[ri]?.[chgIdx] ?? null) : null);
 
   const isSrc = caliber === 'P' ? company.isP || [] : company.isC || [];
   const isH1 = caliber === 'P' ? company.halfYear?.isP || null : company.halfYear?.isC || null;
   const getIsVal = (ri) =>
-    effectivePeriod === 'h1' ? isH1?.[ri] ?? null : isSrc[ri]?.[effectivePeriod] ?? null;
+    effectivePeriod === 'h1' ? (isH1?.[ri] ?? null) : (isSrc[ri]?.[effectivePeriod] ?? null);
 
   const ocf = getCfVal(0);
   const ocfIn = getCfVal(4);
@@ -1005,7 +1048,7 @@ export function SheetCF({ company, schema, density }) {
   ];
 
   const heroPeriodTabs = hasHalfYear ? [...YEAR_SLOTS, ['h1', h1Short]] : YEAR_SLOTS;
-  const colCount = caliber === 'DIFF' ? 5 : hasHalfYear ? 7 : 6;
+  const colCount = caliber === 'DIFF' ? 5 : (hasHalfYear ? 7 : 6) + (showIndustryAvg ? 2 : 0);
 
   const toggleGroup = (key) => {
     setCollapsed((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -1185,11 +1228,33 @@ export function SheetCF({ company, schema, density }) {
                     <th>2024年</th>
                     <th>24年较23年</th>
                     <th style={{ color: 'var(--cl-fg)', fontWeight: 600 }}>2025年</th>
-                    <th className={hasHalfYear ? undefined : 'cl-col-last'}>25年较24年</th>
+                    <th className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}>
+                      25年较24年
+                    </th>
                     {hasHalfYear && (
-                      <th className="cl-col-last" style={{ color: cColor, fontWeight: 600 }}>
+                      <th
+                        className={showIndustryAvg ? undefined : 'cl-col-last'}
+                        style={{ color: cColor, fontWeight: 600 }}
+                      >
                         {h1Label}
                       </th>
+                    )}
+                    {showIndustryAvg && (
+                      <>
+                        <th
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title={`同链 ${industryAvg.cfSampleCount} 户 2025 合并口径均值`}
+                        >
+                          25行业均值
+                        </th>
+                        <th
+                          className="cl-col-last"
+                          style={{ color: cColor, fontWeight: 600 }}
+                          title="2025年合并口径 − 同链25行业均值（单位：亿元）"
+                        >
+                          与行业均值差
+                        </th>
+                      </>
                     )}
                   </>
                 )}
@@ -1294,11 +1359,29 @@ export function SheetCF({ company, schema, density }) {
                             <td className="cl-num" style={{ fontWeight: 600 }}>
                               {fmtNum(arr[3], 2)}
                             </td>
-                            <td className={hasHalfYear ? undefined : 'cl-col-last'}>
+                            <td
+                              className={hasHalfYear || showIndustryAvg ? undefined : 'cl-col-last'}
+                            >
                               <DeltaPill value={arr[4]} isPP={false} />
                             </td>
                             {hasHalfYear && (
-                              <td className="cl-col-last cl-num cl-h1-cell">{fmtNum(h1Val, 2)}</td>
+                              <td
+                                className={`${showIndustryAvg ? '' : 'cl-col-last '}cl-num cl-h1-cell`}
+                              >
+                                {fmtNum(h1Val, 2)}
+                              </td>
+                            )}
+                            {showIndustryAvg && (
+                              <>
+                                <td className="cl-num cl-text-sec">{fmtNum(cfAvgArr[ri], 2)}</td>
+                                <td className="cl-col-last">
+                                  <IndustryDiffPill
+                                    value={arr[3]}
+                                    average={cfAvgArr[ri]}
+                                    isPP={false}
+                                  />
+                                </td>
+                              </>
                             )}
                           </tr>
                         );

@@ -188,20 +188,31 @@ def _build_chain_entry_from_chain_json(spec: dict[str, Any], path: Path) -> dict
     )
 
 
-def _try_load_from_atlas_db(spec: dict[str, Any], atlas_db_path: Path) -> dict[str, Any] | None:
-    """若管理员已在主页上传了该产业组 Excel 至 atlas.db，则优先以 atlas.db 为准。"""
-    if not atlas_db_path or not atlas_db_path.exists():
-        return None
-    try:
-        from atlas_store import AtlasStore
-    except ImportError:
-        return None
+def _try_load_from_atlas_db(
+    spec: dict[str, Any],
+    atlas_db_path: Path | None,
+    *,
+    atlas_store: Any = None,
+) -> dict[str, Any] | None:
+    """若管理员已在主页上传了该产业组 Excel 至 atlas.db，则优先以 atlas.db 为准。
 
-    atlas = AtlasStore(atlas_db_path)
-    try:
-        merged = atlas.read_merged(spec["atlas_group_id"], trim=True)
-    finally:
-        atlas.close()
+    在服务进程内优先直接复用已有的 atlas_store 实例，避免新建连接触发 DDL 写锁冲突。
+    """
+    if atlas_store is not None:
+        merged = atlas_store.read_merged(spec["atlas_group_id"], trim=True)
+    else:
+        if not atlas_db_path or not atlas_db_path.exists():
+            return None
+        try:
+            from atlas_store import AtlasStore
+        except ImportError:
+            return None
+
+        atlas = AtlasStore(atlas_db_path)
+        try:
+            merged = atlas.read_merged(spec["atlas_group_id"], trim=True)
+        finally:
+            atlas.close()
     if not merged or not isinstance(merged.get("data"), dict):
         return None
     raw_companies = merged["data"].get("companies") or []

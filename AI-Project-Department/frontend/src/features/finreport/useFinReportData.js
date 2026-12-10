@@ -2,47 +2,78 @@ import { useCallback, useEffect, useState } from 'react';
 
 const API_TIMEOUT_MS = 4000;
 const SEARCH_DEBOUNCE_MS = 180;
+const RETRY_DELAYS_MS = [400, 900];
 export const PAGE_SIZE_OPTIONS = [20, 30, 50, 100];
 export const MAX_PAGE_SIZE = 100;
 
 let metaPromise = null;
 let metaCache = null;
+const catalogPromises = new Map();
+const catalogCache = new Map();
 const dataSource = 'sqlite';
 const detailCache = new Map();
 const detailPromises = new Map();
 const overviewCache = new Map();
+const statementAvgCache = new Map();
 
-async function fetchJsonWithTimeout(url, timeoutMs = API_TIMEOUT_MS, externalSignal = null) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      clearTimeout(timer);
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-  try {
-    const res = await fetch(url, { signal: controller.signal });
-    if (!res.ok) {
-      throw new Error(`财报接口请求失败 (${res.status}): ${url}`);
-    }
-    return await res.json();
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err;
-    if (err instanceof TypeError) {
-      throw new Error('财报数据服务未连接，请确认后端服务已启动（python agent/service.py）', {
-        cause: err,
-      });
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchJsonWithTimeout(
+  url,
+  timeoutMs = API_TIMEOUT_MS,
+  externalSignal = null,
+  { retryOnTransient = false } = {},
+) {
+  const maxAttempts = retryOnTransient ? RETRY_DELAYS_MS.length + 1 : 1;
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const onExternalAbort = () => controller.abort();
     if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      if (!res.ok) {
+        const transient = res.status >= 500 && res.status <= 504;
+        const err = new Error(`财报接口请求失败 (${res.status}): ${url}`);
+        if (transient && attempt < maxAttempts - 1) {
+          lastError = err;
+          await sleep(RETRY_DELAYS_MS[attempt]);
+          continue;
+        }
+        throw err;
+      }
+      return await res.json();
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      const wrapped =
+        err instanceof TypeError
+          ? new Error('财报数据服务未连接，请确认后端服务已启动（python agent/service.py）', {
+              cause: err,
+            })
+          : err;
+      if (retryOnTransient && attempt < maxAttempts - 1) {
+        lastError = wrapped;
+        await sleep(RETRY_DELAYS_MS[attempt]);
+        continue;
+      }
+      throw wrapped;
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
+  throw lastError || new Error(`财报接口请求失败: ${url}`);
 }
 
 export function getFinReportSource() {
@@ -52,16 +83,61 @@ export function getFinReportSource() {
 export function invalidateFinReportCache() {
   metaPromise = null;
   metaCache = null;
+  catalogPromises.clear();
+  catalogCache.clear();
   detailCache.clear();
   detailPromises.clear();
   overviewCache.clear();
+  statementAvgCache.clear();
+}
+
+export function loadFinReportCatalog(chain = '') {
+  const chainKey = String(chain || '').trim();
+  const cacheKey = chainKey || '__all__';
+  if (catalogCache.has(cacheKey)) return Promise.resolve(catalogCache.get(cacheKey));
+  if (!catalogPromises.has(cacheKey)) {
+    const url = chainKey
+      ? `/api/finreport/index?chain=${encodeURIComponent(chainKey)}`
+      : '/api/finreport/index';
+    const promise = (async () => {
+      const apiCatalog = await fetchJsonWithTimeout(url, API_TIMEOUT_MS, null, {
+        retryOnTransient: true,
+      });
+      if (!apiCatalog || !Array.isArray(apiCatalog.companies)) {
+        throw new Error('财报附加数据目录格式异常');
+      }
+      catalogCache.set(cacheKey, apiCatalog);
+      if (!metaCache && apiCatalog.chains) {
+        metaCache = {
+          version: apiCatalog.version,
+          source: apiCatalog.source,
+          schemaVersion: apiCatalog.schemaVersion,
+          reportYear: apiCatalog.reportYear,
+          totalCompanies: apiCatalog.totalCompanies,
+          generatedNote: apiCatalog.generatedNote,
+          schema: apiCatalog.schema,
+          chains: apiCatalog.chains,
+          plannedChains: apiCatalog.plannedChains,
+        };
+      }
+      catalogPromises.delete(cacheKey);
+      return apiCatalog;
+    })().catch((err) => {
+      catalogPromises.delete(cacheKey);
+      throw err;
+    });
+    catalogPromises.set(cacheKey, promise);
+  }
+  return catalogPromises.get(cacheKey);
 }
 
 export function loadFinReportMeta() {
   if (metaCache) return Promise.resolve(metaCache);
   if (!metaPromise) {
     metaPromise = (async () => {
-      const apiMeta = await fetchJsonWithTimeout('/api/finreport/chains', API_TIMEOUT_MS);
+      const apiMeta = await fetchJsonWithTimeout('/api/finreport/chains', API_TIMEOUT_MS, null, {
+        retryOnTransient: true,
+      });
       if (!apiMeta || !apiMeta.chains) {
         throw new Error('财报产业链目录格式异常');
       }
@@ -113,17 +189,25 @@ export function useFinReportMeta() {
   const [meta, setMeta] = useState(metaCache);
   const [loading, setLoading] = useState(!metaCache);
   const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const reload = useCallback(() => {
+    invalidateFinReportCache();
+    setReloadTick((t) => t + 1);
+  }, []);
 
   useEffect(() => {
     let active = true;
     if (metaCache) {
       setMeta(metaCache);
+      setError('');
       setLoading(false);
       return () => {
         active = false;
       };
     }
     setLoading(true);
+    setError('');
     loadFinReportMeta()
       .then((data) => {
         if (!active) return;
@@ -139,9 +223,58 @@ export function useFinReportMeta() {
     return () => {
       active = false;
     };
+  }, [reloadTick]);
+
+  return { meta, loading, error, source: dataSource, reload };
+}
+
+export function useFinReportCatalog(enabled = true, chain = '', refreshVersion = 0) {
+  const chainKey = String(chain || '').trim();
+  const cacheKey = chainKey || '__all__';
+  const [catalog, setCatalog] = useState(() => catalogCache.get(cacheKey) || null);
+  const [loading, setLoading] = useState(() => Boolean(enabled && !catalogCache.has(cacheKey)));
+  const [error, setError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
+
+  const reload = useCallback(() => {
+    invalidateFinReportCache();
+    setReloadTick((t) => t + 1);
   }, []);
 
-  return { meta, loading, error, source: dataSource };
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return undefined;
+    }
+    let active = true;
+    if (catalogCache.has(cacheKey)) {
+      setCatalog(catalogCache.get(cacheKey));
+      setError('');
+      setLoading(false);
+      return () => {
+        active = false;
+      };
+    }
+    setLoading(true);
+    setError('');
+    loadFinReportCatalog(chainKey)
+      .then((data) => {
+        if (!active) return;
+        setCatalog(data);
+        setError('');
+        setLoading(false);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err?.message || '财报附加数据加载失败');
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [enabled, chainKey, cacheKey, reloadTick, refreshVersion]);
+
+  return { catalog, loading, error, source: dataSource, reload };
 }
 
 export function useFinReportOverview({
@@ -377,7 +510,7 @@ export function useFinReportCompare({ ids, enabled = true }) {
   return { items, loading };
 }
 
-export function useFinReportCompany(companyId, enabled = true) {
+export function useFinReportCompany(companyId, enabled = true, refreshVersion = 0) {
   const id = String(companyId || '').trim();
   const [detail, setDetail] = useState(() => (enabled && id ? detailCache.get(id) || null : null));
   const [loading, setLoading] = useState(() => Boolean(enabled && id && !detailCache.has(id)));
@@ -385,6 +518,7 @@ export function useFinReportCompany(companyId, enabled = true) {
 
   const reload = useCallback(() => {
     if (!enabled || !id) return;
+    detailCache.delete(id);
     setLoading(true);
     setError('');
     loadFinReportCompany(id)
@@ -428,7 +562,69 @@ export function useFinReportCompany(companyId, enabled = true) {
     return () => {
       active = false;
     };
-  }, [enabled, id]);
+  }, [enabled, id, refreshVersion]);
 
   return { detail, loading, error, reload };
+}
+
+export function useFinReportStatementAverages({
+  codes = null,
+  chain = '',
+  year = 2025,
+  enabled = true,
+  refreshVersion = 0,
+}) {
+  const sortedCodes = Array.isArray(codes)
+    ? [...new Set(codes.map((x) => String(x || '').trim()).filter(Boolean))].sort()
+    : null;
+  const cacheKey = `${year}|${chain || ''}|${sortedCodes ? sortedCodes.join(',') : ''}`;
+  const [data, setData] = useState(() => statementAvgCache.get(cacheKey) || null);
+  const [loading, setLoading] = useState(() =>
+    Boolean(enabled && !statementAvgCache.has(cacheKey)),
+  );
+
+  useEffect(() => {
+    if (!enabled) {
+      setLoading(false);
+      return undefined;
+    }
+    if (statementAvgCache.has(cacheKey)) {
+      setData(statementAvgCache.get(cacheKey));
+      setLoading(false);
+      return undefined;
+    }
+    let active = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+    setLoading(true);
+    (async () => {
+      const res = await fetch('/api/finreport/statement-averages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          year,
+          chain: chain || '',
+          codes: sortedCodes,
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`行业均值接口请求失败 (${res.status})`);
+      const json = await res.json();
+      if (!active) return;
+      statementAvgCache.set(cacheKey, json);
+      setData(json);
+      setLoading(false);
+    })().catch((err) => {
+      if (!active || err?.name === 'AbortError') return;
+      setLoading(false);
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      controller.abort();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheKey, enabled, refreshVersion]);
+
+  return { averages: data, loading };
 }

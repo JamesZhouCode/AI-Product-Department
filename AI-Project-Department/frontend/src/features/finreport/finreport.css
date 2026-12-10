@@ -1128,6 +1128,48 @@
   gap: 10px;
 }
 
+.cl-subseg-panel.is-l3 {
+  border-left: 3px solid color-mix(in srgb, var(--cl-chain-accent) 45%, transparent);
+}
+
+.cl-catalog-warn-strip {
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--cl-text-sec);
+}
+
+.cl-roster-filters {
+  flex-wrap: wrap;
+}
+
+.cl-missing-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cl-roster-row.is-no-report {
+  cursor: default;
+  opacity: 0.82;
+}
+
+.cl-rail-item.is-no-report {
+  cursor: default;
+  opacity: 0.62;
+}
+
+.cl-cmd-row.is-no-report .cl-cmd-row-main {
+  cursor: default;
+  opacity: 0.78;
+}
+
 .cl-subseg-head {
   display: flex;
   align-items: center;
@@ -1229,6 +1271,18 @@
   font-size: 11px;
   color: var(--cl-muted);
   white-space: nowrap;
+}
+
+.cl-seg-tiers {
+  font-size: 10.5px;
+  color: var(--cl-muted);
+  opacity: 0.85;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.cl-seg-card-preview {
+  margin-top: 6px;
 }
 
 .cl-seg-preview {
@@ -1955,33 +2009,6 @@
   font-weight: 600;
   color: var(--cl-text-sec);
   text-align: left !important;
-}
-
-.cl-share-cell {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.cl-share-track {
-  width: 44px;
-  height: 6px;
-  border-radius: 999px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--cl-fg) 7%, transparent);
-}
-
-.cl-share-fill {
-  height: 100%;
-  border-radius: 999px;
-}
-
-.cl-share-txt {
-  font-size: 11px;
-  color: var(--cl-muted);
-  width: 42px;
-  text-align: right;
 }
 
 /* ---------- Sheet 02: Profit Penetration Bridge ---------- */

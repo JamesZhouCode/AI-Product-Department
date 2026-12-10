@@ -20,10 +20,12 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 import os
 import re
 import sys
+import tempfile
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -38,6 +40,12 @@ from atlas_store import (  # noqa: E402
     utc_now,
 )
 from finreport_store import FinReportStore, normalize_chain_code  # noqa: E402
+from finreport_zip_importer import (  # noqa: E402
+    FinReportZipImportManager,
+    MAX_ZIP_UPLOAD_BYTES,
+    cleanup_stale_temp_zips,
+    get_upload_tmp_dir,
+)
 from static_site import StaticSite  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -67,6 +75,7 @@ _FILE_ID_RE = re.compile(r"^/api/atlas/file/(\d+)(/data|/content)?$")
 _TRASH_ID_RE = re.compile(r"^/api/atlas/trash/(\d+)(/restore)?$")
 _FINREPORT_COMP_RE = re.compile(r"^/api/finreport/companies/([^/]+)(/checks)?$")
 _FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
+_FINREPORT_JOB_RE = re.compile(r"^/api/finreport/import/jobs/([A-Za-z0-9_-]+)$")
 
 
 class AtlasServiceHandler(BaseHTTPRequestHandler):
@@ -74,11 +83,16 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     store: AtlasStore = None  # 由 serve() 注入
     finreport_store: FinReportStore | None = None  # 由 serve() 注入
+    finreport_importer: FinReportZipImportManager = FinReportZipImportManager()
 
     # ---- 基础工具 ---------------------------------------------------------
 
-    def log_message(self, fmt, *args):  # 精简日志：时间 + 请求行
-        sys.stdout.write("[%s] %s\n" % (utc_now(), fmt % args))
+    def log_message(self, fmt, *args):  # 精简日志：时间 + 请求行（避免 stdout 断管拖垮请求）
+        try:
+            sys.stdout.write("[%s] %s\n" % (utc_now(), fmt % args))
+            sys.stdout.flush()
+        except OSError:
+            pass
 
     def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -173,6 +187,13 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_finreport_search(params)
             if path == "/api/finreport/index":
                 return self._handle_finreport_index(params)
+            if path == "/api/finreport/admin/summary":
+                return self._handle_finreport_admin_summary(params)
+            fr_job = _FINREPORT_JOB_RE.match(path)
+            if fr_job:
+                return self._handle_finreport_import_job(fr_job.group(1))
+            if path == "/api/finreport/statement-averages":
+                return self._handle_finreport_statement_averages(params, is_post=False)
             fr_chain = _FINREPORT_CHAIN_RE.match(path)
             if fr_chain:
                 return self._handle_finreport_overview(unquote(fr_chain.group(1)), params)
@@ -215,8 +236,12 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             return self._send_json(500, {"error": str(failure)})
 
     def do_POST(self):
-        path, _ = self._query()
+        path, params = self._query()
         try:
+            if path == "/api/finreport/import/zip":
+                return self._handle_finreport_zip_replace(params)
+            if path == "/api/finreport/statement-averages":
+                return self._handle_finreport_statement_averages(params, is_post=True)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/data":
                 return self._handle_payload(int(match.group(1)))
@@ -238,6 +263,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             trash = _TRASH_ID_RE.match(path)
             if trash and not trash.group(2):
                 return self._handle_trash_purge(int(trash.group(1)))
+            if path == "/api/finreport/admin/chain":
+                return self._handle_finreport_clear_chain(params)
             match = _FILE_ID_RE.match(path)
             if match and not match.group(2):
                 return self._handle_delete(int(match.group(1)))
@@ -561,7 +588,135 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._require_finreport():
             return None
         year = self._parse_year_param(params, 2025)
-        return self._send_json(200, self.finreport_store.read_catalog(year=year))
+        chain_key = unquote(params.get("chain") or "").strip() or None
+        return self._send_json(200, self.finreport_store.read_catalog(year=year, chain_code=chain_key))
+
+    def _handle_finreport_admin_summary(self, params):
+        if not self._require_finreport():
+            return None
+        chain_key = unquote(params.get("chain") or "").strip()
+        if not chain_key:
+            return self._send_json(400, {"error": "缺少 chain 参数"})
+        year = self._parse_year_param(params, 2025)
+        return self._send_json(200, self.finreport_store.read_chain_admin_summary(chain_key, year=year))
+
+    def _stream_finreport_zip_to_file(self, chain_key: str) -> tuple[Path, int, str]:
+        """流式接收财报 ZIP 请求体直写临时文件并同步算 SHA256，避免几百 MB 常驻内存。"""
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            raise ValueError("上传的 ZIP 文件为空")
+        if length > MAX_ZIP_UPLOAD_BYTES:
+            raise OverflowError(
+                f"ZIP 文件过大（{length} 字节，上限 {MAX_ZIP_UPLOAD_BYTES} 字节）"
+            )
+        tmp_dir = get_upload_tmp_dir(self.finreport_store)
+        safe_prefix = f"finreport_{normalize_chain_code(chain_key) or 'chain'}_"
+        tmp_fd, tmp_path_str = tempfile.mkstemp(
+            prefix=safe_prefix, suffix=".zip", dir=str(tmp_dir)
+        )
+        tmp_path = Path(tmp_path_str)
+        hasher = hashlib.sha256()
+        written = 0
+        try:
+            with os.fdopen(tmp_fd, "wb") as f:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    hasher.update(chunk)
+                    written += len(chunk)
+                    remaining -= len(chunk)
+            if written != length:
+                raise ValueError(f"上传连接中断（已接收 {written}/{length} 字节）")
+            return tmp_path, written, hasher.hexdigest()
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    def _handle_finreport_zip_replace(self, params):
+        if not self._check_token() or not self._require_finreport():
+            return None
+        chain_key = unquote(params.get("chain") or "").strip()
+        if not chain_key:
+            return self._send_json(400, {"error": "缺少 chain 参数"})
+        zip_name = unquote(params.get("name") or "财报批量替换.zip")
+        try:
+            tmp_path, zip_size, zip_sha = self._stream_finreport_zip_to_file(chain_key)
+        except OverflowError as exc:
+            return self._send_json(413, {"error": str(exc)})
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        atlas_db_path = getattr(self.store, "_path", None) if self.store is not None else None
+        try:
+            job = self.finreport_importer.start_zip_replace_from_file(
+                chain_key,
+                tmp_path,
+                zip_name=zip_name,
+                zip_size=zip_size,
+                zip_sha=zip_sha,
+                finreport_store=self.finreport_store,
+                atlas_db_path=atlas_db_path,
+                atlas_store=self.store,
+            )
+            return self._send_json(202, job)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+        except RuntimeError as exc:
+            return self._send_json(409, {"error": str(exc)})
+
+    def _handle_finreport_import_job(self, job_id):
+        job = self.finreport_importer.get_job(job_id)
+        if not job:
+            return self._send_json(404, {"error": f"未找到导入任务：{job_id}"})
+        return self._send_json(200, job)
+
+    def _handle_finreport_clear_chain(self, params):
+        if not self._check_token() or not self._require_finreport():
+            return None
+        chain_key = unquote(params.get("chain") or "").strip()
+        if not chain_key:
+            return self._send_json(400, {"error": "缺少 chain 参数"})
+        try:
+            res = self.finreport_store.clear_chain_finreports(chain_key)
+            return self._send_json(200, res)
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
+
+    def _handle_finreport_statement_averages(self, params, *, is_post: bool):
+        if not self._require_finreport():
+            return None
+        year = self._parse_year_param(params, 2025)
+        chain_key = unquote(params.get("chain") or "").strip()
+        codes: list[str] | None = None
+        if is_post:
+            raw = self._read_body()
+            if raw:
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    return self._send_json(400, {"error": f"JSON 解析失败：{exc}"})
+                if isinstance(payload, dict):
+                    if payload.get("year") is not None:
+                        try:
+                            y = int(payload["year"])
+                            if 2000 <= y <= 2100:
+                                year = y
+                        except (TypeError, ValueError):
+                            pass
+                    if payload.get("chain"):
+                        chain_key = str(payload["chain"]).strip()
+                    if isinstance(payload.get("codes"), list):
+                        codes = [str(x).strip() for x in payload["codes"] if str(x).strip()]
+        else:
+            codes_raw = str(params.get("codes") or "").strip()
+            if codes_raw:
+                codes = [x.strip() for x in codes_raw.split(",") if x.strip()]
+        result = self.finreport_store.read_statement_averages(
+            codes=codes, chain_key=chain_key, year=year
+        )
+        return self._send_json(200, result)
 
     def _handle_finreport_overview(self, chain_key, params):
         if not self._require_finreport():
@@ -645,7 +800,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         sub_segment = unquote(params.get("subSegment") or "").strip()
         tier = unquote(params.get("tier") or "上市企业").strip()
         region = unquote(params.get("region") or "").strip()
-        store_blob = str(params.get("storeBlob") or "1").lower() in ("1", "true", "yes")
+        store_blob = str(params.get("storeBlob") or "0").lower() in ("1", "true", "yes")
 
         # 与产业链主页同源：自动匹配主页一级/二级环节与跨链归属（若未手工指定环节）
         memberships: list[dict] = []
@@ -769,6 +924,7 @@ def _runtime_banner() -> str:
 def serve():
     store = AtlasStore(DB_PATH)
     fr_store = FinReportStore(FINREPORT_DB_PATH)
+    cleanup_stale_temp_zips(fr_store)
     AtlasServiceHandler.store = store
     AtlasServiceHandler.finreport_store = fr_store
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)

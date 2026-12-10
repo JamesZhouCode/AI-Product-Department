@@ -152,7 +152,23 @@ class FinReportServiceTest(unittest.TestCase):
         self.assertEqual(len(checks["checks"]), 5)
         self.assertTrue(checks["hasMore"])
 
-        # 9. 不存在的公司返回 404
+        # 9. 三张基础表逐行行业均值 POST /api/finreport/statement-averages
+        status, avg_res = self.request(
+            "POST",
+            "/api/finreport/statement-averages",
+            body=json.dumps({"codes": ["688012"], "year": 2025}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(avg_res["sampleCount"], 1)
+        self.assertEqual(len(avg_res["bsAvg"]), 27)
+        self.assertEqual(len(avg_res["isAvg"]), 27)
+        self.assertEqual(len(avg_res["cfAvg"]), 33)
+        self.assertIsNotNone(avg_res["bsAvg"][0])
+        self.assertIsNotNone(avg_res["isAvg"][0])
+        self.assertIsNotNone(avg_res["cfAvg"][0])
+
+        # 10. 不存在的公司返回 404
         status, _ = self.request("GET", "/api/finreport/companies/999999")
         self.assertEqual(status, 404)
 

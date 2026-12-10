@@ -547,3 +547,185 @@
   font-size: 11px;
   line-height: 1.7;
 }
+
+.admin-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 12px 24px 0;
+  border-bottom: 1px solid #eef2f7;
+  background: #fbfcfe;
+}
+
+.admin-tab {
+  position: relative;
+  padding: 8px 14px 10px;
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.admin-tab:hover {
+  color: #1769e0;
+}
+
+.admin-tab.is-active {
+  color: #1769e0;
+}
+
+.admin-tab.is-active::after {
+  content: '';
+  position: absolute;
+  right: 8px;
+  bottom: -1px;
+  left: 8px;
+  height: 2px;
+  border-radius: 2px;
+  background: #1769e0;
+}
+
+.admin-job-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid #d7e4f6;
+  border-radius: 10px;
+  background: #f8fbff;
+}
+
+.admin-job-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.admin-job-head b {
+  min-width: 0;
+  overflow: hidden;
+  color: #1f2f48;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-job-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e5f0ff;
+  color: #1769e0;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-job-badge.is-done {
+  background: #e6f6ed;
+  color: #146c43;
+}
+
+.admin-job-badge.is-error {
+  background: #feecec;
+  color: #b42318;
+}
+
+.admin-progress-track {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #e2ebf7;
+}
+
+.admin-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #1769e0;
+  transition: width 0.25s ease;
+}
+
+.admin-progress-fill.is-done {
+  background: #16a34a;
+}
+
+.admin-progress-fill.is-error {
+  background: #dc2626;
+}
+
+.admin-job-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: #5b6b7d;
+  font-size: 11.5px;
+}
+
+.admin-job-meta small {
+  overflow: hidden;
+  color: #8a97aa;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.admin-job-details {
+  padding-top: 6px;
+  border-top: 1px solid #e6eef9;
+  font-size: 11.5px;
+  color: #475569;
+}
+
+.admin-job-details summary {
+  cursor: pointer;
+  color: #1769e0;
+  font-weight: 600;
+}
+
+.admin-job-details ul {
+  margin: 8px 0 0;
+  padding-left: 16px;
+  max-height: 140px;
+  overflow: auto;
+  line-height: 1.55;
+}
+
+.admin-job-details li.is-error {
+  color: #b42318;
+}
+
+.admin-search-bar {
+  padding: 8px 12px;
+  border-bottom: 1px solid #eef2f7;
+  background: #fbfcfe;
+}
+
+.admin-search-bar input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: 1px solid #d7e0ec;
+  border-radius: 7px;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+}
+
+.admin-search-bar input:focus {
+  border-color: #1769e0;
+  box-shadow: 0 0 0 2px rgba(23, 105, 224, 0.12);
+}
+
+.admin-file-more {
+  padding: 10px 14px;
+  color: #8a97aa;
+  font-size: 11px;
+  text-align: center;
+}
+
+.admin-ghost.danger.is-confirming:not(:disabled) {
+  border-color: #c0392b;
+  background: #c0392b;
+  color: #fff;
+}
