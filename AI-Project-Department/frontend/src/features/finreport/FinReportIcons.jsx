@@ -1,4 +1,4 @@
-import { getDeltaMeta, isValidNum } from './finreportModel';
+import { getDeltaMeta, getIndustryAvgDiffMeta, isValidNum } from './finreportModel';
 
 export function ChainIcon({ chain, size = 14 }) {
   if (chain === '储能') {
@@ -115,6 +115,14 @@ export function CheckIcon({ color }) {
 
 export function DeltaPill({ value, isPP = false }) {
   const { text, tone } = getDeltaMeta(value, isPP);
+  if (tone === 'empty') {
+    return <span className="cl-empty-dash">—</span>;
+  }
+  return <span className={`cl-num cl-delta-pill cl-pill-${tone}`}>{text}</span>;
+}
+
+export function IndustryDiffPill({ value, average, isPP = false }) {
+  const { text, tone } = getIndustryAvgDiffMeta(value, average, isPP);
   if (tone === 'empty') {
     return <span className="cl-empty-dash">—</span>;
   }

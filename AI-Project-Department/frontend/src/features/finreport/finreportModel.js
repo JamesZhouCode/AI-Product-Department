@@ -1,6 +1,10 @@
 // Pure domain logic & formatting helpers for the FinReport (财报分析) workspace.
 // Zero DOM / React dependencies so Node unit tests can import directly.
 
+import { industryForCompany, industryGroupFor } from '../../chainPalette.js';
+import { buildIndustryAtlasModel } from '../insights/industryModel.js';
+import { isListedCompany } from '../map/mapTags.js';
+
 export const OVERVIEW_SPEC = [
   {
     key: 'rev',
@@ -224,6 +228,34 @@ export function getDeltaMeta(v, isPP = false) {
   return { text, tone };
 }
 
+export function getIndustryAvgDiffMeta(value, average, isPP = false) {
+  if (!isValidNum(value) || !isValidNum(average)) {
+    return { diff: null, text: '—', tone: 'empty' };
+  }
+  const diff = value - average;
+  if (isPP) {
+    const pp = diff * 100;
+    if (Math.abs(pp) < 0.005) {
+      return { diff, text: '0.00pp', tone: 'neutral' };
+    }
+    const sign = pp > 0 ? '+' : '';
+    return {
+      diff,
+      text: `${sign}${pp.toFixed(2)}pp`,
+      tone: pp > 0 ? 'pos' : 'neg',
+    };
+  }
+  if (Math.abs(diff) < 0.005) {
+    return { diff, text: fmtNum(0, 2), tone: 'neutral' };
+  }
+  const sign = diff > 0 ? '+' : '';
+  return {
+    diff,
+    text: `${sign}${fmtNum(diff, 2)}`,
+    tone: diff > 0 ? 'pos' : 'neg',
+  };
+}
+
 export function calcMean(arr) {
   const clean = arr.filter(isValidNum);
   return clean.length ? clean.reduce((a, b) => a + b, 0) / clean.length : null;
@@ -380,5 +412,463 @@ export function filterAndSortCompanies(
   };
 
   list.sort(sortFns[sort] || sortFns.rev25_desc);
+  return list;
+}
+
+export function extractStockCodes(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  const seen = new Set();
+  const out = [];
+  for (const part of text.split(/[;；,，/\s]+/)) {
+    const cleaned = part
+      .trim()
+      .toUpperCase()
+      .replace(/\.(SH|SZ|BJ|HK)$/i, '');
+    if (!cleaned) continue;
+    const match = cleaned.match(/^(\d{5,6})$/);
+    if (match && !seen.has(match[1])) {
+      seen.add(match[1]);
+      out.push(match[1]);
+    }
+  }
+  return out;
+}
+
+export function normalizeFinCompanyName(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\(/g, '（')
+    .replace(/\)/g, '）')
+    .replace(/\s+/g, '')
+    .toLowerCase();
+}
+
+function normalizeAtlasTierLabel(company, fallback = '上市企业') {
+  const tier = String(company?.tier || '')
+    .trim()
+    .toLowerCase();
+  if (tier === 'leader') return '头部企业';
+  if (tier === 'core') return '中部企业';
+  if (tier === 'tail') return '尾部企业';
+  return fallback;
+}
+
+function cleanRegionName(company, fallback = '') {
+  const raw =
+    (typeof company?.region === 'object'
+      ? company?.region?.province || company?.region?.city
+      : company?.region) ||
+    company?.province ||
+    fallback ||
+    '';
+  return String(raw)
+    .trim()
+    .replace(/(省|市|壮族自治区|回族自治区|维吾尔自治区|自治区|特别行政区)$/, '');
+}
+
+function atlasCompanyKey(company) {
+  const credit = String(company?.creditCode || '')
+    .trim()
+    .toUpperCase();
+  if (credit) return `cc:${credit}`;
+  const codes = extractStockCodes(company?.stockCode || company?.code);
+  if (codes.length) return `sc:${codes[0]}`;
+  if (company?.id) return `id:${String(company.id).trim()}`;
+  return `nm:${normalizeFinCompanyName(company?.name)}`;
+}
+
+function pickPreviewNames(listedEntries) {
+  return [...listedEntries]
+    .sort((a, b) => {
+      if (a.hasFinReport !== b.hasFinReport) return a.hasFinReport ? -1 : 1;
+      const revA = isValidNum(a.kpi?.rev25) ? a.kpi.rev25 : -1e12;
+      const revB = isValidNum(b.kpi?.rev25) ? b.kpi.rev25 : -1e12;
+      if (revA !== revB) return revB - revA;
+      return a.name.localeCompare(b.name, 'zh-CN');
+    })
+    .slice(0, 3)
+    .map((entry) => entry.name);
+}
+
+/**
+ * 以产业链主页导入/加载的骨架（一/二/三级环节）和企业清单（筛选上市企业）为权威基准，
+ * 将财报数据库中的 KPI 与报表索引作为「附加数据」按股票代码 / 信用代码 / 企业全称挂载上去。
+ */
+export function buildAtlasAlignedFinReport({
+  atlas,
+  selectedIndustry = '集成电路',
+  finreportCompanies = [],
+  chainMeta = null,
+}) {
+  const hostChain = mapHostIndustryToChain(selectedIndustry) || selectedIndustry;
+  const industryGroup = industryGroupFor(selectedIndustry);
+  const atlasModel = buildIndustryAtlasModel(atlas || {}, selectedIndustry);
+
+  // 1. 建立财报附加数据索引（跨全库匹配，不局限于财报库旧的主归属链）
+  const byStock = new Map();
+  const byCredit = new Map();
+  const byName = new Map();
+  for (const fc of finreportCompanies || []) {
+    if (!fc) continue;
+    for (const code of extractStockCodes(fc.id)) {
+      if (!byStock.has(code)) byStock.set(code, fc);
+    }
+    for (const code of extractStockCodes(fc.stockCode)) {
+      if (!byStock.has(code)) byStock.set(code, fc);
+    }
+    const credit = String(fc.creditCode || '')
+      .trim()
+      .toUpperCase();
+    if (credit && !byCredit.has(credit)) byCredit.set(credit, fc);
+    const fullNorm = normalizeFinCompanyName(fc.full);
+    if (fullNorm && !byName.has(fullNorm)) byName.set(fullNorm, fc);
+    const shortNorm = normalizeFinCompanyName(fc.name);
+    if (shortNorm && !byName.has(shortNorm)) byName.set(shortNorm, fc);
+  }
+
+  const matchFinReport = (company) => {
+    for (const code of extractStockCodes(company?.stockCode || company?.code)) {
+      if (byStock.has(code)) return byStock.get(code);
+    }
+    const credit = String(company?.creditCode || '')
+      .trim()
+      .toUpperCase();
+    if (credit && byCredit.has(credit)) return byCredit.get(credit);
+    const nameNorm = normalizeFinCompanyName(company?.name);
+    if (nameNorm && byName.has(nameNorm)) return byName.get(nameNorm);
+    return null;
+  };
+
+  // 2. 从主页当前产业链企业清单筛选全部「上市企业」并去重
+  const industryCompanies = (atlas?.companies || []).filter(
+    (company) => industryGroupFor(industryForCompany(company)) === industryGroup,
+  );
+  const entryByKey = new Map();
+  const listedEntries = [];
+
+  for (const company of industryCompanies) {
+    if (!isListedCompany(company)) continue;
+    const key = atlasCompanyKey(company);
+    if (entryByKey.has(key)) continue;
+
+    const frMatch = matchFinReport(company);
+    const stockCodes = extractStockCodes(company.stockCode || company.code || frMatch?.id);
+    const displayCode = stockCodes[0] || frMatch?.id || '';
+    const entry = {
+      id: frMatch?.id || displayCode || String(company.creditCode || company.id || key),
+      reportId: frMatch?.id || null,
+      hasFinReport: Boolean(frMatch),
+      stockCode: displayCode,
+      stockCodes,
+      creditCode: String(company.creditCode || frMatch?.creditCode || '').trim(),
+      name: frMatch?.name || company.stockShort || company.name || '',
+      full: company.name || frMatch?.full || '',
+      chain: hostChain,
+      seg: '',
+      subSeg: '',
+      tertiarySeg: '',
+      segPath: '',
+      l1List: [],
+      l2List: [],
+      l3List: [],
+      l1Set: new Set(),
+      l2Pairs: new Set(),
+      l3Pairs: new Set(),
+      tier: normalizeAtlasTierLabel(company, frMatch?.tier || '上市企业'),
+      region: cleanRegionName(company, frMatch?.region || ''),
+      board: frMatch?.board || '',
+      cross: Array.isArray(frMatch?.cross) ? frMatch.cross : [],
+      kpi: frMatch?.kpi || null,
+    };
+    entryByKey.set(key, entry);
+    listedEntries.push(entry);
+  }
+
+  const collectListedForRaw = (rawList) => {
+    const seen = new Set();
+    const out = [];
+    for (const raw of rawList || []) {
+      if (!isListedCompany(raw)) continue;
+      const key = atlasCompanyKey(raw);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const entry = entryByKey.get(key);
+      if (entry) out.push(entry);
+    }
+    return out;
+  };
+
+  // 3. 严格按主页 IndustryAtlasPage / buildIndustryAtlasModel 的一/二/三级骨架顺序构建树
+  const segments = atlasModel.secondary.map((group) => {
+    const l1Name = group.label;
+    const l1Listed = collectListedForRaw(group.companies);
+    for (const entry of l1Listed) {
+      if (!entry.l1Set.has(l1Name)) {
+        entry.l1Set.add(l1Name);
+        entry.l1List.push(l1Name);
+      }
+    }
+
+    const nodes = group.tertiary || [];
+    const groupHasTertiary = nodes.some((node) => Boolean(node.tertiaryLabel));
+    let l2Children;
+
+    if (groupHasTertiary) {
+      const buckets = new Map();
+      const loose = [];
+      for (const node of nodes) {
+        if (!node.secondaryLabel) {
+          loose.push(node);
+          continue;
+        }
+        if (!buckets.has(node.secondaryLabel)) buckets.set(node.secondaryLabel, []);
+        buckets.get(node.secondaryLabel).push(node);
+      }
+
+      l2Children = Array.from(buckets.entries()).map(([l2Name, groupNodes], idx) => {
+        const l2PoolKeys = new Set();
+        const l2ListedSeen = new Set();
+        const l2Listed = [];
+
+        const l3Children = groupNodes.map((node) => {
+          const l3Name = node.tertiaryLabel || node.label;
+          for (const raw of node.companies || []) {
+            l2PoolKeys.add(atlasCompanyKey(raw));
+          }
+          const l3Listed = collectListedForRaw(node.companies);
+          const l2Pair = `${l1Name}||${l2Name}`;
+          const l3Pair = `${l1Name}||${l2Name}||${l3Name}`;
+          for (const entry of l3Listed) {
+            if (!entry.l2Pairs.has(l2Pair)) {
+              entry.l2Pairs.add(l2Pair);
+              if (!entry.l2List.includes(l2Name)) entry.l2List.push(l2Name);
+            }
+            if (!entry.l3Pairs.has(l3Pair)) {
+              entry.l3Pairs.add(l3Pair);
+              if (!entry.l3List.includes(l3Name)) entry.l3List.push(l3Name);
+            }
+            if (!l2ListedSeen.has(entry.id)) {
+              l2ListedSeen.add(entry.id);
+              l2Listed.push(entry);
+            }
+          }
+          const l3Covered = l3Listed.filter((e) => e.hasFinReport).length;
+          return {
+            name: l3Name,
+            nodeKey: node.id,
+            count: node.companies?.length || 0,
+            listedCount: l3Listed.length,
+            coveredCount: l3Covered,
+            previewNames: pickPreviewNames(l3Listed),
+          };
+        });
+
+        const l2Covered = l2Listed.filter((e) => e.hasFinReport).length;
+        return {
+          name: l2Name,
+          nodeKey: `${group.id}-l2-${idx}`,
+          count: l2PoolKeys.size,
+          listedCount: l2Listed.length,
+          coveredCount: l2Covered,
+          previewNames: pickPreviewNames(l2Listed),
+          children: l3Children,
+        };
+      });
+
+      for (const node of loose) {
+        const l2Name = node.label;
+        const l2Listed = collectListedForRaw(node.companies);
+        const l2Pair = `${l1Name}||${l2Name}`;
+        for (const entry of l2Listed) {
+          if (!entry.l2Pairs.has(l2Pair)) {
+            entry.l2Pairs.add(l2Pair);
+            if (!entry.l2List.includes(l2Name)) entry.l2List.push(l2Name);
+          }
+        }
+        l2Children.push({
+          name: l2Name,
+          nodeKey: node.id,
+          count: node.companies?.length || 0,
+          listedCount: l2Listed.length,
+          coveredCount: l2Listed.filter((e) => e.hasFinReport).length,
+          previewNames: pickPreviewNames(l2Listed),
+          children: [],
+        });
+      }
+    } else {
+      l2Children = nodes.map((node) => {
+        const l2Name = node.label;
+        const l2Listed = collectListedForRaw(node.companies);
+        const l2Pair = `${l1Name}||${l2Name}`;
+        for (const entry of l2Listed) {
+          if (!entry.l2Pairs.has(l2Pair)) {
+            entry.l2Pairs.add(l2Pair);
+            if (!entry.l2List.includes(l2Name)) entry.l2List.push(l2Name);
+          }
+        }
+        return {
+          name: l2Name,
+          nodeKey: node.id,
+          count: node.companies?.length || 0,
+          listedCount: l2Listed.length,
+          coveredCount: l2Listed.filter((e) => e.hasFinReport).length,
+          previewNames: pickPreviewNames(l2Listed),
+          children: [],
+        };
+      });
+    }
+
+    const l1Covered = l1Listed.filter((e) => e.hasFinReport).length;
+    return {
+      name: l1Name,
+      code: group.code || '',
+      color: group.color || '',
+      note: group.note || '',
+      position: '',
+      count: group.count || 0,
+      listedCount: l1Listed.length,
+      coveredCount: l1Covered,
+      previewNames: pickPreviewNames(l1Listed),
+      children: l2Children,
+      tertiaryCount: l2Children.reduce((sum, item) => sum + (item.children?.length || 0), 0),
+    };
+  });
+
+  // 4. 补全每家上市企业的展示环节路径
+  for (const entry of listedEntries) {
+    entry.seg = entry.l1List[0] || '未归类环节';
+    entry.subSeg = entry.l2List[0] || '';
+    entry.tertiarySeg = entry.l3List[0] || '';
+    entry.segPath = [entry.seg, entry.subSeg, entry.tertiarySeg].filter(Boolean).join(' / ');
+  }
+
+  const companyById = new Map();
+  for (const entry of listedEntries) {
+    companyById.set(entry.id, entry);
+    if (entry.reportId && !companyById.has(entry.reportId)) {
+      companyById.set(entry.reportId, entry);
+    }
+  }
+
+  const coveredTotal = listedEntries.filter((e) => e.hasFinReport).length;
+  const l3Count = segments.reduce((sum, seg) => sum + (seg.tertiaryCount || 0), 0);
+  const shortName = chainMeta?.short || String(selectedIndustry || '').replace(/产业$/, '');
+  const chainName =
+    chainMeta?.name ||
+    (String(selectedIndustry || '').endsWith('产业链') ? selectedIndustry : `${shortName}产业链`);
+
+  const rawTagline =
+    chainMeta?.tagline || '与产业链主页骨架及上市企业清单同源 · 财报数据作为附加维度自动挂载';
+  const tagline = atlasModel.hasTertiary
+    ? rawTagline.replace(/一级\s*\/\s*二级环节骨架/g, '一级 / 二级 / 三级环节骨架')
+    : rawTagline;
+
+  return {
+    chainKey: hostChain,
+    chainName,
+    shortName,
+    en: chainMeta?.en || 'INDUSTRY CHAIN',
+    tagline,
+    poolTotal: atlasModel.totalCompanies,
+    listedTotal: listedEntries.length,
+    coveredTotal,
+    missingTotal: listedEntries.length - coveredTotal,
+    hasTertiary: atlasModel.hasTertiary,
+    l1Count: segments.length,
+    l2Count: atlasModel.sectorCount,
+    l3Count,
+    segments,
+    companies: listedEntries,
+    companyById,
+  };
+}
+
+export function filterAtlasFinCompanies(
+  companies,
+  {
+    segmentFilter = null,
+    subSegmentFilter = null,
+    tertiaryFilter = null,
+    reportStatus = 'all',
+    query = '',
+    sort = 'rev25_desc',
+  } = {},
+) {
+  const q = String(query || '')
+    .trim()
+    .toLowerCase();
+
+  const list = (companies || []).filter((c) => {
+    if (segmentFilter && !c.l1Set?.has(segmentFilter)) return false;
+    if (
+      segmentFilter &&
+      subSegmentFilter &&
+      !c.l2Pairs?.has(`${segmentFilter}||${subSegmentFilter}`)
+    ) {
+      return false;
+    }
+    if (
+      segmentFilter &&
+      subSegmentFilter &&
+      tertiaryFilter &&
+      !c.l3Pairs?.has(`${segmentFilter}||${subSegmentFilter}||${tertiaryFilter}`)
+    ) {
+      return false;
+    }
+    if (reportStatus === 'covered' && !c.hasFinReport) return false;
+    if (reportStatus === 'missing' && c.hasFinReport) return false;
+    if (q) {
+      const hay = [
+        c.name,
+        c.full,
+        c.id,
+        c.stockCode,
+        ...(c.stockCodes || []),
+        c.creditCode,
+        c.seg,
+        c.subSeg,
+        c.tertiarySeg,
+        ...(c.l1List || []),
+        ...(c.l2List || []),
+        ...(c.l3List || []),
+        c.region,
+        c.tier,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const numVal = (c, field) => {
+    const v = c?.kpi?.[field];
+    return isValidNum(v) ? v : null;
+  };
+  const sortFieldMap = {
+    rev25_desc: 'rev25',
+    np25_desc: 'np25',
+    nm25_desc: 'nm25',
+    gm25_desc: 'gm25',
+    ta25_desc: 'ta25',
+    roe25_desc: 'roe25',
+    ocf25_desc: 'ocf25',
+  };
+  const field = sortFieldMap[sort] || 'rev25';
+
+  list.sort((a, b) => {
+    if (Boolean(a.hasFinReport) !== Boolean(b.hasFinReport)) {
+      return a.hasFinReport ? -1 : 1;
+    }
+    const va = numVal(a, field);
+    const vb = numVal(b, field);
+    if (va !== null && vb !== null && va !== vb) return vb - va;
+    if (va !== null && vb === null) return -1;
+    if (va === null && vb !== null) return 1;
+    return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN');
+  });
+
   return list;
 }

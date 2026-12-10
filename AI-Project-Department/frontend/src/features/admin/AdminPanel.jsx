@@ -38,6 +38,7 @@ import {
   uploadAtlasFile,
 } from './atlasBackend';
 import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
+import AdminFinReportTab from './AdminFinReportTab';
 import './AdminPanel.css';
 
 const EXCEL_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -77,8 +78,15 @@ const yieldToPaint = () =>
     }
   });
 
-export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
+export default function AdminPanel({
+  industry,
+  initialSection = 'atlas',
+  onClose,
+  onDataSourceChange,
+  onFinReportChange,
+}) {
   const [unlocked, setUnlocked] = useState(false);
+  const [section, setSection] = useState(initialSection === 'finreport' ? 'finreport' : 'atlas');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -693,12 +701,39 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
         <header className="admin-panel-head">
           <div>
             <span className="admin-eyebrow">ADMIN / 管理员数据中心</span>
-            <h2>{industry} · 产业图谱数据源</h2>
+            <h2>
+              {industry} · {section === 'finreport' ? '财报分析数据源' : '产业图谱数据源'}
+            </h2>
           </div>
           <button type="button" className="admin-close" aria-label="关闭管理面板" onClick={onClose}>
             ×
           </button>
         </header>
+
+        {unlocked && (
+          <nav className="admin-tabs" role="tablist" aria-label="管理员数据类型">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'atlas'}
+              className={`admin-tab ${section === 'atlas' ? 'is-active' : ''}`}
+              data-testid="admin-tab-atlas"
+              onClick={() => setSection('atlas')}
+            >
+              产业图谱数据
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'finreport'}
+              className={`admin-tab ${section === 'finreport' ? 'is-active' : ''}`}
+              data-testid="admin-tab-finreport"
+              onClick={() => setSection('finreport')}
+            >
+              财报分析数据
+            </button>
+          </nav>
+        )}
 
         {!unlocked ? (
           <form className="admin-password-form" onSubmit={submitPassword}>
@@ -722,6 +757,8 @@ export default function AdminPanel({ industry, onClose, onDataSourceChange }) {
               确认进入
             </button>
           </form>
+        ) : section === 'finreport' ? (
+          <AdminFinReportTab industry={industry} onFinReportChange={onFinReportChange} />
         ) : (
           <div className="admin-body">
             <div className={`admin-source-state ${status ? 'is-custom' : ''}`}>

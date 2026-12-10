@@ -387,7 +387,44 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
     return note, rows
 
 
-def parse_basic_workbook(source: str | Path | bytes) -> dict[str, Any]:
+class NotFinReportWorkbookError(ValueError):
+    """工作簿缺少标准基础报表页签（如汇总总览表 / 清单表），批量导入时应跳过而非报错。"""
+
+
+def _extract_code_and_short_from_name(file_name: str | None) -> tuple[str, str, str]:
+    """从文件名或 ZIP 路径中提取 (stock_code, stock_symbol, short_name_hint)。"""
+    raw = str(file_name or "").strip()
+    if not raw:
+        return "", "", ""
+    base = Path(raw).name
+    stem = Path(base).stem
+
+    # 优先匹配带交易所后缀的 6 位股票代码（先查文件名，再查完整路径含父目录）
+    sym_match = re.search(r"(?<!\d)(\d{6}\.(?:SH|SZ|BJ|HK))(?!\w)", raw, flags=re.IGNORECASE)
+    stock_symbol = sym_match.group(1).upper() if sym_match else ""
+    stock_code = stock_symbol.split(".")[0] if stock_symbol else ""
+    if not stock_code:
+        code_match = re.search(r"(?<!\d)(\d{6})(?!\d)", base) or re.search(r"(?<!\d)(\d{6})(?!\d)", raw)
+        if code_match:
+            stock_code = code_match.group(1)
+
+    # 提取简称提示：如「中国天楹_000035.SZ_基础分析表」→「中国天楹」
+    short_hint = ""
+    parts = [p.strip() for p in re.split(r"[_－—]+", stem) if p.strip()]
+    for part in parts:
+        if re.fullmatch(r"\d{1,6}(?:\.(?:SH|SZ|BJ|HK))?", part, flags=re.IGNORECASE):
+            continue
+        if any(kw in part for kw in ("财报分析", "基础分析表", "利润结构", "年报", "半年报")):
+            continue
+        short_hint = part
+        break
+
+    return stock_code, stock_symbol, short_hint
+
+
+def parse_basic_workbook(
+    source: str | Path | bytes, *, file_name: str | None = None
+) -> dict[str, Any]:
     """解析符合 doc/基础分析表20261201.xlsx 格式的五页工作簿。"""
     import openpyxl
 
@@ -405,7 +442,7 @@ def parse_basic_workbook(source: str | Path | bytes) -> dict[str, Any]:
             (s for s in ("主营业务收入构成", "营业收入构成") if s in names), None
         )
         if not (bs_sheet and is_sheet and cf_sheet):
-            raise ValueError(f"工作簿缺少标准基础报表页签（当前页签：{names}）")
+            raise NotFinReportWorkbookError(f"工作簿缺少标准基础报表页签（当前页签：{names}）")
 
         title_r1 = _clean_text(wb[bs_sheet].cell(1, 1).value)
         raw_head = re.split(r"[｜|]", title_r1)[0].strip() if title_r1 else ""
@@ -413,10 +450,12 @@ def parse_basic_workbook(source: str | Path | bytes) -> dict[str, Any]:
         sym_match = re.search(r"[（(]\s*(\d{6}(?:\.[A-Za-z]{2})?)\s*[)）]", raw_head)
         stock_symbol = sym_match.group(1).upper() if sym_match else ""
         stock_code = stock_symbol.split(".")[0] if stock_symbol else ""
-        if not stock_code and not isinstance(source, (bytes, bytearray)):
-            fn_match = re.search(r"(?<!\d)(\d{6})(?!\d)", Path(source).name)
-            if fn_match:
-                stock_code = fn_match.group(1)
+        name_source = file_name or (str(source) if not isinstance(source, (bytes, bytearray)) else "")
+        fn_code, fn_symbol, short_hint = _extract_code_and_short_from_name(name_source)
+        if not stock_symbol and fn_symbol:
+            stock_symbol = fn_symbol
+        if not stock_code and fn_code:
+            stock_code = fn_code
         company_title = re.sub(r"[（(]\s*\d{6}(?:\.[A-Za-z]{2})?\s*[)）]", "", raw_head).strip()
         template_ver = "v2_20261201" if "原始底稿(元)" in names else "basic_20261201"
 
@@ -432,6 +471,7 @@ def parse_basic_workbook(source: str | Path | bytes) -> dict[str, Any]:
         return {
             "templateVer": template_ver,
             "companyTitle": company_title,
+            "shortNameHint": short_hint,
             "stockCode": stock_code,
             "stockSymbol": stock_symbol,
             "notes": {

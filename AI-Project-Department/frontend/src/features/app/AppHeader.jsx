@@ -18,6 +18,7 @@ export default function AppHeader({
   onRegionScopeChange,
   onTabChange,
   onAtlasDataSourceChange,
+  onFinReportDataChange,
   ecoCount = 0,
 }) {
   const [adminOpen, setAdminOpen] = useState(false);
@@ -84,8 +85,10 @@ export default function AppHeader({
       {adminOpen && (
         <AdminPanel
           industry={activeIndustry}
+          initialSection={activeTab === 'finreport' ? 'finreport' : 'atlas'}
           onClose={() => setAdminOpen(false)}
           onDataSourceChange={onAtlasDataSourceChange}
+          onFinReportChange={onFinReportDataChange}
         />
       )}
     </>

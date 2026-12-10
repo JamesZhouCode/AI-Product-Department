@@ -3,12 +3,19 @@ import {
   CHAIN_KEYS,
   CHAIN_PILL_CLS,
   SHEET_TABS,
+  buildAtlasAlignedFinReport,
+  filterAtlasFinCompanies,
   fmtNum,
   fmtPct,
   getChainColorVar,
   mapHostIndustryToChain,
 } from './finreportModel';
-import { useFinReportCompany, useFinReportMeta, useFinReportSearch } from './useFinReportData';
+import {
+  useFinReportCatalog,
+  useFinReportCompany,
+  useFinReportSearch,
+  useFinReportStatementAverages,
+} from './useFinReportData';
 import { ChainIcon, DeltaPill } from './FinReportIcons';
 import FinReportOverview from './FinReportOverview';
 import { SheetBS, SheetCF, SheetIS, SheetRev } from './FinReportTables';
@@ -30,17 +37,24 @@ function MiniStatChip({ label, value, delta, isPP }) {
   );
 }
 
-export default function FinReportPage({ selectedIndustry }) {
-  const { meta, loading: metaLoading, error: metaError } = useFinReportMeta();
-
+export default function FinReportPage({ selectedIndustry, atlas, finReportVersion = 0 }) {
   // Directly bound to the host top-right 「当前产业链」 selector
   const hostChain = mapHostIndustryToChain(selectedIndustry);
+
+  // 财报数据库作为「附加数据」加载：严格按当前产业链拉取，不阻塞主页骨架与上市企业清单展示
+  const {
+    catalog,
+    loading: catalogLoading,
+    error: catalogError,
+    reload: reloadCatalog,
+  } = useFinReportCatalog(Boolean(hostChain), hostChain || '', finReportVersion);
 
   const [view, setView] = useState('overview'); // 'overview' | 'company'
   const [overviewAgg, setOverviewAgg] = useState('avg');
   const [segmentFilter, setSegmentFilter] = useState(null);
   const [subSegmentFilter, setSubSegmentFilter] = useState(null);
-  const [includeCrossChain, setIncludeCrossChain] = useState(false);
+  const [tertiaryFilter, setTertiaryFilter] = useState(null);
+  const [reportStatusFilter, setReportStatusFilter] = useState('all'); // 'all' | 'covered' | 'missing'
   const [rosterQuery, setRosterQuery] = useState('');
   const [rosterSort, setRosterSort] = useState('rev25_desc');
 
@@ -65,7 +79,8 @@ export default function FinReportPage({ selectedIndustry }) {
       setView('overview');
       setSegmentFilter(null);
       setSubSegmentFilter(null);
-      setIncludeCrossChain(false);
+      setTertiaryFilter(null);
+      setReportStatusFilter('all');
       setRosterQuery('');
       setCompareIds([]);
     }
@@ -89,7 +104,18 @@ export default function FinReportPage({ selectedIndustry }) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const chains = useMemo(() => meta?.chains || {}, [meta]);
+  const chains = useMemo(() => catalog?.chains || {}, [catalog]);
+
+  // 以主页导入/加载的骨架与企业清单（筛选上市企业）为权威，将财报附加数据挂载上去
+  const aligned = useMemo(() => {
+    if (!hostChain) return null;
+    return buildAtlasAlignedFinReport({
+      atlas,
+      selectedIndustry,
+      finreportCompanies: catalog?.companies || [],
+      chainMeta: chains[hostChain] || null,
+    });
+  }, [atlas, selectedIndustry, hostChain, catalog, chains]);
 
   const {
     detail: companyDetail,
@@ -99,18 +125,26 @@ export default function FinReportPage({ selectedIndustry }) {
   } = useFinReportCompany(
     companyId,
     view === 'company' && Boolean(hostChain) && Boolean(companyId),
+    finReportVersion,
+  );
+
+  const alignedActiveEntry = useMemo(
+    () => (aligned && companyId ? aligned.companyById.get(companyId) || null : null),
+    [aligned, companyId],
   );
 
   const activeChainKey =
-    view === 'company' && companyDetail?.chain ? companyDetail.chain : hostChain || '集成电路';
+    view === 'company' && !alignedActiveEntry && companyDetail?.chain
+      ? companyDetail.chain
+      : hostChain || '集成电路';
   const activeColor = getChainColorVar(activeChainKey);
 
-  // 左侧快切栏走服务端 FTS5 检索（严格 LIMIT <= 50，不拉全库）
-  const { items: railItems, total: railTotal } = useFinReportSearch({
+  // 「全库」快切走服务端 FTS5 检索；「本链」直接读取主页对齐的上市企业清单
+  const { items: allDbRailItems, total: allDbRailTotal } = useFinReportSearch({
     query: railQuery,
-    chain: railScope === 'chain' ? activeChainKey : '',
+    chain: '',
     limit: RAIL_LIMIT,
-    enabled: view === 'company' && railOpen && Boolean(hostChain),
+    enabled: view === 'company' && railOpen && railScope === 'all' && Boolean(hostChain),
   });
 
   const goOverview = useCallback(() => {
@@ -118,6 +152,7 @@ export default function FinReportPage({ selectedIndustry }) {
   }, []);
 
   const openCompany = useCallback((id, targetSheet) => {
+    if (!id) return;
     setCompanyId(id);
     setView('company');
     if (targetSheet) setSheet(targetSheet);
@@ -126,6 +161,7 @@ export default function FinReportPage({ selectedIndustry }) {
 
   // Preserves active sheet when switching companies via left rail or ← / → peer buttons
   const switchCompanyKeepSheet = useCallback((id) => {
+    if (!id) return;
     setCompanyId(id);
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
@@ -138,26 +174,97 @@ export default function FinReportPage({ selectedIndustry }) {
     });
   }, []);
 
+  const chainCoveredOrdered = useMemo(() => {
+    if (!aligned) return [];
+    return filterAtlasFinCompanies(aligned.companies, {
+      reportStatus: 'covered',
+      sort: rosterSort,
+    });
+  }, [aligned, rosterSort]);
+
+  // 与当前主页产业链同口径的已匹配财报企业代码清单，用于计算详情页三张基础表的逐行行业均值
+  const chainReportCodes = useMemo(
+    () =>
+      alignedActiveEntry ? chainCoveredOrdered.map((item) => item.reportId).filter(Boolean) : null,
+    [alignedActiveEntry, chainCoveredOrdered],
+  );
+
+  const { averages: statementAverages } = useFinReportStatementAverages({
+    codes: chainReportCodes,
+    chain: activeChainKey,
+    year: 2025,
+    enabled: view === 'company' && Boolean(hostChain),
+    refreshVersion: finReportVersion,
+  });
+
   const railGroups = useMemo(() => {
-    const scopeChains = railScope === 'chain' ? [activeChainKey] : CHAIN_KEYS;
-    return scopeChains
-      .map((chKey) => {
-        const items = railItems.filter((x) => x.chain === chKey);
-        const total =
-          railScope === 'chain'
-            ? railTotal
-            : railQuery.trim()
-              ? items.length
-              : chains[chKey]?.listedCovered || items.length;
+    if (railScope === 'chain') {
+      if (!aligned) return [];
+      const matched = filterAtlasFinCompanies(aligned.companies, {
+        query: railQuery,
+        sort: rosterSort,
+      });
+      return [
+        {
+          chainKey: hostChain || activeChainKey,
+          chainName: aligned.chainName,
+          total: matched.length,
+          items: matched.slice(0, RAIL_LIMIT),
+        },
+      ].filter((g) => g.items.length > 0);
+    }
+
+    return CHAIN_KEYS.map((chKey) => {
+      const items = allDbRailItems.filter((x) => x.chain === chKey);
+      const total = railQuery.trim() ? items.length : chains[chKey]?.listedCovered || items.length;
+      return {
+        chainKey: chKey,
+        chainName: chains[chKey]?.name || `${chKey}产业链`,
+        total,
+        items,
+      };
+    }).filter((g) => g.items.length > 0);
+  }, [
+    railScope,
+    aligned,
+    railQuery,
+    rosterSort,
+    hostChain,
+    activeChainKey,
+    allDbRailItems,
+    chains,
+  ]);
+
+  // 同链上下户切换优先按主页对齐清单中有财报的企业顺序切换
+  const { prevCompany, nextCompany } = useMemo(() => {
+    if (alignedActiveEntry && chainCoveredOrdered.length > 0) {
+      const idx = chainCoveredOrdered.findIndex(
+        (item) => item.reportId === companyId || item.id === companyId,
+      );
+      if (idx >= 0) {
         return {
-          chainKey: chKey,
-          chainName: chains[chKey]?.name || `${chKey}产业链`,
-          total,
-          items,
+          prevCompany:
+            idx > 0
+              ? {
+                  id: chainCoveredOrdered[idx - 1].reportId,
+                  name: chainCoveredOrdered[idx - 1].name,
+                }
+              : null,
+          nextCompany:
+            idx < chainCoveredOrdered.length - 1
+              ? {
+                  id: chainCoveredOrdered[idx + 1].reportId,
+                  name: chainCoveredOrdered[idx + 1].name,
+                }
+              : null,
         };
-      })
-      .filter((g) => g.items.length > 0);
-  }, [railItems, railTotal, railScope, railQuery, activeChainKey, chains]);
+      }
+    }
+    return {
+      prevCompany: companyDetail?.prevCompany || null,
+      nextCompany: companyDetail?.nextCompany || null,
+    };
+  }, [alignedActiveEntry, chainCoveredOrdered, companyId, companyDetail]);
 
   // Unsupported / planned industry notice
   if (!hostChain) {
@@ -181,26 +288,38 @@ export default function FinReportPage({ selectedIndustry }) {
     );
   }
 
-  // Loading / Error Shell
-  if (metaLoading) {
+  // 主页产业链数据加载中
+  if (atlas?.loading) {
     return (
       <div className="cl-root" data-theme="light" data-cn-color="true" data-chain={hostChain}>
         <div className="cl-state-box">
-          <div style={{ fontWeight: 600, color: 'var(--cl-fg)' }}>正在加载产业链财报数据…</div>
+          <div style={{ fontWeight: 600, color: 'var(--cl-fg)' }}>
+            正在同步{selectedIndustry}产业链骨架与上市企业清单…
+          </div>
           <div style={{ fontSize: '12px' }}>
-            SQLite 服务端分页 · 支持 2023—2025 年报及 2026 年半年报四表穿透
+            财报分析与产业链主页同源，加载完成后将自动挂载财报附加数据
           </div>
         </div>
       </div>
     );
   }
 
-  if (metaError || !meta) {
+  // 主页尚未导入当前产业链数据（例如上传专属产业未上传企业信息表）
+  if (!atlas?.companies?.length || !aligned) {
     return (
       <div className="cl-root" data-theme="light" data-cn-color="true" data-chain={hostChain}>
-        <div className="cl-state-box">
-          <div style={{ fontWeight: 600, color: 'var(--cl-error)' }}>财报数据加载异常</div>
-          <div style={{ fontSize: '12px' }}>{metaError || '未读取到财报目录'}</div>
+        <div className="cl-overview-scroll">
+          <main className="cl-overview-container cl-animate-view">
+            <section className="cl-card-surface cl-empty-chain-card">
+              <h2 className="cl-display-title" style={{ fontSize: '18px', fontWeight: 600 }}>
+                {selectedIndustry} · 财报分析
+              </h2>
+              <p className="cl-text-sec" style={{ marginTop: '8px', fontSize: '13px' }}>
+                {atlas?.dataWarning ||
+                  `${selectedIndustry}暂无主页导入的产业链骨架与企业清单，请先在右上角「管理」上传企业信息表与产业链骨架表后再查看。`}
+              </p>
+            </section>
+          </main>
         </div>
       </div>
     );
@@ -215,32 +334,41 @@ export default function FinReportPage({ selectedIndustry }) {
       rev: companyDetail.revNote,
     }[sheet];
 
-  const backLabel = `${chains[hostChain]?.name || `${hostChain}产业链`}总览`;
-  const sameChainCount = chains[activeChainKey]?.listedCovered || 0;
-  const totalDbCount = meta.totalCompanies || 0;
-  const prevCompany = companyDetail?.prevCompany || null;
-  const nextCompany = companyDetail?.nextCompany || null;
+  const backLabel = `${aligned.chainName}总览`;
+  const sameChainCount = aligned.listedTotal;
+  const totalDbCount = catalog?.totalCompanies || allDbRailTotal || 0;
+  const displaySegPath = alignedActiveEntry?.segPath || companyDetail?.seg || '';
+  const displayTier = alignedActiveEntry?.tier || companyDetail?.tier || '上市企业';
+  const displayFull = alignedActiveEntry?.full || companyDetail?.full || '';
+  const displayRegion = alignedActiveEntry?.region || companyDetail?.region || '';
 
   return (
     <div className="cl-root" data-theme="light" data-cn-color="true" data-chain={activeChainKey}>
       {/* BODY: MODE A (OVERVIEW) OR MODE B (4-SHEET WORKBENCH) */}
       {view === 'overview' ? (
         <FinReportOverview
-          meta={meta}
+          aligned={aligned}
           chain={hostChain}
+          catalogLoading={catalogLoading}
+          catalogError={catalogError}
+          onReloadCatalog={reloadCatalog}
           overviewAgg={overviewAgg}
           onOverviewAggChange={setOverviewAgg}
           segmentFilter={segmentFilter}
           onSegmentToggle={(seg) => {
             setSegmentFilter((prev) => (prev === seg ? null : seg));
             setSubSegmentFilter(null);
+            setTertiaryFilter(null);
           }}
           subSegmentFilter={subSegmentFilter}
-          onSubSegmentToggle={(subSeg) =>
-            setSubSegmentFilter((prev) => (prev === subSeg ? null : subSeg))
-          }
-          includeCrossChain={includeCrossChain}
-          onToggleIncludeCross={() => setIncludeCrossChain((v) => !v)}
+          onSubSegmentToggle={(subSeg) => {
+            setSubSegmentFilter((prev) => (prev === subSeg ? null : subSeg));
+            setTertiaryFilter(null);
+          }}
+          tertiaryFilter={tertiaryFilter}
+          onTertiaryToggle={(ter) => setTertiaryFilter((prev) => (prev === ter ? null : ter))}
+          reportStatusFilter={reportStatusFilter}
+          onReportStatusFilterChange={setReportStatusFilter}
           rosterQuery={rosterQuery}
           onRosterQueryChange={setRosterQuery}
           rosterSort={rosterSort}
@@ -253,7 +381,7 @@ export default function FinReportPage({ selectedIndustry }) {
         />
       ) : (
         <div className="cl-workbench">
-          {/* Left Recessed Rail (248px, FTS5 Server Search) */}
+          {/* Left Recessed Rail */}
           {railOpen && (
             <aside className="cl-rail">
               <div className="cl-rail-head">
@@ -293,7 +421,7 @@ export default function FinReportPage({ selectedIndustry }) {
                   type="text"
                   value={railQuery}
                   onChange={(e) => setRailQuery(e.target.value)}
-                  placeholder="搜索本链企业 / 代码…"
+                  placeholder="搜索本链上市企业 / 代码 / 环节…"
                   className="cl-rail-search"
                 />
               </div>
@@ -315,19 +443,29 @@ export default function FinReportPage({ selectedIndustry }) {
 
                       <div className="cl-rail-items">
                         {grp.items.map((item) => {
-                          const active = item.id === companyId;
+                          const targetId = item.reportId || item.id;
+                          const hasReport = item.hasFinReport !== false;
+                          const active = hasReport && targetId === companyId;
                           return (
                             <button
                               key={item.id}
                               type="button"
-                              onClick={() => switchCompanyKeepSheet(item.id)}
-                              className={`cl-btn-spring cl-rail-item ${active ? 'is-active' : ''}`}
+                              disabled={!hasReport}
+                              onClick={() => hasReport && switchCompanyKeepSheet(targetId)}
+                              className={`cl-btn-spring cl-rail-item ${active ? 'is-active' : ''} ${
+                                hasReport ? '' : 'is-no-report'
+                              }`}
                               style={
                                 active
                                   ? {
                                       boxShadow: `var(--cl-shadow-pill), inset 2.5px 0 0 ${gc}`,
                                     }
                                   : undefined
+                              }
+                              title={
+                                hasReport
+                                  ? `${item.full || item.name}`
+                                  : `${item.full || item.name}（暂无财报数据）`
                               }
                             >
                               <div className="cl-rail-item-top">
@@ -337,15 +475,17 @@ export default function FinReportPage({ selectedIndustry }) {
                                 >
                                   {item.name}
                                 </span>
-                                <span className="cl-mono cl-rail-item-code">{item.id}</span>
+                                <span className="cl-mono cl-rail-item-code">
+                                  {item.stockCode || item.id}
+                                </span>
                               </div>
                               <div className="cl-rail-item-bot">
-                                <span className="cl-truncate">{item.seg}</span>
+                                <span className="cl-truncate">{item.segPath || item.seg}</span>
                                 <span
                                   className="cl-num cl-text-sec cl-nowrap-val"
                                   style={{ fontWeight: 500 }}
                                 >
-                                  {fmtNum(item.kpi?.rev25, 0)}亿
+                                  {hasReport ? `${fmtNum(item.kpi?.rev25, 0)}亿` : '暂无财报'}
                                 </span>
                               </div>
                             </button>
@@ -393,7 +533,7 @@ export default function FinReportPage({ selectedIndustry }) {
                       ← {backLabel}
                     </button>
                     <span style={{ opacity: 0.35 }}>/</span>
-                    <span>{companyDetail.seg}</span>
+                    <span>{displaySegPath}</span>
                   </div>
 
                   <div className="cl-entity-crumb-right">
@@ -425,15 +565,15 @@ export default function FinReportPage({ selectedIndustry }) {
                       <span className="cl-mono cl-inset-well cl-code-chip">{companyDetail.id}</span>
                       <span
                         className={`cl-entity-pill ${
-                          CHAIN_PILL_CLS[companyDetail.chain] || 'cl-pill-neutral'
+                          CHAIN_PILL_CLS[activeChainKey] || 'cl-pill-neutral'
                         }`}
                       >
-                        <ChainIcon chain={companyDetail.chain} size={13} />
+                        <ChainIcon chain={activeChainKey} size={13} />
                         <span>
-                          {companyDetail.chain} · {companyDetail.seg}
+                          {activeChainKey} · {displaySegPath}
                         </span>
                       </span>
-                      <span className="cl-entity-pill cl-pill-neutral">{companyDetail.tier}</span>
+                      <span className="cl-entity-pill cl-pill-neutral">{displayTier}</span>
                       {(companyDetail.cross || []).slice(0, 2).map((tag) => (
                         <span key={tag} className="cl-entity-pill cl-pill-neutral">
                           跨链：{tag}
@@ -441,7 +581,9 @@ export default function FinReportPage({ selectedIndustry }) {
                       ))}
                     </div>
                     <div className="cl-entity-sub">
-                      {companyDetail.full} · {companyDetail.board} · {companyDetail.region}
+                      {[displayFull, companyDetail.board, displayRegion]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </div>
                   </div>
 
@@ -515,7 +657,7 @@ export default function FinReportPage({ selectedIndustry }) {
                     重新加载
                   </button>
                 </div>
-              ) : companyDetail ? (
+              ) : companyDetail && catalog?.schema ? (
                 <>
                   {activeNote && (
                     <div className="cl-inset-well cl-note-strip">
@@ -530,13 +672,28 @@ export default function FinReportPage({ selectedIndustry }) {
                   )}
 
                   {sheet === 'bs' && (
-                    <SheetBS company={companyDetail} schema={meta.schema} density="comfort" />
+                    <SheetBS
+                      company={companyDetail}
+                      schema={catalog.schema}
+                      industryAvg={statementAverages}
+                      density="comfort"
+                    />
                   )}
                   {sheet === 'is' && (
-                    <SheetIS company={companyDetail} schema={meta.schema} density="comfort" />
+                    <SheetIS
+                      company={companyDetail}
+                      schema={catalog.schema}
+                      industryAvg={statementAverages}
+                      density="comfort"
+                    />
                   )}
                   {sheet === 'cf' && (
-                    <SheetCF company={companyDetail} schema={meta.schema} density="comfort" />
+                    <SheetCF
+                      company={companyDetail}
+                      schema={catalog.schema}
+                      industryAvg={statementAverages}
+                      density="comfort"
+                    />
                   )}
                   {sheet === 'rev' && <SheetRev company={companyDetail} density="comfort" />}
                 </>
@@ -546,17 +703,19 @@ export default function FinReportPage({ selectedIndustry }) {
         </div>
       )}
 
-      {/* FROSTED MODALS (FTS5 Search & Batch Compare) */}
+      {/* FROSTED MODALS (Aligned Search & Batch Compare) */}
       <CommandPaletteModal
         open={showCmdPalette}
         query={cmdQuery}
         onQueryChange={setCmdQuery}
+        alignedCompanies={aligned.companies}
         onClose={() => setShowCmdPalette(false)}
         onOpenCompany={openCompany}
       />
       <PeerCompareModal
         open={showCompareModal}
         compareIds={compareIds}
+        alignedCompanies={aligned.companies}
         onClose={() => setShowCompareModal(false)}
         onOpenCompany={openCompany}
       />
