@@ -54,3 +54,26 @@ agent/data/finreport.db-*
 agent/data/service.log
 agent/data/fr_import.log
 frontend/.build-check/
+
+# ---- 2026-12-08 清理：生成物与中间件，勿提交 ----
+outputs/video/
+outputs/*.json
+frontend/outputs/*.json
+.workbuddy/tmp_pdf/
+agent/data/backups/
+
+# ---- 2026-12-10 清理：本地验证产物与数据库副本，勿提交 ----
+# 整库副本（atlas_备份_*.db 等，单个可达 270MB），需要留档时用 git add -f
+agent/data/*.db
+agent/data/*.db-shm
+agent/data/*.db-wal
+agent/data/fr_rev.log
+# 无头浏览器验证截图与临时脚本，需要对外留档时用 git add -f
+frontend/outputs/*.png
+frontend/outputs/*.mjs
+outputs/marketing-shots/
+frontend/*.tmp.xml
+frontend/.t.log
+frontend/_tmp_*
+
+frontend/scripts/*.tmp.mjs
