@@ -2,17 +2,14 @@
 
 路由：
   GET    /api/health                      库状态 + 各产业组统计（兼容链知智答探测）
-  PUT    /api/atlas/file?industry=&name=&kind=   上传 Excel 原件（raw body），同名覆盖
+  PUT    /api/atlas/zip?industry=&name=    上传产业图谱数据包（10 张表的 ZIP），整包替换旧数据
+  PUT    /api/atlas/file?industry=&name=&kind=   上传单个文件原件（raw body），同名覆盖
   POST   /api/atlas/file/<id>/data        写入解析结果 {"data": {...}, "details": {...}}
   GET    /api/atlas/data?industry=        合并后的数据源（后上传者覆盖先上传者）
   GET    /api/atlas/files?industry=       文件清单
-  GET    /api/atlas/file/<id>/content     下载 Excel 原件
-  DELETE /api/atlas/file/<id>             删除单个文件（整行归档进回收站，可恢复）
-  DELETE /api/atlas/group?industry=       清空某产业组全部上传数据（同样归档进回收站）
-  GET    /api/atlas/trash?industry=       回收站列表（最近删除的文件）
-  POST   /api/atlas/trash/<id>/restore    从回收站恢复某份文件
-  DELETE /api/atlas/trash/<id>            彻底删除回收站里的一条记录
-  DELETE /api/atlas/trash?industry=       清空某产业组的回收站
+  GET    /api/atlas/file/<id>/content     下载数据包 / Excel 原件
+  DELETE /api/atlas/file/<id>             永久删除单个文件（不回收站，不可恢复）
+  DELETE /api/atlas/group?industry=&revert=  清空某产业组全部上传数据（revert=1 回到内置数据）
 
 政策库（独立 policy.db）：
   GET    /api/policies?chain=             政策列表（按赛道），前端政策页数据源
@@ -30,12 +27,15 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import io
 import json
 import os
 import re
 import sys
 import tempfile
+import threading
 import traceback
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -43,7 +43,6 @@ from urllib.parse import parse_qs, unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from atlas_store import (  # noqa: E402
-    TRASH_RETENTION_DAYS,
     AtlasStore,
     normalize_group,
     utc_now,
@@ -87,12 +86,80 @@ INDUSTRY_LABELS = {
 }
 
 _FILE_ID_RE = re.compile(r"^/api/atlas/file/(\d+)(/data|/content)?$")
-_TRASH_ID_RE = re.compile(r"^/api/atlas/trash/(\d+)(/restore)?$")
 _FINREPORT_COMP_RE = re.compile(r"^/api/finreport/companies/([^/]+)(/checks)?$")
 _FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
 _FINREPORT_JOB_RE = re.compile(r"^/api/finreport/import/jobs/([A-Za-z0-9_-]+)$")
 _POLICY_ID_RE = re.compile(r"^/api/policies/([^/]+)$")
 _POLICY_JOB_RE = re.compile(r"^/api/policies/import/jobs/([A-Za-z0-9_-]+)$")
+
+# /api/atlas/data 的「序列化结果」缓存：合并数据本身有缓存，但每次请求仍要
+# json.dumps 整包（储能 33 MB）再 gzip（约 2 秒 CPU），文件没变时结果逐字节相同。
+# 这里把序列化后的字节按 (产业组, trim, ETag) 存下来，配合 ETag / 304：
+# 命中缓存直接回写字节（毫秒级），浏览器再次进入页面时只剩一次 304 协商。
+_DATA_BODY_CACHE: dict = {}
+_DATA_BODY_CACHE_LOCK = threading.Lock()
+_DATA_BODY_CACHE_MAX = 6
+# 进程启动标识：重启后 ETag 一定变化，浏览器不会拿旧副本跟我们协商 304。
+_PROCESS_EPOCH = os.urandom(4).hex()
+
+
+def data_etag(merged: dict, revision: int = 0) -> str:
+    """按「文件指纹 + 数据修订号 + 进程标识」生成 ETag。
+
+    文件被上传覆盖 / 删除 / 回填（revision 递增）都会变；重启服务也会变。
+    """
+    files = merged.get("files") or []
+    signature = [
+        [item.get("id"), item.get("uploadedAt"), item.get("size")] for item in files
+    ]
+    signature.append(
+        [
+            merged.get("version"),
+            merged.get("uploadedAt"),
+            bool(merged.get("cleared")),
+            revision,
+            _PROCESS_EPOCH,
+        ]
+    )
+    digest = hashlib.md5(
+        json.dumps(signature, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    return '"%s"' % digest[:32]
+
+
+def data_body_entry(key, merged):
+    """取（或生成）某份合并数据的已序列化字节 [原始, gzip]。
+
+    储能整包 33 MB，json.dumps + gzip 约 4~5 秒；生成一次后所有请求直接复用。
+    """
+    with _DATA_BODY_CACHE_LOCK:
+        cached = _DATA_BODY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    raw = json.dumps(merged, ensure_ascii=False).encode("utf-8")
+    entry = [raw, gzip.compress(raw, 6)]
+    with _DATA_BODY_CACHE_LOCK:
+        if len(_DATA_BODY_CACHE) >= _DATA_BODY_CACHE_MAX:
+            _DATA_BODY_CACHE.clear()
+        _DATA_BODY_CACHE[key] = entry
+    return entry
+
+
+def warm_atlas_data_cache(store):
+    """启动后台预热：把各产业 trim 包先算好，首个用户请求不用等 8 秒。
+
+    预热失败不影响服务（用户请求会走原来的即时计算路径）。
+    """
+    for group in ("storage", "compute", "integrated-circuit"):
+        try:
+            merged = store.read_merged(group, trim=True)
+            if not merged:
+                continue
+            etag = data_etag(merged, getattr(store, "revision", 0))
+            data_body_entry((group, True, etag), merged)
+        except Exception:  # noqa: BLE001 —— 预热是尽力而为
+            continue
+
 
 
 class AtlasServiceHandler(BaseHTTPRequestHandler):
@@ -202,8 +269,6 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_files(params)
             if path == "/api/atlas/offchain-relations":
                 return self._handle_offchain_relations(params)
-            if path == "/api/atlas/trash":
-                return self._handle_trash_list(params)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/content":
                 return self._handle_file_content(int(match.group(1)))
@@ -240,6 +305,10 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             ):
                 return None
             return self._send_json(404, {"error": f"未知路径 {path}"})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # 客户端在响应写到一半时断开（关页面 / 切页 / 请求超时取消）。
+            # 这是正常的中断，不是服务端故障：直接收尾，别再往已断的 socket 写 500。
+            return None
         except Exception as failure:  # noqa: BLE001 —— 统一兜底返回 JSON 错误
             traceback.print_exc()
             return self._send_json(500, {"error": str(failure)})
@@ -257,6 +326,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/atlas/file":
                 return self._handle_upload(params)
+            if path == "/api/atlas/zip":
+                return self._handle_zip_replace(params)
             if path == "/api/policies/pdf":
                 return self._handle_policy_pdf_upload(params)
             if path == "/api/finreport/workbook":
@@ -282,9 +353,6 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/data":
                 return self._handle_payload(int(match.group(1)))
-            trash = _TRASH_ID_RE.match(path)
-            if trash and trash.group(2) == "/restore":
-                return self._handle_trash_restore(int(trash.group(1)))
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001
             traceback.print_exc()
@@ -300,11 +368,6 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_policy_delete(unquote(match_policy.group(1)), params)
             if path == "/api/atlas/group":
                 return self._handle_delete_group(params)
-            if path == "/api/atlas/trash":
-                return self._handle_trash_purge_all(params)
-            trash = _TRASH_ID_RE.match(path)
-            if trash and not trash.group(2):
-                return self._handle_trash_purge(int(trash.group(1)))
             if path == "/api/finreport/admin/chain":
                 return self._handle_finreport_clear_chain(params)
             match = _FILE_ID_RE.match(path)
@@ -406,8 +469,42 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         trim = str(params.get("trim") or "").lower() in ("1", "true", "yes")
         merged = self.store.read_merged(industry, trim=trim)
         if not merged:
-            return self._send_json(200, {"version": 3, "industryId": normalize_group(industry), "data": None})
-        return self._send_json(200, merged)
+            return self._send_json(
+                200, {"version": 3, "industryId": normalize_group(industry), "data": None}
+            )
+        return self._send_atlas_data(merged, normalize_group(industry), trim)
+
+    def _send_atlas_data(self, merged, group, trim):
+        """回写合并数据：序列化字节缓存 + ETag/304，避免每次整包重算。
+
+        首次请求仍需 json.dumps + gzip（储能约 5~6 秒）；之后同一份文件指纹
+        命中缓存后是毫秒级，浏览器重进页面走 If-None-Match 只剩一次 304。
+        """
+        etag = data_etag(merged, getattr(self.store, "revision", 0))
+        if (self.headers.get("If-None-Match") or "").strip() == etag:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return None
+        key = (group, trim, etag)
+        raw, gz = data_body_entry(key, merged)
+        compressed = "gzip" in (self.headers.get("Accept-Encoding") or "").lower() and len(raw) >= 4096
+        body = gz if compressed else raw
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("ETag", etag)
+        # no-cache：允许浏览器存副本但每次必须回源校验；文件没变就 304，
+        # 重进页面不用再传 4 MB。不能用 no-store，否则浏览器不会带 If-None-Match。
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+        return None
 
     def _handle_files(self, params):
         industry = params.get("industry") or ""
@@ -449,8 +546,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._check_token():
             return None
         group = self.store.file_group(file_id)
-        archived = self.store.delete_file(file_id) if group else None
-        if not archived:
+        removed = self.store.delete_file(file_id) if group else None
+        if not removed:
             return self._send_json(404, {"error": f"文件 {file_id} 不存在"})
         merged = self.store.read_merged(group)
         files = (merged or {}).get("files") or []
@@ -460,90 +557,85 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             {
                 "deleted": True,
                 "fileId": file_id,
-                "trashId": archived["trashId"],
-                "fileName": archived["fileName"],
+                "fileName": removed["fileName"],
                 "industryId": group,
                 "remainingFiles": len(files),
                 "companyCount": len(companies),
                 "cleared": bool((merged or {}).get("cleared")),
-                "restorable": True,
-                "message": "已移入回收站，可在「最近删除」里恢复",
+                "restorable": False,
+                "message": "已永久删除，不可恢复",
             },
         )
 
     def _handle_delete_group(self, params):
+        """清空该产业组的全部上传数据（永久删除）。
+
+        revert=1：连「已清空」标记一起清掉，前台回到系统内置数据；
+        默认：保留「已清空」标记，前台显示「没有数据」。
+        """
         if not self._check_token():
             return None
         industry = params.get("industry") or ""
         if not industry:
             return self._send_json(400, {"error": "缺少 industry 参数"})
-        deleted = self.store.delete_group(industry)
+        revert = str(params.get("revert") or "").lower() in ("1", "true", "yes")
+        deleted = self.store.delete_group(industry, cleared=not revert)
         return self._send_json(
             200,
             {
                 "deleted": deleted,
                 "industryId": normalize_group(industry),
-                "restorable": True,
-                "message": f"已移入回收站 {deleted} 份文件，可在「最近删除」里恢复",
+                "reverted": revert,
+                "restorable": False,
+                "message": (
+                    f"已删除 {deleted} 个文件，前台恢复系统内置数据"
+                    if revert
+                    else f"已删除数据包（{deleted} 个文件），该产业链的上传数据已全部清空"
+                ),
             },
         )
 
-    # ---- 回收站 -----------------------------------------------------------
+    def _handle_zip_replace(self, params):
+        """上传产业图谱数据包（10 张表的 ZIP），整包替换该产业组的旧数据。
 
-    def _handle_trash_list(self, params):
-        industry = params.get("industry") or ""
-        if not industry:
-            return self._send_json(400, {"error": "缺少 industry 参数"})
-        group = normalize_group(industry)
-        items = self.store.list_deleted(group)
-        return self._send_json(
-            200,
-            {
-                "industryId": group,
-                "retentionDays": TRASH_RETENTION_DAYS,
-                "files": items,
-                "count": len(items),
-            },
-        )
-
-    def _handle_trash_restore(self, trash_id):
-        if not self._check_token():
-            return None
-        restored = self.store.restore_file(trash_id)
-        if not restored:
-            return self._send_json(404, {"error": f"回收站记录 {trash_id} 不存在"})
-        merged = self.store.read_merged(restored["industryGroup"])
-        companies = ((merged or {}).get("data") or {}).get("companies") or []
-        return self._send_json(
-            200,
-            {
-                "restored": True,
-                "fileId": restored["fileId"],
-                "fileName": restored["fileName"],
-                "industryId": restored["industryGroup"],
-                "overwrote": restored["overwrote"],
-                "companyCount": len(companies),
-                "remainingFiles": len((merged or {}).get("files") or []),
-            },
-        )
-
-    def _handle_trash_purge(self, trash_id):
-        if not self._check_token():
-            return None
-        if not self.store.purge_deleted(trash_id):
-            return self._send_json(404, {"error": f"回收站记录 {trash_id} 不存在"})
-        return self._send_json(200, {"purged": True, "trashId": trash_id})
-
-    def _handle_trash_purge_all(self, params):
+        表名校验由前端在解析前完成（不合格的包根本不会上传）；服务端这里只做
+        结构校验：必须是 ZIP、至少含一份 .xlsx —— 防止手工调用接口把非压缩包
+        写进库，导致后续解析出空数据。
+        """
         if not self._check_token():
             return None
         industry = params.get("industry") or ""
-        if not industry:
-            return self._send_json(400, {"error": "缺少 industry 参数"})
-        purged = self.store.purge_all_deleted(industry)
+        name = unquote(params.get("name") or "")
+        kind = unquote(params.get("kind") or "") or "产业图谱数据包"
+        tables = params.get("tables") or ""
+        if not industry or not name:
+            return self._send_json(400, {"error": "缺少 industry 或 name 参数"})
+        body = self._read_body()
+        if len(body) < 22 or body[:2] != b"PK":
+            return self._send_json(400, {"error": "上传内容不是 ZIP 压缩包"})
+        try:
+            with zipfile.ZipFile(io.BytesIO(body)) as package:
+                members = [
+                    info.filename
+                    for info in package.infolist()
+                    if not info.is_dir() and info.filename.lower().endswith((".xlsx", ".xls"))
+                ]
+        except zipfile.BadZipFile as failure:
+            return self._send_json(400, {"error": f"压缩包已损坏：{failure}"})
+        if not members:
+            return self._send_json(400, {"error": "压缩包里没有任何 Excel 表（.xlsx / .xls）"})
+        replaced = self.store.replace_group(industry, name, kind, body, payload=None)
         return self._send_json(
             200,
-            {"purged": purged, "industryId": normalize_group(industry)},
+            {
+                "fileId": replaced["fileId"],
+                "fileName": name,
+                "size": len(body),
+                "memberCount": len(members),
+                "tables": int(tables) if str(tables).isdigit() else len(members),
+                "replacedFiles": replaced["replaced"],
+                "message": "数据包已落库，旧数据已整包替换",
+            },
         )
 
 
@@ -1156,6 +1248,9 @@ def serve():
     AtlasServiceHandler.policy_store = policy_store
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
     server.daemon_threads = True
+    # 后台预热序列化缓存：首个用户打开产业链页面时直接命中字节缓存（毫秒级），
+    # 而不是现算 json.dumps + gzip（储能约 8 秒，正是首屏偶发空白的来源）。
+    threading.Thread(target=warm_atlas_data_cache, args=(store,), daemon=True).start()
     print(
         f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"
         f"  atlas db     : {DB_PATH}\n"

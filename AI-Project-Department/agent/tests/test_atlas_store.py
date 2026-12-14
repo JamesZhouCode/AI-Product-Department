@@ -231,7 +231,7 @@ class AtlasStoreTest(unittest.TestCase):
         self.store.upsert_file("storage", "a.xlsx", "", b"a", make_payload("es-1"))
         self.store.delete_file(1)
         self.assertIsNotNone(self.store.read_merged("storage"))
-        self.assertEqual(self.store.delete_group("storage"), 0)
+        self.assertEqual(self.store.delete_group("storage", cleared=False), 0)
         # 恢复默认数据后应回到 None，让前端用内置静态分片。
         self.assertIsNone(self.store.read_merged("storage"))
 
@@ -239,7 +239,12 @@ class AtlasStoreTest(unittest.TestCase):
         self.store.upsert_file("storage", "a.xlsx", "", b"a", make_payload("es-1"))
         self.store.upsert_file("storage", "b.xlsx", "", b"b", make_payload("es-2"))
         self.assertEqual(self.store.delete_group("storage"), 2)
-        self.assertIsNone(self.store.read_merged("storage"))
+        # 默认（删除数据包）保留「已清空」标记：前台显示没有数据，不回落到内置分片。
+        merged = self.store.read_merged("storage")
+        self.assertTrue(merged["cleared"])
+        self.assertEqual(merged["data"]["companies"], [])
+        self.assertEqual(self.store.delete_group("storage", cleared=False), 0)
+        self.assertIsNone(self.store.read_merged("storage"), "revert 后应回到内置数据")
 
     def test_write_payload_updates_existing_file(self):
         self.store.upsert_file("storage", "a.xlsx", "", b"a", None)
@@ -639,9 +644,12 @@ class OffChainRelationsTest(unittest.TestCase):
         self.assertEqual(result["total"], 2)
 
 
-class TrashTest(unittest.TestCase):
-    """删除 → 回收站 → 恢复 / 彻底删除。返回值语义变了（delete_file 返回归档信息），
-    这里锁住三件事：删除后数据立刻消失、恢复后原样回来、彻底删除后不可再恢复。"""
+class DeletionTest(unittest.TestCase):
+    """删除语义：永久删除，没有回收站。
+
+    锁住三件事：删除后数据立刻消失且不可恢复、删光后返回空数据而不是 None、
+    导入新数据包时整包替换旧数据（不会新旧混存）。
+    """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -651,53 +659,43 @@ class TrashTest(unittest.TestCase):
         self.store.close()
         self.tmp.cleanup()
 
-    def test_delete_archives_and_hides_data(self):
+    def test_delete_is_permanent_and_hides_data(self):
         self.store.upsert_file("storage", "a.xlsx", "企业信息表", b"A", make_payload("es-1"))
-        archived = self.store.delete_file(self.store.list_files("storage")[0]["id"])
-        self.assertEqual(archived["fileName"], "a.xlsx")
-        self.assertEqual(archived["remaining"], 0)
+        removed = self.store.delete_file(self.store.list_files("storage")[0]["id"])
+        self.assertEqual(removed["fileName"], "a.xlsx")
+        self.assertEqual(removed["remaining"], 0)
         self.assertEqual(self.store.list_files("storage"), [])
-        self.assertEqual(self.store.list_deleted("storage")[0]["companyCount"], 1)
+        self.assertFalse(hasattr(self.store, "restore_file"), "回收站已移除，不应还有恢复入口")
+        self.assertFalse(hasattr(self.store, "list_deleted"))
         merged = self.store.read_merged("storage")
         self.assertTrue(merged["cleared"], "删光后应返回空数据而不是 None")
         self.assertEqual(merged["data"]["companies"], [])
 
-    def test_restore_brings_everything_back(self):
-        self.store.upsert_file("storage", "a.xlsx", "企业信息表", b"A", make_payload("es-1"))
-        self.store.delete_file(self.store.list_files("storage")[0]["id"])
-        trash_id = self.store.list_deleted("storage")[0]["id"]
-        restored = self.store.restore_file(trash_id)
-        self.assertTrue(restored["fileId"])
-        self.assertFalse(restored["overwrote"])
-        merged = self.store.read_merged("storage")
-        self.assertFalse(merged.get("cleared", False), "恢复后「已清空」标记必须复位")
-        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["es-1"])
-        self.assertEqual(self.store.list_deleted("storage"), [])
-
-    def test_restore_over_same_name_archives_the_clash(self):
-        self.store.upsert_file("storage", "a.xlsx", "", b"old", make_payload("es-1", "旧"))
-        self.store.delete_file(self.store.list_files("storage")[0]["id"])
-        trash_id = self.store.list_deleted("storage")[0]["id"]
-        self.store.upsert_file("storage", "a.xlsx", "", b"new", make_payload("es-2", "新"))
-        restored = self.store.restore_file(trash_id)
-        self.assertTrue(restored["overwrote"], "同名文件存在时恢复应顶掉新的那份")
-        merged = self.store.read_merged("storage")
-        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["es-1"])
-        self.assertEqual(len(self.store.list_files("storage")), 1)
-        self.assertEqual(self.store.list_deleted("storage")[0]["fileName"], "a.xlsx")
-
-    def test_purge_removes_trash_record(self):
+    def test_reupload_after_clear_drops_cleared_flag(self):
         self.store.upsert_file("storage", "a.xlsx", "", b"A", make_payload("es-1"))
         self.store.delete_file(self.store.list_files("storage")[0]["id"])
-        trash_id = self.store.list_deleted("storage")[0]["id"]
-        self.assertTrue(self.store.purge_deleted(trash_id))
-        self.assertEqual(self.store.list_deleted("storage"), [])
-        self.assertIsNone(self.store.restore_file(trash_id), "彻底删除后不应还能恢复")
+        self.assertTrue(self.store.read_merged("storage")["cleared"])
+        self.store.upsert_file("storage", "a.xlsx", "", b"A2", make_payload("es-2"))
+        merged = self.store.read_merged("storage")
+        self.assertFalse(merged["cleared"])
+        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["es-2"])
 
-    def test_group_delete_keeps_trash(self):
-        self.store.upsert_file("storage", "a.xlsx", "", b"A", make_payload("es-1"))
-        self.store.delete_file(self.store.list_files("storage")[0]["id"])
-        self.store.delete_group("storage")
-        self.assertEqual(self.store.list_files("storage"), [])
-        # 恢复默认数据只清上传文件与「已清空」标记，回收站独立保留。
-        self.assertEqual(len(self.store.list_deleted("storage")), 1)
+    def test_replace_group_drops_previous_files(self):
+        self.store.upsert_file("compute", "企业信息表.xlsx", "企业信息表", b"a", make_payload("cp-1"))
+        self.store.upsert_file("compute", "关系表.xlsx", "关系表", b"b", make_payload("cp-1"))
+        result = self.store.replace_group("compute", "算力_建链.zip", "产业图谱数据包", b"PK\x03\x04zip")
+        self.assertEqual(result["replaced"], 2, "导入新数据包应清掉旧包的全部文件")
+        self.assertEqual(len(self.store.list_files("compute")), 1)
+        self.assertEqual(self.store.list_files("compute")[0]["fileName"], "算力_建链.zip")
+        # 解析结果还没写进来（写入前就是空包），不影响其它产业组。
+        self.assertEqual(self.store.read_merged("compute")["data"]["companies"], [])
+
+    def test_replace_group_writes_new_payload_and_clears_state(self):
+        self.store.upsert_file("compute", "旧包.zip", "产业图谱数据包", b"a", make_payload("old"))
+        self.store.delete_file(self.store.list_files("compute")[0]["id"])
+        self.assertTrue(self.store.read_merged("compute")["cleared"])
+        result = self.store.replace_group("compute", "新包.zip", "产业图谱数据包", b"PKnew")
+        self.assertTrue(self.store.write_payload(result["fileId"], make_payload("new")))
+        merged = self.store.read_merged("compute")
+        self.assertFalse(merged["cleared"], "新包导入后必须复位「已清空」标记")
+        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["new"])

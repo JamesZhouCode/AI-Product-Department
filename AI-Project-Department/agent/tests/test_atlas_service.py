@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import threading
 import unittest
 import urllib.request
+import zipfile
 from pathlib import Path
 
 import service as service_module
@@ -186,8 +188,62 @@ class AtlasServiceTest(unittest.TestCase):
         status, payload = self.json_request("DELETE", "/api/atlas/group?industry=biomed")
         self.assertEqual(status, 200)
         self.assertEqual(payload["deleted"], 2)
+        self.assertFalse(payload["restorable"], "删除是永久的，不该再提恢复")
+        # 删除数据包后前台应拿到明确的空数据（cleared），而不是回落到内置分片。
         _, merged = self.json_request("GET", "/api/atlas/data?industry=biomed")
-        self.assertIsNone(merged["data"])
+        self.assertTrue(merged["cleared"])
+        self.assertEqual(merged["data"]["companies"], [])
+
+    def test_delete_group_revert_returns_to_builtin(self):
+        self.json_request("PUT", "/api/atlas/file?industry=biomed&name=g1.xlsx", None, {"Content-Type": "application/octet-stream"})
+        status, payload = self.json_request("DELETE", "/api/atlas/group?industry=biomed&revert=1")
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["reverted"])
+        _, merged = self.json_request("GET", "/api/atlas/data?industry=biomed")
+        self.assertIsNone(merged["data"], "revert=1 应回到「从未上传」，前端用内置数据")
+
+    def test_trash_routes_are_gone(self):
+        status, _ = self.json_request("GET", "/api/atlas/trash?industry=storage")
+        self.assertEqual(status, 404)
+
+    def test_zip_replace_via_http(self):
+        """整包替换：旧文件全部清掉，新包落库后可写入解析结果。"""
+        first = self.json_request(
+            "PUT", "/api/atlas/file?industry=compute&name=old1.xlsx", None, {"Content-Type": "application/octet-stream"}
+        )[1]
+        self.json_request("PUT", "/api/atlas/file?industry=compute&name=old2.xlsx", None, {"Content-Type": "application/octet-stream"})
+        buffer = io.BytesIO()
+        archive = zipfile.ZipFile(buffer, "w")
+        archive.writestr("包/企业信息表.xlsx", b"x")
+        archive.writestr("包/企业关系.xlsx", b"y")
+        archive.close()
+        body = buffer.getvalue()
+        status, raw = self.request(
+            "PUT",
+            "/api/atlas/zip?industry=compute&name=%E7%AE%97%E5%8A%9B_%E5%BB%BA%E9%93%BE.zip&tables=10",
+            body,
+            {"Content-Type": "application/octet-stream"},
+        )
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(payload["replacedFiles"], 2, "旧包文件应被整包清掉")
+        self.assertEqual(payload["memberCount"], 2)
+        self.assertNotEqual(payload["fileId"], first["fileId"])
+        self.json_request("POST", f"/api/atlas/file/{payload['fileId']}/data", make_payload("cp-9", "新企业"))
+        _, merged = self.json_request("GET", "/api/atlas/data?industry=compute")
+        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["cp-9"])
+        _, files = self.json_request("GET", "/api/atlas/files?industry=compute")
+        self.assertEqual([f["fileName"] for f in files["files"]], ["算力_建链.zip"])
+
+    def test_zip_replace_rejects_non_zip(self):
+        status, payload = self.json_request(
+            "PUT",
+            "/api/atlas/zip?industry=compute&name=bad.zip",
+            None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("ZIP", payload["error"])
 
     def test_unknown_path_returns_404(self):
         status, payload = self.json_request("GET", "/api/nothing")

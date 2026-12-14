@@ -117,48 +117,61 @@ export async function fetchAtlasFileContent(fileId) {
   return response.blob();
 }
 
-/** 删除后端单个文件（原件与解析数据移入回收站，可恢复）。 */
+/**
+ * 上传产业图谱数据包（10 张表的 ZIP）：整包替换该产业组的全部旧数据。
+ *
+ * 表名校验在前端解析前完成，这里只负责把校验通过的包落库；服务端会在
+ * 单事务里清掉旧包再写入新包，因此「导入新压缩包 = 完全覆盖旧内容」。
+ */
+export async function uploadAtlasZip(industryId, { name, buffer, tableCount = 0 }) {
+  const params = new URLSearchParams({
+    industry: groupKey(industryId),
+    name,
+    kind: tableCount ? `产业图谱数据包（${tableCount} 张表）` : '产业图谱数据包',
+    tables: String(tableCount || 0),
+  });
+  return request(
+    `/api/atlas/zip?${params.toString()}`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream', ...authHeaders() },
+      body: buffer,
+    },
+    300000,
+  );
+}
+
+/** 写入数据包的解析结果（整包覆盖该文件行）。 */
+export async function uploadAtlasPayload(fileId, payload) {
+  return request(
+    `/api/atlas/file/${fileId}/data`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8', ...authHeaders() },
+      body: JSON.stringify(payload),
+    },
+    300000,
+  );
+}
+
+/** 永久删除后端单个文件（不回收站，不可恢复）。 */
 export async function deleteAtlasFile(fileId) {
   return request(`/api/atlas/file/${fileId}`, { method: 'DELETE', headers: authHeaders() });
 }
 
-/** 回收站列表（最近删除，含保留天数）。 */
-export async function listAtlasTrash(industryId) {
-  const payload = await request(
-    `/api/atlas/trash?industry=${encodeURIComponent(groupKey(industryId))}`,
+/**
+ * 删除该产业组的数据包并清空全部上传数据（永久删除）。
+ * revert=true 时连「已清空」标记一起清掉，前台回到系统内置数据。
+ */
+export async function deleteAtlasGroup(industryId, { revert = false } = {}) {
+  const params = new URLSearchParams({ industry: groupKey(industryId) });
+  if (revert) params.set('revert', '1');
+  return request(
+    `/api/atlas/group?${params.toString()}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders(),
+    },
+    180000,
   );
-  return {
-    files: payload?.files || [],
-    retentionDays: Number(payload?.retentionDays || 0),
-    count: Number(payload?.count || 0),
-  };
-}
-
-/** 从回收站恢复一份文件（同名文件已存在时后者自动进回收站）。 */
-export async function restoreAtlasTrash(trashId) {
-  return request(`/api/atlas/trash/${trashId}/restore`, {
-    method: 'POST',
-    headers: authHeaders(),
-  });
-}
-
-/** 彻底删除回收站里的一条记录，不可恢复。 */
-export async function purgeAtlasTrash(trashId) {
-  return request(`/api/atlas/trash/${trashId}`, { method: 'DELETE', headers: authHeaders() });
-}
-
-/** 清空某产业组的回收站。 */
-export async function purgeAtlasTrashAll(industryId) {
-  return request(`/api/atlas/trash?industry=${encodeURIComponent(groupKey(industryId))}`, {
-    method: 'DELETE',
-    headers: authHeaders(),
-  });
-}
-
-/** 清空后端某产业组的全部上传数据（恢复默认数据源时调用）。 */
-export async function deleteAtlasGroup(industryId) {
-  return request(`/api/atlas/group?industry=${encodeURIComponent(groupKey(industryId))}`, {
-    method: 'DELETE',
-    headers: authHeaders(),
-  });
 }

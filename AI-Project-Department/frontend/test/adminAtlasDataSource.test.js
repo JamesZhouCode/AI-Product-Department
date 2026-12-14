@@ -789,6 +789,61 @@ test('多文件合并：企业去重 + 关系只保留两端在链（与整批�
   assert.equal(merged.summary.relationCount, 1);
 });
 
+test('落库口径：keepAllRelations 保留链外对端的关系（后端按需展开）', () => {
+  const companyBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '一级环节', '二级环节', '省', '市'],
+      ['甲公司', '电芯', '电芯', '江苏省', '苏州市'],
+      ['乙公司', '电芯', '电芯', '广东省', '深圳市'],
+    ]),
+    '企业信息',
+  );
+  const relationBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    relationBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '客户名称'],
+      ['甲公司', '乙公司'],
+      ['甲公司', '链外公司'],
+    ]),
+    '客户',
+  );
+  const companyPart = parseAtlasUploads(
+    [
+      {
+        name: '企业信息表.xlsx',
+        buffer: XLSX.write(companyBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const relationPart = parseAtlasUploads(
+    [
+      {
+        name: '关系表.xlsx',
+        buffer: XLSX.write(relationBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const parts = [companyPart, relationPart];
+  const labels = ['企业信息表.xlsx', '关系表.xlsx'];
+
+  const display = mergeAtlasPayloads(parts, '储能产业', labels);
+  assert.equal(display.data.relations.length, 1, '展示口径只留两端在链');
+
+  const stored = mergeAtlasPayloads(parts, '储能产业', labels, { keepAllRelations: true });
+  assert.equal(stored.data.relations.length, 2, '落库口径保留链外对端，供选中企业时展开');
+  assert.ok(
+    stored.data.relations.some((relation) => relation.to === '链外公司'),
+    '链外对端不应在落库时被裁掉',
+  );
+});
+
 test('本地缓存裁剪：只存两端在链的供销关系，避免大表撑爆 localStorage', () => {
   installMockStorage();
   const data = {

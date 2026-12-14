@@ -164,9 +164,7 @@ function packData(data, options = {}) {
     // 债券发行事件（几千条级别）：债券表是全市场口径，本地缓存只留链内企业的记录
     // （未命中的发行人挂不到任何企业上，存下来只会白占配额），再按企业截断。
     bondEvents: packBidEvents(
-      (data?.bondEvents || []).filter((event) =>
-        inChain.has(String(event?.name || '').trim()),
-      ),
+      (data?.bondEvents || []).filter((event) => inChain.has(String(event?.name || '').trim())),
       bidLimit,
     ).map((event) => ({
       n: event.name,
@@ -2461,7 +2459,11 @@ function sheetToRows(sheet) {
  * —— 供销关系要求两端在链，股东 / 对外投资只要求锚点在链。
  * 若合并结果里没有任何企业（只上传了关系表），关系先全部保留，等企业表补齐。
  */
-export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
+export function mergeAtlasPayloads(parts, industryLabel, recognized = [], options = {}) {
+  // keepAllRelations：落库时保留全部关系（含对端不在链的供销关系），
+  // 后端按展示口径裁剪、链外对端由 /api/atlas/offchain-relations 按需取。
+  // 本地缓存必须裁剪（localStorage 5MB 装不下十万条关系）。
+  const keepAllRelations = Boolean(options.keepAllRelations);
   const companies = [];
   const companyNames = new Set();
   const relations = [];
@@ -2537,7 +2539,7 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
       const from = String(relation?.from || '').trim();
       const to = String(relation?.to || '').trim();
       if (!from || !to || from === to) return;
-      if (!relationOnly) {
+      if (!relationOnly && !keepAllRelations) {
         const type = String(relation?.relationType || '');
         const inChain =
           type === '股东'
