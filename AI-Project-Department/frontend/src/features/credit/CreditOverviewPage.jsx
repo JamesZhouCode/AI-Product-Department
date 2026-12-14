@@ -9,7 +9,7 @@ import {
   TIERING_DIMENSIONS,
   TIER_META,
   buildTieringModel,
-  formatSuggestedLimit,
+  formatInclusiveLimit,
   summarizeTieringEntries,
 } from './tieringModel';
 import './credit.css';
@@ -162,7 +162,10 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
   // KPI 与规则弹窗按当前筛选结果统计；分层分布区按「除档位外」的筛选结果统计。
   const stats = useMemo(() => summarizeTieringEntries(filtered), [filtered]);
   const distributionStats = useMemo(
-    () => summarizeTieringEntries(model.entries.filter((entry) => matchesFilters(entry, filters, true))),
+    () =>
+      summarizeTieringEntries(
+        model.entries.filter((entry) => matchesFilters(entry, filters, true)),
+      ),
     [model, filters],
   );
 
@@ -214,14 +217,16 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
               <h2>{selectedIndustry}客户分层分类</h2>
               <p className="muted">
                 企业信息表「分层」列 → 龙头 / 骨干 / 长尾，逐户映射为头部 / 腰部 / 尾部；
-                七维得分与总分直接取上传表格的同名列（合计 100 分），页面不重新测算 · 口径取自《
-                {profile.label} 通用分层分类模型 {MODEL_VERSION}》（{MODEL_UPDATED_AT}）
+                七维得分与总分直接取上传表格的同名列（合计 100 分），页面不重新测算 ·
+                科技型企业“1+N” 综合评级 /
+                评分取自《科技型企业评级》表，主动授信取自《普惠授信额度》表（表里没有的显示
+                「—」，不再自评估） · 口径取自《{profile.label} 通用分层分类模型 {MODEL_VERSION}》（
+                {MODEL_UPDATED_AT}）
               </p>
               <p className="muted">
-                数据源：当前产业已上传的企业信息表（全量{' '}
-                {model.totalCompanies.toLocaleString()} 家），与地图拓客、产业图谱同源；全量分层数量与
-                上传 Excel 的龙头 / 骨干 / 长尾完全一致，下方统计随客户清单筛选联动；分层结果为参考值，
-                不构成授信审批结论。
+                数据源：当前产业已上传的企业信息表（全量 {model.totalCompanies.toLocaleString()}{' '}
+                家），与地图拓客、产业图谱同源；全量分层数量与 上传 Excel 的龙头 / 骨干 /
+                长尾完全一致，下方统计随客户清单筛选联动；分层结果为参考值， 不构成授信审批结论。
               </p>
             </div>
             <button
@@ -269,14 +274,17 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
             <section className="credit-section">
               <h3>分层分布</h3>
               <p className="muted">
-                点击档位筛选企业 · 档位与表内「分层」列一一对应 · 分布数量随清单筛选联动（不含档位筛选本身）
+                点击档位筛选企业 · 档位与表内「分层」列一一对应 ·
+                分布数量随清单筛选联动（不含档位筛选本身）
               </p>
               <div className="credit-warning-row">
                 {TIER_ORDER.map((key) => {
                   const meta = TIER_META[key];
                   const active = filters.tier === key;
                   const count =
-                    key === 'veto' ? distributionStats.vetoCount : distributionStats.tierCounts[key];
+                    key === 'veto'
+                      ? distributionStats.vetoCount
+                      : distributionStats.tierCounts[key];
                   return (
                     <button
                       key={key}
@@ -403,6 +411,8 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th>地区</th>
                   <th>上市</th>
                   <th className="num">七维得分</th>
+                  <th className="credit-tech-col">科技型企业“1+N”综合评级</th>
+                  <th className="num">科技型企业“1+N”综合评分</th>
                   <th className="num">主动授信</th>
                   <th>参考分层</th>
                   <th>数据完整度</th>
@@ -426,26 +436,30 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                         <b className="tier-score">{evaluation.score}</b>
                       )}
                     </td>
-                    <td className="num">
-                      {evaluation.suggestedLimit ? (
-                        <span
-                          className={`tier-limit ${evaluation.suggestedLimit.veto ? 'is-veto' : ''}`}
-                          title={
-                            evaluation.suggestedLimit.veto
-                              ? '命中一票否决（禁入），不建议新增授信，主动授信按 0 计'
-                              : `参考口径：${TIER_META[evaluation.badgeTier].label}基准 ${Math.round(
-                                  evaluation.suggestedLimit.base / 1e4,
-                                ).toLocaleString('zh-CN')} 万 × 得分系数 ${
-                                  evaluation.suggestedLimit.coef
-                                }（七维 ${
-                                  evaluation.score == null ? '—，按 1.0' : evaluation.score
-                                }），封顶 1 亿；参考值，不构成授信审批结论`
-                          }
-                        >
-                          {formatSuggestedLimit(evaluation.suggestedLimit)}
-                        </span>
+                    <td className="credit-tech-col">
+                      {evaluation.techRating ? (
+                        <span className="credit-tech-rating">{evaluation.techRating}</span>
                       ) : (
                         '—'
+                      )}
+                    </td>
+                    <td className="num">
+                      {evaluation.techRatingScore == null ? (
+                        '—'
+                      ) : (
+                        <b className="tier-score">{evaluation.techRatingScore}</b>
+                      )}
+                    </td>
+                    <td className="num">
+                      {evaluation.inclusiveLimit == null ? (
+                        '—'
+                      ) : (
+                        <span
+                          className="tier-limit"
+                          title="主动授信取自管理员上传的《普惠授信额度》表（普惠主动授信，单位万元），本页不做测算；参考值，不构成授信审批结论"
+                        >
+                          {formatInclusiveLimit(evaluation.inclusiveLimit)}
+                        </span>
                       )}
                     </td>
                     <td>
@@ -466,7 +480,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                 ))}
                 {!pageEntries.length && (
                   <tr>
-                    <td colSpan={9} className="tier-empty-row">
+                    <td colSpan={11} className="tier-empty-row">
                       当前筛选条件下没有企业，请调整筛选或重置。
                     </td>
                   </tr>

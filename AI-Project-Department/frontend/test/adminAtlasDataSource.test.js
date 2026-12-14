@@ -1896,3 +1896,72 @@ test('招投标事件与企业信息表合并：按信用代码挂到企业并�
   assert.equal(merged.data.counts.biddingCompanyCount, 2);
   assert.equal(merged.summary.biddingCount, 3);
 });
+
+test('普惠授信额度 / 科技型企业评级两张表按企业挂载，缺失的企业不臆造数据', () => {
+  const companyWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '一级环节', '二级环节', '省', '市', '分层'],
+      ['甲公司', '911100000000000001', '上游', '上游材料', '北京市', '北京', '头部'],
+      ['乙公司', '911100000000000002', '中游', '中游部件', '广东省', '深圳', '腰部'],
+      ['丙公司', '911100000000000003', '下游', '下游整机', '江苏省', '南京', '长尾'],
+    ]),
+    '企业信息表',
+  );
+  const limitWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    limitWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '普惠主动授信（万）'],
+      ['甲公司', '911100000000000001', '5,000'],
+      ['乙公司', '911100000000000002', '—'],
+    ]),
+    '普惠授信额度',
+  );
+  const ratingWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    ratingWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '科技型企业“1+N”综合评级', '科技型企业“1+N”综合评分'],
+      ['甲公司', '911100000000000001', 'A', '98'],
+      ['乙公司', '911100000000000002', 'B', '76.5'],
+    ]),
+    '科技型企业评级',
+  );
+
+  const { data, inclusiveLimits, techRatings } = parseAtlasUploads(
+    [
+      { name: '企业信息表.xlsx', buffer: workbookToArrayBuffer(companyWorkbook) },
+      {
+        name: '普惠授信额度.xlsx',
+        buffer: XLSX.write(limitWorkbook, { bookType: 'xlsx', type: 'array' }),
+      },
+      {
+        name: '科技型企业评级.xlsx',
+        buffer: XLSX.write(ratingWorkbook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+  );
+
+  // 两张表各自的记录：额度表里占位符「—」不算有效额度，直接丢弃。
+  assert.equal(inclusiveLimits.length, 1);
+  assert.equal(inclusiveLimits[0].limitWan, 5000);
+  assert.equal(techRatings.length, 2);
+
+  const byName = Object.fromEntries(data.companies.map((item) => [item.name, item]));
+  assert.equal(byName['甲公司'].inclusiveLimit, 5000);
+  assert.equal(byName['甲公司'].techRating, 'A');
+  assert.equal(byName['甲公司'].techRatingScore, 98);
+  assert.equal(byName['乙公司'].inclusiveLimit, undefined, '表里额度是「—」→ 不挂字段');
+  assert.equal(byName['乙公司'].techRating, 'B');
+  assert.equal(byName['乙公司'].techRatingScore, 76.5);
+  assert.equal(byName['丙公司'].inclusiveLimit, undefined);
+  assert.equal(byName['丙公司'].techRating, undefined);
+
+  // 两张表都没有被误判成企业信息表（企业仍是 3 家，不是 5 家）。
+  assert.equal(data.companies.length, 3);
+  assert.equal(data.counts.inclusiveLimitCompanyCount, 1);
+  assert.equal(data.counts.techRatingCompanyCount, 2);
+});

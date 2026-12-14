@@ -2908,7 +2908,7 @@
   font-size: 13px;
 }
 
-/* 主动授信：按分层基准 × 得分系数测算，参考值；禁入企业为 0 并以红字提示 */
+/* 主动授信：直接取《普惠授信额度》表（万元），未入库的企业单元格显示「—」 */
 .tier-limit {
   color: var(--ink);
   font-family: 'DIN Alternate', 'Avenir Next', sans-serif;
@@ -2917,8 +2917,21 @@
   white-space: nowrap;
 }
 
-.tier-limit.is-veto {
-  color: #c23b34;
+/* 科技型企业“1+N”综合评级：列名较长，单元格居中、不折行，评级字母加粗 */
+.credit-table .credit-tech-col {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.credit-tech-rating {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surface-soft);
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 11.5px;
 }
 
 .tier-completeness {

@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { MODEL_VERSION, TIER_META, formatSuggestedLimit } from './tieringModel';
+import { MODEL_VERSION, TIER_META, formatInclusiveLimit } from './tieringModel';
 
 function formatPercent(value) {
   return `${value}%`;
@@ -103,7 +103,9 @@ export default function TierProfileDrawer({
               <span>
                 关键词「{evaluation.veto.keyword}」：{evaluation.veto.evidence}
               </span>
-              <span>按模型规则标记为「禁入」；分数仍取上传表格原值、不做调整，仍计入尾部（表内长尾）。</span>
+              <span>
+                按模型规则标记为「禁入」；分数仍取上传表格原值、不做调整，仍计入尾部（表内长尾）。
+              </span>
             </div>
           )}
         </div>
@@ -175,17 +177,22 @@ export default function TierProfileDrawer({
                 <dd>{evaluation.valueTier}</dd>
               </div>
               <div>
+                <dt>科技型企业“1+N”综合评级</dt>
+                <dd>{evaluation.techRating || '—'}</dd>
+              </div>
+              <div>
+                <dt>科技型企业“1+N”综合评分</dt>
+                <dd>{evaluation.techRatingScore == null ? '—' : evaluation.techRatingScore}</dd>
+              </div>
+              <div>
                 <dt>主动授信</dt>
                 <dd>
-                  {formatSuggestedLimit(evaluation.suggestedLimit)}
-                  {evaluation.suggestedLimit.veto ? (
-                    <span className="muted">（禁入，不建议新增授信）</span>
-                  ) : (
-                    <span className="muted">
-                      （{tierMeta.label}基准 {Math.round(evaluation.suggestedLimit.base / 1e4).toLocaleString('zh-CN')}{' '}
-                      万 × 得分系数 {evaluation.suggestedLimit.coef}）
-                    </span>
-                  )}
+                  {formatInclusiveLimit(evaluation.inclusiveLimit)}
+                  <span className="muted">
+                    {evaluation.inclusiveLimit == null
+                      ? '（《普惠授信额度》表里没有该企业，不做测算）'
+                      : '（取自《普惠授信额度》表，参考值）'}
+                  </span>
                 </dd>
               </div>
               <div>
@@ -203,9 +210,9 @@ export default function TierProfileDrawer({
             <p className="tier-source-note">
               {industryLabel} · 通用分层分类模型 {MODEL_VERSION} · 档位取表内「分层」列（1:1
               对齐上传数据）+ 七维得分直接取上传表格同名列（满分 {weightNote}，合计 100 分），
-              未重新测算。表格填「—」的维度显示「—」，不做推断。主动授信为分层基准（头部
-              5,000 万 / 腰部 2,000 万 / 尾部 500 万）× 得分系数（60 分 0.8 → 100 分 1.2，无分数按
-              1.0）测算，封顶 1 亿、向下取整到 10 万，禁入企业按 0 计。
+              未重新测算。表格填「—」的维度显示「—」，不做推断。科技型企业“1+N”综合评级 /
+              综合评分取自上传的《科技型企业评级》表；主动授信取自上传的《普惠授信额度》表
+              （普惠主动授信，单位万元），不再按分层基准测算，表里没有的企业显示「—」。
             </p>
           </section>
         </div>

@@ -1,7 +1,7 @@
 // 产业图谱数据包（ZIP）读取与表名校验。
 //
-// 上传口径从「一张张 Excel」改为「10 张表打成一个 ZIP」：解析前先校验包里
-// 是否正好是约定的 10 张表，名字对不上就整包丢弃（不入库、不改动任何数据），
+// 上传口径从「一张张 Excel」改为「12 张表打成一个 ZIP」：解析前先校验包里
+// 是否正好是约定的 12 张表，名字对不上就整包丢弃（不入库、不改动任何数据），
 // 避免把「少一张关系表」的半套数据写进库，事后很难发现。
 //
 // 表名匹配用的是文件名里的关键词（业务方导出时会带产业链前缀与日期后缀，
@@ -42,6 +42,20 @@ export const ATLAS_ZIP_TABLES = [
     kind: '科技认证表',
     pattern: /认证/,
     hint: '企业名称 / 认证名称 / 认证级别',
+  },
+  {
+    key: 'techRating',
+    label: '科技型企业评级',
+    kind: '科技型企业评级表',
+    pattern: /科技型企业|评级/,
+    hint: '企业名称 / 科技型企业“1+N”综合评级 / 综合评分',
+  },
+  {
+    key: 'inclusiveLimit',
+    label: '普惠授信额度',
+    kind: '普惠授信额度表',
+    pattern: /普惠|授信/,
+    hint: '企业名称 / 统一社会信用代码 / 普惠主动授信（万）',
   },
   {
     key: 'exhibitions',
@@ -237,7 +251,9 @@ export function validateZipTables(entries) {
   const problems = [];
   if (missing.length) problems.push(`缺少 ${missing.length} 张表：${missing.join('、')}`);
   if (unknown.length)
-    problems.push(`这 ${unknown.length} 个文件名不属于约定的 10 张表：${unknown.join('、')}`);
+    problems.push(
+      `这 ${unknown.length} 个文件名不属于约定的 ${ATLAS_ZIP_TABLE_COUNT} 张表：${unknown.join('、')}`,
+    );
   if (duplicates.length) problems.push(`同一类表出现多份：${duplicates.join('、')}`);
 
   return {

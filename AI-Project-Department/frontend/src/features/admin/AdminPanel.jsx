@@ -96,7 +96,7 @@ const P_MERGE_END = 90;
 const P_UPLOAD_END = 97;
 
 /**
- * 解析数据包：读目录 → 校验 10 张表名 → 逐张解压 → 逐张解析。
+ * 解析数据包：读目录 → 校验 12 张表名 → 逐张解压 → 逐张解析。
  * 表名不对直接抛错（压缩包不会被上传，库里数据一点不动）。
  */
 async function parseAtlasZip(buffer, industry, onStage = () => {}) {
@@ -115,7 +115,7 @@ async function parseAtlasZip(buffer, industry, onStage = () => {}) {
     tablesTotal: check.tableCount,
   });
 
-  // 解压：10 张表合计几十 MB，实测 <1 秒；进度按张数推进。
+  // 解压：12 张表合计几十 MB，实测 <1 秒；进度按张数推进。
   const uploads = [];
   for (let index = 0; index < check.tables.length; index += 1) {
     const table = check.tables[index];
@@ -175,7 +175,7 @@ async function parseAtlasZip(buffer, industry, onStage = () => {}) {
   }
   onStage({
     percent: P_PARSE_END,
-    stage: `10 张表解析完成`,
+    stage: `${ATLAS_ZIP_TABLE_COUNT} 张表解析完成`,
     tablesDone: uploads.length,
     tablesTotal: uploads.length,
   });
@@ -359,7 +359,9 @@ export default function AdminPanel({
     if (fileRef.current) fileRef.current.value = '';
     if (!file) return;
     if (!/\.zip$/i.test(file.name)) {
-      setError('请上传 .zip 格式的产业图谱数据包（10 张 Excel 表打成一个压缩包）。');
+      setError(
+        `请上传 .zip 格式的产业图谱数据包（${ATLAS_ZIP_TABLE_COUNT} 张 Excel 表打成一个压缩包）。`,
+      );
       return;
     }
     setBusy(true);
@@ -394,7 +396,13 @@ export default function AdminPanel({
           biddingEvents: result.data?.biddingEvents || [],
           bondEvents: result.data?.bondEvents || [],
           marketingRecords: result.data?.marketingRecords || [],
+          // 骨架表的二级 / 三级环节顺序与「普惠授信额度 / 科技型企业评级」两张表
+          // 也必须带进合并，否则合并后这两类数据直接变空（图谱按行序排、评级与额度全「—」）。
           chainOrder: result.data?.chainOrder || [],
+          chainSectors: result.data?.chainSectors || {},
+          chainTertiary: result.data?.chainTertiary || {},
+          inclusiveLimits: result.data?.inclusiveLimits || [],
+          techRatings: result.data?.techRatings || [],
           recognized: result.recognized || [],
         },
         enriched: attachTopShareholders(result.data),
@@ -510,7 +518,7 @@ export default function AdminPanel({
       const emptyLine = summary.companies ? '' : '数据包里没有企业信息表数据，地图暂无企业点位。';
       applyStage({ status: 'done', percent: 100, stage: '导入完成' });
       setMessage(
-        `导入成功：10 张表已校验并解析，本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
+        `导入成功：${ATLAS_ZIP_TABLE_COUNT} 张表已校验并解析，本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
           summary.capital ? ` / ${summary.capital} 条资本市场波动` : ''
         }${summary.projects ? ` / ${summary.projects} 个重大项目` : ''}${
           summary.bidding ? ` / ${summary.bidding} 条招投标` : ''
@@ -796,7 +804,8 @@ export default function AdminPanel({
                 <span>
                   一个压缩包里必须正好是约定的 {tableCount} 张表：{tableLabels}
                   （文件名可带产业链前缀与日期后缀）。表名对不上会立即停止解析并丢弃压缩包，
-                  原有数据不受影响；校验通过后按 10 张表解析并整包覆盖该产业链的旧数据。
+                  原有数据不受影响；校验通过后按 {ATLAS_ZIP_TABLE_COUNT} 张表
+                  解析并整包覆盖该产业链的旧数据。
                 </span>
               </label>
             </div>
