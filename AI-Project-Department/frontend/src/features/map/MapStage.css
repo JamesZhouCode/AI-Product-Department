@@ -402,6 +402,25 @@
   color: #aa4138;
 }
 
+/* 加载失败提示条右侧的手动重试：失败已自动重试过两次，这里给用户兜底入口。
+   提示条本身 pointer-events:none（不挡地图拖拽），按钮要单独恢复可点。 */
+.map-data-notice .map-data-retry {
+  flex: 0 0 auto;
+  pointer-events: auto;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid #d9a79f;
+  background: #fff;
+  color: #aa4138;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.map-data-notice .map-data-retry:hover {
+  background: #fdeeec;
+}
+
 .map-relation-callout {
   position: absolute;
   right: 18px;

@@ -1,59 +1,49 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-const START = 10;
-const HOLD = 92;
-const TICK = 150;
+const clamp = (value) => Math.max(0, Math.min(100, Number(value) || 0));
 
 /**
- * 加载进度：把布尔的 loading 折算成 0-100 的可见进度。
+ * 加载进度：由调用方按**真实阶段**合成的目标值（0-100）驱动，只负责显隐与解锁时机。
  *
- * - 出现延迟 delay 毫秒，避免「缓存命中、几十毫秒就回来」时闪一下遮罩；
- * - 加载中进度先快后慢地爬向 holdAt（默认 92%），不虚构 100%——
- *   请求没回来就不用假报完成；越接近上限推进越慢，长请求看起来也不会像卡死；
- * - loading 转 false 后立刻补到 100%，停留 finishMs 后淡出并复位。
+ * 为什么不再用「布尔 loading 折线爬升到 92%」：
+ * 进入产业链时数据往往在落地页期间就拉完了，布尔值瞬间为 false，进度条根本
+ * 没机会出现；现在按阶段权重算出 target，即使数据已就绪也会走完 0→100，
+ * 用户能确认「确实加载完了」。
  *
- * blocking：进度未到 100% 时为 true，调用方据此锁住页面按钮。
+ * 收起时机由进度条自己报告（dismiss）：首屏渲染会给主线程带来 1s 级的长任务，
+ * 靠固定时长收起会在补间还停在 80% 时就把遮罩卸掉，用户根本看不到 100%。
+ * 这里只保留一个 3s 兜底，防止组件一直不报告把界面锁死。
+ *
+ * - target 到 100 才解锁（blocking）：阶段没齐不会虚报完成。
+ * - target 可以回落（换产业重新进入加载），进度条跟着重走，不假装还在前进。
+ * - resetKey 变化（换产业 / 重新上传数据）时本轮计时归零。
  */
-export function useDataProgress(
-  loading,
-  { delay = 120, tick = TICK, holdAt = HOLD, finishMs = 320 } = {},
-) {
+export function useDataProgress(target, { resetKey = '', fallbackMs = 3000 } = {}) {
+  const goal = clamp(target);
   const [visible, setVisible] = useState(false);
-  const [progress, setProgress] = useState(0);
-  const loadingRef = useRef(loading);
-  loadingRef.current = loading;
+  const shownAtRef = useRef(0);
 
   useEffect(() => {
-    if (!loading) return undefined;
-    let interval = null;
-    const timer = setTimeout(() => {
-      setVisible(true);
-      // 上一轮若已淡出复位到 0，重新从起点开始；中途断线重连则接着走。
-      setProgress((prev) => (prev > 0 && prev < 100 ? prev : START));
-      interval = setInterval(() => {
-        if (!loadingRef.current) return;
-        setProgress((prev) => {
-          if (prev >= holdAt) return prev;
-          const step = Math.max(0.7, (holdAt - prev) * 0.08);
-          return Math.min(holdAt, prev + step);
-        });
-      }, tick);
-    }, delay);
-    return () => {
-      clearTimeout(timer);
-      if (interval) clearInterval(interval);
-    };
-  }, [loading, delay, tick, holdAt]);
+    shownAtRef.current = 0;
+  }, [resetKey]);
 
   useEffect(() => {
-    if (loading || !visible) return undefined;
-    setProgress(100);
-    const timer = setTimeout(() => {
-      setVisible(false);
-      setProgress(0);
-    }, finishMs);
+    if (goal <= 0) return;
+    setVisible(true);
+    if (!shownAtRef.current) shownAtRef.current = Date.now();
+  }, [goal, resetKey]);
+
+  const dismiss = useCallback(() => {
+    setVisible(false);
+    shownAtRef.current = 0;
+  }, []);
+
+  // 兜底：目标已到 100 但进度条迟迟没报告完成（异常 / 组件未挂），强制收起。
+  useEffect(() => {
+    if (!visible || goal < 100) return undefined;
+    const timer = setTimeout(dismiss, fallbackMs);
     return () => clearTimeout(timer);
-  }, [loading, visible, finishMs]);
+  }, [visible, goal, dismiss, fallbackMs]);
 
-  return { visible, progress, blocking: visible && progress < 100 };
+  return { blocking: visible && goal < 100, dismiss, target: goal, visible };
 }
