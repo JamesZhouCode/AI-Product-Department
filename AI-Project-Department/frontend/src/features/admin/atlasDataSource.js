@@ -689,6 +689,9 @@ const MARKETING_ALIASES = {
     '结算产品类型',
   ],
   settlementLevel: ['重点产品结算级别', '重点产品结算等级', '结算级别', '结算等级', '结算产品级别'],
+  // 营销日志：表里唯一的自由文本列（如「2022 年 7 月拜访，10 月开户，2023 年贷款」），
+  // 详情卡「营销状态」区块原样展示，不做结构化拆分。
+  log: ['营销日志', '营销记录', '营销过程', '营销过程记录', '营销情况', '营销日志/记录'],
 };
 
 // 普惠授信额度表（企业名称 / 统一社会信用代码 / 普惠主动授信（万））：
@@ -1739,6 +1742,17 @@ function normalizeMarketingLevel(value) {
   return text.slice(0, 12);
 }
 
+/** 营销日志：表里唯一的长文本列，保留换行（一行一条日志），去掉占位符。 */
+function normalizeMarketingLog(value) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!text) return '';
+  // 「无 / 暂无 / - / / 」这类占位写法按空处理，避免详情卡出现一行「无」。
+  if (/^(无|暂无|没有|空|[-—/／\\]+|n\/a)$/i.test(text)) return '';
+  return text.slice(0, 2000);
+}
+
 function parseMarketingRows(rows, sheetName = '') {
   const headerIndex = findHeaderRow(rows, MARKETING_ALIASES);
   if (headerIndex < 0) return [];
@@ -1763,6 +1777,7 @@ function parseMarketingRows(rows, sheetName = '') {
       feeLevel: normalizeMarketingLevel(cellValue(row, columns.feeLevel)),
       settlement: isSettlementYes(cellValue(row, columns.settlement)),
       settlementLevel: normalizeMarketingLevel(cellValue(row, columns.settlementLevel)),
+      log: normalizeMarketingLog(cellValue(row, columns.log)),
     };
     // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
     const key = marketingRecordKey(record);

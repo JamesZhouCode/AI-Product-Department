@@ -370,6 +370,8 @@ class AtlasStoreTest(unittest.TestCase):
                         "loanLevel": "",
                         "fee": True,
                         "feeLevel": "D",
+                        # 营销日志：自由文本，原样挂到 company.marketing.log
+                        "log": "2022年7月首次拜访，10月开户",
                     },
                     {
                         "name": "链外公司",
@@ -404,6 +406,9 @@ class AtlasStoreTest(unittest.TestCase):
         )
         self.assertEqual(target["marketing"]["depositLevel"], "C")
         self.assertEqual(target["marketing"]["feeLevel"], "D")
+        self.assertEqual(
+            target["marketing"]["log"], "2022年7月首次拜访，10月开户", "营销日志随状态透传"
+        )
         other = [c for c in data["companies"] if c["name"] == "乙公司"][0]
         self.assertNotIn("marketing", other, "表里没有的企业不挂营销状态")
         self.assertEqual(

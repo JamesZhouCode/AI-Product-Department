@@ -2,7 +2,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as XLSX from 'xlsx';
-import { buildMarketingState } from '../src/features/marketing/marketingModel.js';
+import {
+  buildMarketingState,
+  marketingProfileFromState,
+} from '../src/features/marketing/marketingModel.js';
 import {
   ADMIN_PASSWORD,
   applyCompanyDetails,
@@ -1580,6 +1583,104 @@ test('企业营销信息表：补上「有重点产品结算」列后自动解�
   const states = parsed.data.marketingRecords.map((record) => buildMarketingState(record));
   assert.equal(states[0].status, 'settlement');
   assert.equal(states[2].status, 'fee');
+});
+
+test('企业营销信息表：「营销日志」挂到企业对象，占位符按空、随本地缓存保留', () => {
+  installMockStorage();
+  const companyBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '一级环节', '二级环节', '省', '市', '上市标识', '关键技术'],
+      [
+        '甲公司',
+        '91310000AAAA1111X',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '',
+      ],
+      [
+        '乙公司',
+        '91310000BBBB2222Y',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '',
+      ],
+    ]),
+    '企业信息表',
+  );
+  const marketingBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    marketingBook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '营销中',
+        '已开户',
+        '有存款',
+        '有贷款',
+        '重点结算产品类型',
+        '营销日志',
+      ],
+      // Excel 单元格内换行 → 详情卡按多行展示
+      [
+        '甲公司',
+        '91310000AAAA1111X',
+        '是',
+        '是',
+        '是',
+        '是',
+        '云跨行',
+        '2022年7月首次拜访\n2022年10月开户',
+      ],
+      // 「无」是占位符，按空处理，避免详情卡出现一行「无」
+      ['乙公司', '91310000BBBB2222Y', '是', '否', '否', '否', '无', '无'],
+    ]),
+    '营销信息',
+  );
+  const companyPart = parseAtlasUploads(
+    [
+      {
+        name: '企业信息表.xlsx',
+        buffer: XLSX.write(companyBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  const marketingPart = parseAtlasUploads(
+    [
+      {
+        name: '企业营销信息表.xlsx',
+        buffer: XLSX.write(marketingBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  const merged = mergeAtlasPayloads([companyPart, marketingPart], '算力产业', [
+    '企业信息表.xlsx',
+    '企业营销信息表.xlsx',
+  ]);
+  const byName = new Map(merged.companies.map((company) => [company.name, company]));
+  assert.equal(byName.get('甲公司').marketing.log, '2022年7月首次拜访\n2022年10月开户');
+  assert.equal(byName.get('乙公司').marketing.log, '');
+  // 详情卡直接读 profile.log（一段原文，不再拆成事件）
+  assert.equal(
+    marketingProfileFromState(byName.get('甲公司').marketing).log,
+    '2022年7月首次拜访\n2022年10月开户',
+  );
+  // 营销状态随企业对象进本地缓存（m 字段），刷新后日志仍在
+  saveAtlasOverride('算力产业', { fileName: '算力_营销信息表.xlsx', data: merged.data });
+  const restored = readAtlasOverride('算力产业');
+  assert.equal(restored.data.companies[0].marketing.log, '2022年7月首次拜访\n2022年10月开户');
 });
 
 test('企业资质列：7 个「（是/否）」列解析为 company.qualifications', () => {

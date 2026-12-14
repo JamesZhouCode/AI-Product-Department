@@ -420,6 +420,9 @@ def marketing_state_from_record(record: dict) -> dict:
         "loanLevel": str(record.get("loanLevel") or ""),
         "feeLevel": str(record.get("feeLevel") or ""),
         "settlementLevel": str(record.get("settlementLevel") or ""),
+        # 营销日志：企业营销信息表的自由文本，详情卡「营销状态」区块原样展示；
+        # 旧表没有该列时为空串。
+        "log": str(record.get("log") or "").strip(),
         "source": "企业营销信息表",
     }
 
