@@ -72,6 +72,7 @@ agent/data/fr_rev.log
 frontend/outputs/*.png
 frontend/outputs/*.mjs
 outputs/marketing-shots/
+frontend/outputs/marketing-shots/
 frontend/*.tmp.xml
 frontend/.t.log
 frontend/_tmp_*
