@@ -2917,8 +2917,9 @@
   white-space: nowrap;
 }
 
-/* 科技型企业“1+N”综合评级：列名较长，单元格居中、不折行，评级字母加粗 */
-.credit-table .credit-tech-col {
+/* 科技型企业“1+N”综合评级 / 综合评分 / 主动授信：三列都是单值短字段，表头与单元格统一居中，
+   避免「—」贴着列边、和右侧数字列挤在一起（这三列仍保留 .num 的等宽数字特性）。 */
+.credit-table .credit-center-col {
   text-align: center;
   white-space: nowrap;
 }

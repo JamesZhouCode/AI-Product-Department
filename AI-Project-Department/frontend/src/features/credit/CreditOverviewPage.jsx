@@ -411,9 +411,9 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th>地区</th>
                   <th>上市</th>
                   <th className="num">七维得分</th>
-                  <th className="credit-tech-col">科技型企业“1+N”综合评级</th>
-                  <th className="num">科技型企业“1+N”综合评分</th>
-                  <th className="num">主动授信</th>
+                  <th className="credit-center-col">科技型企业“1+N”综合评级</th>
+                  <th className="num credit-center-col">科技型企业“1+N”综合评分</th>
+                  <th className="num credit-center-col">主动授信</th>
                   <th>参考分层</th>
                   <th>数据完整度</th>
                 </tr>
@@ -436,21 +436,21 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                         <b className="tier-score">{evaluation.score}</b>
                       )}
                     </td>
-                    <td className="credit-tech-col">
+                    <td className="credit-center-col">
                       {evaluation.techRating ? (
                         <span className="credit-tech-rating">{evaluation.techRating}</span>
                       ) : (
                         '—'
                       )}
                     </td>
-                    <td className="num">
+                    <td className="num credit-center-col">
                       {evaluation.techRatingScore == null ? (
                         '—'
                       ) : (
                         <b className="tier-score">{evaluation.techRatingScore}</b>
                       )}
                     </td>
-                    <td className="num">
+                    <td className="num credit-center-col">
                       {evaluation.inclusiveLimit == null ? (
                         '—'
                       ) : (
