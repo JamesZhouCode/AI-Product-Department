@@ -394,10 +394,10 @@ test('营销契机：发行债券（债券信息表）单独成项，并计入�
   assert.equal(hasMarketingOpportunity(withBond), true);
   // 同组并集：勾了「招投标 + 发行债券」，命中任一即可。
   assert.equal(
-    mapTagMatches(
-      { biddingEvents: [], bondEvents: [{ id: 'bnd-2' }] },
-      ['tag-opportunity-bidding', 'tag-opportunity-bond'],
-    ),
+    mapTagMatches({ biddingEvents: [], bondEvents: [{ id: 'bnd-2' }] }, [
+      'tag-opportunity-bidding',
+      'tag-opportunity-bond',
+    ]),
     true,
   );
 });
