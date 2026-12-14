@@ -541,6 +541,9 @@ const COLUMN_ALIASES = {
     'profile',
   ],
   mainBusiness: ['主要业务', '主营业务', '主营描述', 'mainbusiness', 'business'],
+  // 关键技术：企业信息表里是「技术方向」类的短字段（如「交换机/光传输」「AI服务器/服务器」），
+  // 与主营业务分开陈列，便于营销时先看技术标签再读主营描述。
+  keyTechnology: ['关键技术', '核心技术', '技术方向', '主营技术', 'keytechnology', 'keytech'],
   actualController: ['实际控制人', '实控人', '控制人', 'controller'],
   executives: ['高管任职/主要人员', '高管任职', '主要人员', '高管情况', '高管', 'executives'],
   // 分层分类的七维分数与总分：以业务上传表为唯一口径，页面不再重算。
@@ -772,6 +775,9 @@ const MARKETING_TRUE_VALUES = new Set([
 export const COMPANY_DETAIL_FIELDS = [
   'companyProfile',
   'mainBusiness',
+  // 关键技术是短字段，但与企业简介 / 主营业务同属详情卡展示内容，走同一份归档口径，
+  // 避免只保存在 localStorage 的企业对象里、刷新后被裁掉。
+  'keyTechnology',
   'actualController',
   'executives',
   // 地图点位与地址一并归档，便于早期上传数据从原件补回坐标。
@@ -3062,6 +3068,7 @@ export function buildDataSourceWorkbook(data, industryLabel = '产业') {
     '境内/境外': company.domestic || '',
     '公司概况/公司简介': company.companyProfile || '',
     主要业务: company.mainBusiness || '',
+    关键技术: company.keyTechnology || '',
     实际控制人: company.actualController || '',
     '高管任职/主要人员': company.executives || '',
     经纬度:

@@ -87,6 +87,58 @@ test('企业详情字段按真实表头解析，且不进入 localStorage 存档
   assert.equal(restored.data.companies[0].executives, undefined);
 });
 
+test('企业信息表的「关键技术」挂到企业对象，并按详情归档口径往返', () => {
+  installMockStorage();
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '一级环节',
+        '二级环节',
+        '省',
+        '市',
+        '上市标识',
+        '关键技术',
+        '主要业务',
+      ],
+      [
+        '示例算力有限公司',
+        '91310000MA1K35Q29K',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '交换机/光传输',
+        '交换机研发与销售',
+      ],
+    ]),
+    '企业信息表',
+  );
+  const buffer = workbookToArrayBuffer(workbook);
+  const { data } = parseAtlasUploads([{ name: '算力_企业信息表.xlsx', buffer }], '算力产业');
+  const company = data.companies[0];
+  assert.equal(company.keyTechnology, '交换机/光传输');
+  assert.equal(company.mainBusiness, '交换机研发与销售');
+
+  // 与公司简介 / 主营业务同口径：不进 localStorage 存档，靠详情归档补回。
+  saveAtlasOverride('算力产业', { fileName: '算力_企业信息表.xlsx', data });
+  assert.equal(readAtlasOverride('算力产业').data.companies[0].keyTechnology, undefined);
+  const merged = applyCompanyDetails(data, {
+    [company.id]: { keyTechnology: '交换机/光传输' },
+  });
+  assert.equal(merged.companies[0].keyTechnology, '交换机/光传输');
+
+  // 回导出 Excel 时保留该列，导出件仍可再次上传。
+  const exported = buildDataSourceWorkbook(data, '算力产业');
+  const sheet = exported.Sheets[exported.SheetNames[0]];
+  const headers = XLSX.utils.sheet_to_json(sheet, { header: 1 })[0];
+  assert.ok(headers.includes('关键技术'));
+});
+
 test('Excel 经纬度解析为地图点位，并随存档保留', () => {
   installMockStorage();
   assert.deepEqual(parseCoordinateCell('102.6687,24.982409')?.lng, 102.6687);
