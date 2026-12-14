@@ -9,6 +9,8 @@ import './marketing.css';
 // 只读展示营销基本信息 + 阶段 + 营销日志：营销数据以《企业营销信息表》为唯一来源，
 // 页面内不再提供「新增营销记录」表单，避免两套口径打架。
 // 「未营销」是表里查不到该企业的底态，不作为标记展示 —— 阶段清单里已经全是「未达成」。
+// 「中收」同样不进详情卡：与地图图例、筛选下拉的口径保持一致，阶段清单只保留存款 / 贷款这类
+// 有金额级别的里程碑，避免一个常年「未达成」的灰胶囊占位（表里的「存在中收」仍照常解析、落库）。
 
 function formatDateTime(value) {
   if (!value) return '—';
@@ -21,10 +23,11 @@ export default function MarketingPanel({ profile }) {
   if (!profile) return null;
 
   const status = MARKETING_STATUSES[profile.status] || MARKETING_STATUSES.none;
-  // 未营销是底态，不展示标记（徽章 + 标题后缀都去掉），避免与「全是未达成」的阶段清单重复。
-  const showStatus = status.key !== 'none';
+  // 未营销是底态、中收不进详情卡，两者都不展示标记（徽章 + 标题后缀都去掉），
+  // 避免与「全是未达成」的阶段清单重复。
+  const showStatus = status.key !== 'none' && status.key !== 'fee';
   const events = profile.events || [];
-  const stages = MARKETING_STATUS_ORDER.filter((key) => key !== 'none');
+  const stages = MARKETING_STATUS_ORDER.filter((key) => key !== 'none' && key !== 'fee');
   const levels = profile.levels || {};
   const reachedStatuses = Array.isArray(profile.statuses) ? profile.statuses : [];
   // 阶段对应的级别（存款 / 贷款 / 中收才有级别，其他阶段不展示级别）。
