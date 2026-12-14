@@ -22,12 +22,36 @@
   left: 27px;
   top: 60px;
   width: 262px;
-  max-height: calc(100% - 120px);
+  /* 底部要给左下角图例让位：图例高度由 MapStage 实测后写到 --map-legend-h。
+     原先固定 -120px（等于只给图例留 60px），窗口一矮或界面一缩放，
+     图例就会压住「统计概览」卡片下半部分；现在按图例真实高度留白，
+     内容超高时由左栏自己滚动，两栏不会再叠在一起。 */
+  max-height: calc(100% - 60px - var(--map-legend-h, 132px) - 24px);
   padding: 14px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .left-rail::-webkit-scrollbar {
   display: none;
+}
+/* 内容超过可视高度（矮窗口 / 界面缩放）：临时出一条细滚动条。
+   不用渐隐遮内容——统计数字被糊掉会被读成「数据被截断」。
+   平时没有溢出时不出现滚动条，保持面板干净。 */
+.left-rail.is-scroll-cut {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(138, 161, 179, 0.5) transparent;
+  padding-right: 10px;
+}
+.left-rail.is-scroll-cut::-webkit-scrollbar {
+  display: block;
+  width: 6px;
+}
+.left-rail.is-scroll-cut::-webkit-scrollbar-thumb {
+  background: rgba(138, 161, 179, 0.5);
+  border-radius: 3px;
+}
+.left-rail.is-scroll-cut::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 @media (max-width: 1180px) {
