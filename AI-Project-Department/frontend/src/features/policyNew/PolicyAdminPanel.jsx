@@ -10,11 +10,6 @@ import {
 const POLL_INTERVAL_MS = 450;
 const PREVIEW_LIMIT = 20;
 
-const formatTime = (iso) => {
-  if (!iso) return '';
-  const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString('zh-CN', { hour12: false });
-};
 const formatSize = (bytes) => {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
@@ -45,7 +40,6 @@ export default function PolicyAdminPanel({ password = '', chain = '', industry =
   const fileRef = useRef(null);
   const pollRef = useRef(null);
   const mountedRef = useRef(true);
-  const notifyRef = useRef(() => {});
 
   useEffect(() => {
     mountedRef.current = true;
