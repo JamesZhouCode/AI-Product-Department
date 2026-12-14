@@ -59,8 +59,8 @@ test('下拉分组：企业资质 / 分层分类 / 营销契机，选项与顺�
     },
     { id: 'tier', label: '分层分类', options: ['行业龙头', '行业腰部', '行业长尾'] },
     // 重大项目已从「营销契机」独立出来，单独一组，排在分层分类与营销契机之间。
-    // 只列源表「项目类型」里真实存在的国家级 / 省级，不再造「分行上报」这类源表没有的档。
-    { id: 'project', label: '重大项目', options: ['国家级', '省级'] },
+    // 三档都按「项目类型」原文匹配；市级 / 企业级不单独成档。
+    { id: 'project', label: '重大项目', options: ['国家级', '省级', '分行上报'] },
     {
       id: 'opportunity',
       label: '营销契机',
@@ -69,7 +69,7 @@ test('下拉分组：企业资质 / 分层分类 / 营销契机，选项与顺�
     },
   ]);
   // 筛选标签定义 = 四个分组展开，供 mapTagMatches 使用。
-  assert.equal(MAP_FILTER_TAGS.length, 18);
+  assert.equal(MAP_FILTER_TAGS.length, 19);
 });
 
 test('企业资质：上市企业按「上市」列筛选，可与资质同组并集', () => {
@@ -214,7 +214,7 @@ test('营销契机：按资本事件类型 IPO / 并购重组 / 再融资 分别
   assert.equal(hasCapitalEventType({ capitalEvents: [] }, 'ipo'), false);
 });
 
-test('重大项目：只有国家级 / 省级两档，源表里的市级 / 企业级不单独成档', () => {
+test('重大项目：三档都按「项目类型」原文匹配，市级 / 企业级不单独成档', () => {
   const nationalProject = {
     id: 'p1',
     name: '示范项目公司',
@@ -224,10 +224,14 @@ test('重大项目：只有国家级 / 省级两档，源表里的市级 / 企�
     id: 'p2',
     projectEvents: [{ type: '省级', projectName: '省重点建设项目' }],
   };
-  // 市级 / 企业级 / 专项项目原文不构成可筛档位：既不进国家级、省级，也不再兜底成「分行上报」。
+  const branchProject = {
+    id: 'p3',
+    projectEvents: [{ type: '分行上报', projectName: '分行上报的储备项目' }],
+  };
+  // 市级 / 企业级原文不构成可筛档位：既不进国家级 / 省级，也不兜底进「分行上报」。
   const cityProject = { id: 'p4', projectEvents: [{ type: '市级' }] };
   const enterpriseProject = { id: 'p5', projectEvents: [{ type: '企业级' }] };
-  const noProject = { id: 'p6', projectEvents: [] };
+  const noProject = { id: 'p7', projectEvents: [] };
 
   assert.equal(mapTagMatches(nationalProject, ['tag-project-national']), true);
   assert.equal(mapTagMatches(provincialProject, ['tag-project-national']), false);
@@ -237,9 +241,13 @@ test('重大项目：只有国家级 / 省级两档，源表里的市级 / 企�
   assert.equal(mapTagMatches(enterpriseProject, ['tag-project-national']), false);
   assert.equal(mapTagMatches(noProject, ['tag-project-national']), false);
   assert.equal(mapTagMatches(noProject, ['tag-project-provincial']), false);
-  // 源表里没有的档（原「分行上报」）不再存在于筛选定义中。
-  assert.equal(MAP_TAG_BY_ID.has('tag-project-branch'), false);
+  // 「分行上报」是固定保留的一档：只认原文，没这个类型的企业匹配 0 家（选项置灰）。
+  assert.equal(MAP_TAG_BY_ID.has('tag-project-branch'), true);
+  assert.equal(mapTagMatches(branchProject, ['tag-project-branch']), true);
   assert.equal(mapTagMatches(cityProject, ['tag-project-branch']), false);
+  assert.equal(mapTagMatches(enterpriseProject, ['tag-project-branch']), false);
+  assert.equal(mapTagMatches(nationalProject, ['tag-project-branch']), false);
+  assert.equal(mapTagMatches(noProject, ['tag-project-branch']), false);
   // 同组多选取并集：国家级或省级。
   assert.equal(
     mapTagMatches(provincialProject, ['tag-project-national', 'tag-project-provincial']),

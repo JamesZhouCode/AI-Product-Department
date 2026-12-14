@@ -136,11 +136,14 @@ export function useMapWorkspace({
 
   // 顶部五个下拉筛选：选项计数直接由企业数据算出（不受当前筛选影响），
   // 为 0 的选项置灰、整组为 0 时该分组不展示。
-  // hideEmptyOptions 的组（重大项目）例外：原表里没有该类型就整条不出现，不留灰选项。
   const tagFilterGroups = useMemo(() => {
     const companies = data.companies || [];
-    return MAP_FILTER_GROUPS.map((group) => {
-      const options = group.tags.map((tag) => {
+    return MAP_FILTER_GROUPS.map((group) => ({
+      id: group.id,
+      label: group.label,
+      keepWhenEmpty: Boolean(group.keepWhenEmpty),
+      emptyHint: group.emptyHint || '',
+      options: group.tags.map((tag) => {
         const count = companies.filter((company) => tag.matcher(company)).length;
         return {
           id: tag.id,
@@ -149,15 +152,8 @@ export function useMapWorkspace({
           disabled: count === 0,
           hint: tag.hint,
         };
-      });
-      return {
-        id: group.id,
-        label: group.label,
-        keepWhenEmpty: Boolean(group.keepWhenEmpty),
-        emptyHint: group.emptyHint || '',
-        options: group.hideEmptyOptions ? options.filter((option) => option.count > 0) : options,
-      };
-    });
+      }),
+    }));
   }, [data.companies]);
 
   // 「营销进度」下拉：选项与计数来自营销状态表（营销中 / 已开户 / 有存款 / 有贷款）。

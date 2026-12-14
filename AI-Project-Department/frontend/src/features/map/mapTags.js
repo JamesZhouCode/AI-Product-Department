@@ -182,9 +182,9 @@ const OPPORTUNITY_TAG_OPTIONS = [
 
 // 重大项目：独立分组，与营销契机并列。数据来自「项目信息表」的「项目类型」列，
 // 与资本市场波动表不是同一份上传表，所以单独一个下拉、单独置灰提示。
-// 选项只按类型原文匹配，不再做二次归并：源表里只有国家级 / 省级 / 市级 / 企业级
-// 四种值，就只列国家级、省级两档 —— 「分行上报」这类源表里没有的名字不出现，
-// 市级、企业级也不单独成档（需要看时按企业详情里的项目事件原文）。
+// 三档都按类型原文匹配（国家级 / 省级 / 分行上报），不做二次归并：
+// 市级、企业级这类原文不单独成档；「分行上报」是固定保留的一档，当前项目表里
+// 还没有这个类型值时匹配 0 家，选项置灰（而不是消失）。
 function isNationalProject(company) {
   return (company?.projectEvents || []).some((event) =>
     String(event?.type || '').includes('国家级'),
@@ -193,6 +193,12 @@ function isNationalProject(company) {
 
 function isProvincialProject(company) {
   return (company?.projectEvents || []).some((event) => String(event?.type || '').includes('省级'));
+}
+
+function isBranchReportedProject(company) {
+  return (company?.projectEvents || []).some((event) =>
+    String(event?.type || '').includes('分行上报'),
+  );
 }
 
 const PROJECT_TAG_OPTIONS = [
@@ -207,6 +213,12 @@ const PROJECT_TAG_OPTIONS = [
     label: '省级',
     hint: '按项目信息表「项目类型」筛选省级项目',
     matcher: isProvincialProject,
+  },
+  {
+    id: 'tag-project-branch',
+    label: '分行上报',
+    hint: '按项目信息表「项目类型」筛选分行上报项目',
+    matcher: isBranchReportedProject,
   },
 ].map((tag) => ({ group: 'project', ...tag }));
 
@@ -235,12 +247,10 @@ export const MAP_FILTER_GROUPS = [
     label: '重大项目',
     tags: PROJECT_TAG_OPTIONS,
     // 项目来自项目信息表；没上传该表的产业也保留这个入口（置灰 + 提示），
-    // 各产业的筛选项数量保持一致。
+    // 各产业的筛选项数量保持一致。三档固定全列：某档当前 0 家时置灰，不隐藏，
+    // 这样各产业的下拉结构一致，也便于看出「表里还没有这个类型的项目」。
     keepWhenEmpty: true,
     emptyHint: '当前产业还没有上传「项目信息表」，上传后可按重大项目筛选',
-    // 原表里没有该项目类型的产业（如某产业的项目全是市级 / 企业级）不显示这一档，
-    // 而不是留一个「0 项」的灰选项 —— 选项必须对应源表里真实存在的类型值。
-    hideEmptyOptions: true,
   },
   {
     id: 'opportunity',
