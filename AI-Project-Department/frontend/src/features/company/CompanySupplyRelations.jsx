@@ -148,14 +148,16 @@ export default function CompanySupplyRelations({
                     )}
                   </>
                 ) : (
-                  <div className="muted">暂无{group.title}关系</div>
+                  // 企业关系表里不少企业只披露了一个方向（有客户无供应商、或有经销商无客户），
+                  // 这时不是「没有关系」，而是该方向的数据还在补充，因此不写「暂无」。
+                  <div className="muted">数据搜集中</div>
                 )}
               </section>
             );
           })}
         </div>
       ) : (
-        <div className="muted">暂无供销关系</div>
+        <div className="muted">数据搜集中</div>
       )}
     </section>
   );
