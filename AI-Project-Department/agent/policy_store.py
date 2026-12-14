@@ -51,7 +51,7 @@ CREATE TABLE IF NOT EXISTS policy_meta (
 JSON_FIELDS = (
     "id", "chain", "level", "issuer", "title", "docNo", "year",
     "nature", "usage", "brief", "points", "credit", "scenes",
-    "clauses", "pdf", "source", "regions", "timing",
+    "clauses", "pdf", "source", "regions", "timing", "city",
 )
 
 

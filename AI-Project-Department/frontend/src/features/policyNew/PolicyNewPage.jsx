@@ -17,6 +17,33 @@ const CHAIN_BY_INDUSTRY = {
 };
 const PAGE_SIZE = 10;
 
+// 1218 发布版：省市下拉按重点省市排名从上到下。
+// 各链重点省市依双维度（头部企业分布 + 政策支持力度）综合评估得出。
+const FOCUS_PROVINCES = {
+  '储能': ['广东', '浙江', '上海', '江苏'],
+  '算力': ['上海', '广东', '北京', '江苏'],
+  '集成电路': ['上海', '广东', '浙江', '江苏'],
+};
+
+// 地级市重点排名：依头部企业与产业集群分布，按链、按省列出重点城市。
+// 用于 03 组内城市下拉顺序，以及政策卡片的城市成组排序。
+const FOCUS_CITIES = {
+  '储能': {
+    '广东': ['深圳', '惠州', '东莞', '广州'],
+    '浙江': ['杭州', '宁波', '温州', '湖州'],
+    '江苏': ['常州', '盐城', '南京', '苏州'],
+  },
+  '算力': {
+    '广东': ['韶关', '深圳', '广州'],
+    '江苏': ['南京', '苏州', '无锡'],
+  },
+  '集成电路': {
+    '广东': ['深圳', '广州', '珠海', '东莞'],
+    '浙江': ['杭州', '宁波', '绍兴'],
+    '江苏': ['无锡', '苏州', '南京'],
+  },
+};
+
 // 组内排序：国家总纲（十五五纲要）置顶；02 层重点区域（长三角）置顶；其余按年份由新到旧；同年保持稳定。
 const FIVE_YEAR_PLAN = /国民经济和社会发展第十五个五年规划纲要/;
 // 02 层长三角重点区域政策置顶（集成电路 G60、算力创新联合体与枢纽批复），避免被年份挤后。
@@ -31,6 +58,55 @@ const byRecency = (a, b) => {
     if (aPin !== bPin) return bPin - aPin;
   }
   return (Number(b.year) || 0) - (Number(a.year) || 0);
+};
+
+// 02/03 层按重点省市排名成组：先取政策命中的最高重点省市排名，重点省市之间按排名，
+// 非重点省市排在重点之后并按主省市中文收敛，避免同一省市/区域的政策被年份打散。
+// 组内仍用 byRecency（十五五置顶 + 年份由新到旧）。
+const focusRankOf = (policy, focus) => {
+  let best = Number.MAX_SAFE_INTEGER;
+  (policy.regions || []).forEach((r) => {
+    const i = focus.indexOf(r);
+    if (i >= 0 && i < best) best = i;
+  });
+  return best;
+};
+const primaryRegionOf = (policy, focus) => {
+  const regs = policy.regions || [];
+  return regs.find((r) => focus.includes(r)) || regs[0] || '';
+};
+const byFocusThenRecency = (focus) => (a, b) => {
+  const ra = focusRankOf(a, focus), rb = focusRankOf(b, focus);
+  if (ra !== rb) return ra - rb;
+  if (ra === Number.MAX_SAFE_INTEGER) {
+    const pa = primaryRegionOf(a, focus), pb = primaryRegionOf(b, focus);
+    if (pa !== pb) return pa.localeCompare(pb, 'zh');
+  }
+  return byRecency(a, b);
+};
+
+const str = (v) => (v == null ? '' : String(v).trim());
+
+// 03 组专用：先按重点省市成组（省级政策），同组内地级市政策按重点城市排名排列。
+// 省级政策（无 city）优先于该省的地级市政策；地级市之间按 FOCUS_CITIES 排名，其余按中文。
+const byProvinceThenCity = (focus, cityMap) => (a, b) => {
+  const ra = focusRankOf(a, focus), rb = focusRankOf(b, focus);
+  if (ra !== rb) return ra - rb;
+  // 同一省内：省级政策（无 city）排在前面，地级市政策随后。
+  const ca = str(a.city), cb = str(b.city);
+  if (!ca && cb) return -1;
+  if (ca && !cb) return 1;
+  if (ca && cb) {
+    const provinces = a.regions || b.regions || [];
+    let ordered = [];
+    for (const pv of provinces) { const list = cityMap[pv]; if (list) { ordered = list; break; } }
+    const ia = ordered.indexOf(ca), ib = ordered.indexOf(cb);
+    const ka = ia < 0 ? Number.MAX_SAFE_INTEGER : ia;
+    const kb = ib < 0 ? Number.MAX_SAFE_INTEGER : ib;
+    if (ka !== kb) return ka - kb;
+    if (ka === Number.MAX_SAFE_INTEGER && ca !== cb) return ca.localeCompare(cb, 'zh');
+  }
+  return byRecency(a, b);
 };
 
 // 原文统一走后端接口（PDF 存于 policy.db），文件名中含中文与 / 由接口逐段处理。
@@ -48,7 +124,7 @@ function PolicyCard({ policy, onOpen }) {
           <b>{policy.title}</b>
           <span className="pn-pdf-flag">原文附件</span>
         </span>
-        <span className="pn-policy-meta">{policy.issuer} · {policy.docNo} · {policy.year}{(policy.regions || []).length ? ` · ${policy.regions.join('、')}` : ' · 全国适用'}</span>
+        <span className="pn-policy-meta">{policy.issuer} · {policy.docNo} · {policy.year}{(policy.regions || []).length ? ` · ${policy.regions.join('、')}` : ' · 全国适用'}{policy.city ? ` · ${policy.city}市` : ''}</span>
         <span className="pn-policy-brief">{policy.brief}</span>
         <span className="pn-policy-tags">
           <Chip tone="nature">{policy.nature}</Chip>
@@ -113,7 +189,7 @@ function DetailPanel({ policy, onClose }) {
 
 // 层级分组：组内超过一页时显示翻页器，仅换本组卡片，整页仍连续下滚。
 // 省市切换放在「03 省市落地配套」分组头部，只作用于这一组。
-function LevelGroup({ group, province, setProvince, provinceOptions }) {
+function LevelGroup({ group, province, city, setProvince, setCity, provinceOptions, cityOptions }) {
   const [page, setPage] = useState(1);
   const total = Math.max(1, Math.ceil(group.items.length / PAGE_SIZE));
   const current = Math.min(page, total);
@@ -131,12 +207,23 @@ function LevelGroup({ group, province, setProvince, provinceOptions }) {
             <span>落地省市</span>
             <select
               className="pn-level-region-select"
-              aria-label="落地省市"
+              aria-label="落地省份"
               value={province}
-              onChange={(e) => setProvince(e.target.value)}
+              onChange={(e) => { setProvince(e.target.value); setCity(''); }}
             >
               <option value="">全部省市</option>
               {provinceOptions.map((r) => <option value={r} key={r}>{r}</option>)}
+            </select>
+            <select
+              className="pn-level-region-select"
+              aria-label="落地地市"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              disabled={!province || !cityOptions.length}
+              title={province ? `${province} · 地级市` : '请先选择省份'}
+            >
+              <option value="">{province ? '全省（全部）' : '全部地市'}</option>
+              {cityOptions.map((c) => <option value={c} key={c}>{c}</option>)}
             </select>
           </div>
         )}
@@ -180,20 +267,44 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
   const provinceOptions = useMemo(() => {
     const set = new Set();
     chainPolicies.filter((p) => p.level === 3).forEach((p) => (p.regions || []).forEach((r) => set.add(r)));
-    return [...set].sort((a, b) => a.localeCompare(b, 'zh'));
-  }, [chainPolicies]);
+    // 统一口径：重点省市按评估排名从上到下，非重点省市按中文排在后面。
+    // 1218 精简版只有重点省市 → 全部按排名展示；全量版含其它省市 → 重点在前、其余在后，两版兼容。
+    const focus = FOCUS_PROVINCES[chain] || [];
+    const rank = (r) => { const i = focus.indexOf(r); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
+    return [...set].sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return a.localeCompare(b, 'zh');
+    });
+  }, [chainPolicies, chain]);
 
   const [level, setLevel] = useState('all');
   const [nature, setNature] = useState('');
   const [usage, setUsage] = useState('');
   const [province, setProvince] = useState('');
+  const [city, setCity] = useState('');
   const [keyword, setKeyword] = useState('');
+
+  // 省份选中后，地市下拉只列该省有政策的地级市，按重点城市排名排序。
+  const cityOptions = useMemo(() => {
+    if (!province) return [];
+    const set = new Set();
+    chainPolicies.filter((p) => p.level === 3 && p.city && (p.regions || []).includes(province))
+      .forEach((p) => set.add(p.city));
+    const focus = (FOCUS_CITIES[chain] || {})[province] || [];
+    const rank = (c) => { const i = focus.indexOf(c); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
+    return [...set].sort((a, b) => {
+      const ra = rank(a), rb = rank(b);
+      if (ra !== rb) return ra - rb;
+      return a.localeCompare(b, 'zh');
+    });
+  }, [chainPolicies, chain, province]);
   const [selected, setSelected] = useState(null);
   const pageRef = useRef(null);
 
   // 产业链切换：清掉旧链的筛选，回到列表顶部。
   useEffect(() => {
-    setLevel('all'); setNature(''); setUsage(''); setProvince('');
+    setLevel('all'); setNature(''); setUsage(''); setProvince(''); setCity('');
     setKeyword(''); setSelected(null);
     if (pageRef.current) pageRef.current.scrollTop = 0;
   }, [chain]);
@@ -208,17 +319,30 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
       if (usage && p.usage !== usage) return false;
       // 省市切换只收窄 03 省市落地配套；国家顶层、区域监管、金融工具不受影响。
       if (province && p.level === 3 && !(p.regions || []).includes(province)) return false;
-      if (kw && !`${p.title}${p.docNo}${p.issuer}${p.brief}`.includes(kw)) return false;
+      // 选了具体地级市：只保留该市的地级市政策；选省不选市 = 全省全部（含省级与各地市）。
+      if (province && city && p.level === 3 && str(p.city) !== city) return false;
+      if (kw && !`${p.title}${p.docNo}${p.issuer}${p.brief}${str(p.city)}`.includes(kw)) return false;
       return true;
     });
-  }, [chainPolicies, level, nature, usage, province, keyword]);
+  }, [chainPolicies, level, nature, usage, province, city, keyword]);
 
-  const grouped = LEVELS
-    .map((l) => ({ ...l, items: filtered.filter((p) => p.level === l.key).sort(byRecency), onOpen: setSelected }))
-    .filter((g) => g.items.length);
+  const grouped = useMemo(() => {
+    const focus = FOCUS_PROVINCES[chain] || [];
+    const cityMap = FOCUS_CITIES[chain] || {};
+    return LEVELS
+      .map((l) => {
+        // 02 区域监管细则按重点省市排名；03 省市落地配套按省排名 + 地级市重点排名；
+        // 01 国家层、04 金融层维持年份排序。
+        let sorter = byRecency;
+        if (l.key === 2) sorter = byFocusThenRecency(focus);
+        if (l.key === 3) sorter = byProvinceThenCity(focus, cityMap);
+        return { ...l, items: filtered.filter((p) => p.level === l.key).sort(sorter), onOpen: setSelected };
+      })
+      .filter((g) => g.items.length);
+  }, [filtered, chain]);
 
   const resetFilters = () => {
-    setLevel('all'); setNature(''); setUsage(''); setProvince(''); setKeyword('');
+    setLevel('all'); setNature(''); setUsage(''); setProvince(''); setCity(''); setKeyword('');
   };
   const changeFilter = (setter, value) => setter(value);
 
@@ -284,8 +408,11 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
                     key={g.key}
                     group={g}
                     province={province}
+                    city={city}
                     setProvince={setProvince}
+                    setCity={setCity}
                     provinceOptions={provinceOptions}
+                    cityOptions={cityOptions}
                   />
                 ))}
                 {!grouped.length && <p className="pn-empty">当前筛选条件下暂无匹配政策，请调整筛选条件。</p>}

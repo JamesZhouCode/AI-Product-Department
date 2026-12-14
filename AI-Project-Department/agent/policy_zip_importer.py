@@ -49,6 +49,7 @@ HEADER_MAP = {
     "授信用途": "usage",
     "时效状态": "timing",
     "属地省市": "regions",
+    "地级市": "city",
     "政策简要解读": "brief",
     "政策要点": "points",
     "授信提示": "credit",
@@ -364,6 +365,7 @@ class PolicyZipImportManager:
                 "clauses": str(rec.get("clauses") or "").strip(),
                 "source": str(rec.get("source") or "").strip(),
                 "regions": _split_list(rec.get("regions"), "、"),
+                "city": str(rec.get("city") or "").strip(),
                 "pdf": pdf_name,
             }
             if not item["pdf"]:

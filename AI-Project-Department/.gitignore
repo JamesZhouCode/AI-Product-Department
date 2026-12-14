@@ -58,6 +58,7 @@ frontend/.build-check/
 # ---- 2026-12-08 清理：生成物与中间件，勿提交 ----
 outputs/video/
 outputs/*.json
+outputs/地级市政策/
 frontend/outputs/*.json
 .workbuddy/tmp_pdf/
 agent/data/backups/
