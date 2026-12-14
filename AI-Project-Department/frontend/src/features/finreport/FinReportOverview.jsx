@@ -393,6 +393,7 @@ export default function FinReportOverview({
                   <div className="cl-seg-card-preview">
                     <span
                       className={`cl-seg-preview cl-truncate ${seg.listedCount > 0 ? '' : 'is-empty'}`}
+                      title={formatSegPreview(seg.previewNames, seg.listedCount)}
                     >
                       {formatSegPreview(seg.previewNames, seg.listedCount)}
                     </span>

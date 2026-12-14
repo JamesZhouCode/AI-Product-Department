@@ -2,8 +2,9 @@
 // - 企业按 id 去重：同一家企业可能因为多份上传表在列表里出现多次；
 // - 分层直接读企业信息表的「分层」列（leader / core / tail）；
 // - 营销阶段用 statusList 判定（一家企业可同时达成已开户 / 有存款 / 有贷款）；
-// - 「重大营销线索」= 重大项目 ∪ 招投标 ∪ 发行债券 ∪ IPO ∪ 并购重组 ∪ 再融资，
-//   六类来源按企业去重取并集（同一家企业命中多项只算一条线索）；
+// - 「重大营销线索」= 重大项目 + 招投标 + 发行债券 + IPO + 并购重组 + 再融资，
+//   六类来源家数直接相加（不按企业去重：同一家企业命中多项时分别计入各类来源，
+//   因此总数恒等于下方六个分项之和）；
 // - 「资本市场」= IPO + 并购重组 + 再融资 三类事件的家数之和（与营销契机下拉里的
 //   三个选项一一对应，所以这一格等于下拉里那三项相加；一家企业同时有两类事件会
 //   分别计入两类，因此它可能略大于「命中任一资本事件的企业数」opportunity）。
@@ -14,7 +15,7 @@ export const EMPTY_MAP_STATS = {
   head: 0,
   waist: 0,
   tail: 0,
-  // 重大营销线索：六类来源按企业去重后的并集家数
+  // 重大营销线索：六类来源家数之和（见 mapStatsSummary 末尾）
   leads: 0,
   project: 0,
   opportunity: 0,
@@ -67,9 +68,8 @@ export function mapStatsSummary(companies = [], statusListById = new Map()) {
     if (hasMerger) stats.merger += 1;
     if (hasRefinance) stats.refinance += 1;
     stats.capital += (hasIpo ? 1 : 0) + (hasMerger ? 1 : 0) + (hasRefinance ? 1 : 0);
-    // 线索 = 重大项目 ∪ 招投标 ∪ 发行债券 ∪ IPO ∪ 并购重组 ∪ 再融资，
-    // 按企业去重取并集：同一家企业命中多项只算一条线索。
-    if (hasProject || hasBid || hasBond || hasIpo || hasMerger || hasRefinance) stats.leads += 1;
   }
+  // 线索总数 = 六类来源家数直接相加（不去重）：卡片上六个分项相加即等于标题右侧总数。
+  stats.leads = stats.project + stats.bid + stats.bond + stats.ipo + stats.merger + stats.refinance;
   return stats;
 }

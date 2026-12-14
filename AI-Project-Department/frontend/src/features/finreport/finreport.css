@@ -1283,9 +1283,16 @@
 
 .cl-seg-card-preview {
   margin-top: 6px;
+  /* 让内部 span 有确定的可用宽度：预览是多家长名称拼成的一行，
+     span 若保持 inline，overflow/ellipsis 不生效，长名称会溢出卡片压到相邻卡片上。 */
+  display: flex;
+  min-width: 0;
 }
 
 .cl-seg-preview {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
   font-size: 10.5px;
   color: var(--cl-text-sec);
   font-weight: 500;
