@@ -2924,12 +2924,9 @@
   white-space: nowrap;
 }
 
+/* 评级字母只做加粗强调，不加底色块：表内一行一个字母，带底会像筛选项/状态标，
+   与「参考分层」那类真正需要底色的徽章混淆。 */
 .credit-tech-rating {
-  display: inline-block;
-  min-width: 18px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--surface-soft);
   color: var(--ink);
   font-weight: 600;
   font-size: 11.5px;
