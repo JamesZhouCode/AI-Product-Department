@@ -256,6 +256,31 @@ class AtlasServiceTest(unittest.TestCase):
         status, payload = self.json_request("PUT", "/api/atlas/file", None, {"Content-Type": "application/octet-stream"})
         self.assertEqual(status, 400)
 
+    def test_cors_headers_on_all_responses(self):
+        # 正常 JSON、404、以及 OPTIONS 预检响应都要带允许跨域的响应头。
+        for method, path in [("GET", "/api/health"), ("GET", "/api/unknown")]:
+            request = urllib.request.Request(self.base + path, method=method)
+            try:
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    header = response.headers.get("Access-Control-Allow-Origin")
+            except urllib.error.HTTPError as failure:
+                header = failure.headers.get("Access-Control-Allow-Origin")
+            self.assertEqual(header, "*", f"{method} {path} 缺少 Access-Control-Allow-Origin")
+        request = urllib.request.Request(
+            self.base + "/api/atlas/data?industry=storage&trim=1",
+            method="OPTIONS",
+            headers={
+                "Origin": "http://example.com",
+                "Access-Control-Request-Method": "GET",
+                "Access-Control-Request-Headers": "X-Atlas-Token",
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            self.assertEqual(response.status, 204)
+            self.assertEqual(response.headers.get("Access-Control-Allow-Origin"), "*")
+            self.assertIn("GET", response.headers.get("Access-Control-Allow-Methods", ""))
+            self.assertEqual(response.headers.get("Access-Control-Allow-Headers"), "X-Atlas-Token")
+
     def test_payload_validation(self):
         _, uploaded = self.json_request(
             "PUT", "/api/atlas/file?industry=ai&name=b.xlsx", None, {"Content-Type": "application/octet-stream"}

@@ -175,6 +175,29 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
 
     # ---- 基础工具 ---------------------------------------------------------
 
+    def end_headers(self):
+        # 所有响应（JSON、下载、静态资源、304/404/500、预检）统一允许跨域，
+        # 前端与后端分开部署时（如前端静态站点在另一域名/端口）可直接访问。
+        if not any(
+            b"access-control-allow-origin:" in line.lower()
+            for line in (getattr(self, "_headers_buffer", None) or [])
+        ):
+            self.send_header("Access-Control-Allow-Origin", "*")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        # 跨域预检：PUT/POST/DELETE 带 JSON 或 X-Atlas-Token 时浏览器先发 OPTIONS。
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS")
+        self.send_header(
+            "Access-Control-Allow-Headers",
+            self.headers.get("Access-Control-Request-Headers")
+            or "Content-Type, X-Atlas-Token",
+        )
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, fmt, *args):  # 精简日志：时间 + 请求行（避免 stdout 断管拖垮请求）
         try:
             sys.stdout.write("[%s] %s\n" % (utc_now(), fmt % args))
@@ -690,7 +713,6 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/pdf")
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "public, max-age=86400")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(content)
 
