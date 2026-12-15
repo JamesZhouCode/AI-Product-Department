@@ -47,6 +47,7 @@ from atlas_store import (  # noqa: E402
     normalize_group,
     utc_now,
 )
+from compat import safe_unlink  # noqa: E402
 from finreport_store import FinReportStore, normalize_chain_code  # noqa: E402
 from finreport_zip_importer import (  # noqa: E402
     FinReportZipImportManager,
@@ -783,7 +784,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 raise ValueError(f"上传连接中断（已接收 {written}/{length} 字节）")
             return tmp_path, written, hasher.hexdigest()
         except Exception:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             raise
 
     def _handle_policy_zip_replace(self, params):
@@ -806,10 +807,10 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             )
             return self._send_json(202, job)
         except RuntimeError as exc:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             return self._send_json(409, {"error": str(exc)})
         except ValueError as exc:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             return self._send_json(400, {"error": str(exc)})
 
     def _handle_policy_import_job(self, job_id):
@@ -949,7 +950,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 raise ValueError(f"上传连接中断（已接收 {written}/{length} 字节）")
             return tmp_path, written, hasher.hexdigest()
         except Exception:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             raise
 
     def _handle_finreport_zip_replace(self, params):

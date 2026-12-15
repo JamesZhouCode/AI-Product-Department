@@ -48,7 +48,7 @@ SAMPLE_V2_688385 = Path(
 class FinReportStoreTest(unittest.TestCase):
     def setUp(self):
         # Windows 下线程本地连接可能延迟释放，忽略临时目录清理失败
-        self.tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp = tempfile.TemporaryDirectory()
         self.db_path = Path(self.tmp.name) / "finreport.db"
         self.store = FinReportStore(self.db_path)
         self.store.upsert_chain(
@@ -73,7 +73,11 @@ class FinReportStoreTest(unittest.TestCase):
 
     def tearDown(self):
         self.store.close()
-        self.tmp.cleanup()
+        try:
+            self.tmp.cleanup()
+        except OSError:
+            # Windows 下线程本地连接可能延迟释放，清理失败不阻断用例
+            pass
 
     def _seed_sample_pool(self, n: int = 12) -> None:
         """造 n 户包含并列营收与 NULL 营收的测试样本，用于验证分页稳定性与游标。"""

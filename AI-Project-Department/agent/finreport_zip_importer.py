@@ -29,6 +29,7 @@ from finreport_atlas_sync import (
 )
 from finreport_parser import NotFinReportWorkbookError, parse_basic_workbook
 from finreport_store import FinReportStore, normalize_chain_code, utc_now
+from compat import safe_unlink
 
 CHAIN_SPECS_BY_CODE: dict[str, dict[str, Any]] = {
     spec["chain_code"]: spec for spec in CHAIN_SOURCE_SPECS
@@ -58,7 +59,7 @@ def cleanup_stale_temp_zips(finreport_store: FinReportStore | None = None) -> in
     removed = 0
     for item in tmp_dir.glob("finreport_*.zip"):
         try:
-            item.unlink(missing_ok=True)
+            safe_unlink(item)
             removed += 1
         except OSError:
             continue
@@ -292,16 +293,16 @@ class FinReportZipImportManager:
         tmp_file = Path(tmp_path)
         chain_code = normalize_chain_code(chain_raw)
         if chain_code not in CHAIN_SPECS_BY_CODE:
-            tmp_file.unlink(missing_ok=True)
+            safe_unlink(tmp_file)
             raise ValueError(f"当前产业链（{chain_raw or '未指定'}）暂不支持财报批量导入")
         if zip_size <= 0 or not tmp_file.exists():
-            tmp_file.unlink(missing_ok=True)
+            safe_unlink(tmp_file)
             raise ValueError("上传的 ZIP 文件为空")
         if zip_size > MAX_ZIP_UPLOAD_BYTES:
-            tmp_file.unlink(missing_ok=True)
+            safe_unlink(tmp_file)
             raise ValueError(f"ZIP 文件过大（上限 {MAX_ZIP_UPLOAD_BYTES // (1024 * 1024)} MB）")
         if not zipfile.is_zipfile(tmp_file):
-            tmp_file.unlink(missing_ok=True)
+            safe_unlink(tmp_file)
             raise ValueError("上传的文件不是有效的 ZIP 压缩包")
 
         spec = CHAIN_SPECS_BY_CODE[chain_code]
@@ -310,7 +311,7 @@ class FinReportZipImportManager:
         with self._lock:
             existing_id = self._active_by_chain.get(chain_code)
             if existing_id and self._jobs.get(existing_id, {}).get("status") == "running":
-                tmp_file.unlink(missing_ok=True)
+                safe_unlink(tmp_file)
                 raise RuntimeError(f"{spec['short_name']}产业链已有导入任务正在执行，请稍候完成后再试")
 
             job: dict[str, Any] = {
@@ -385,7 +386,7 @@ class FinReportZipImportManager:
             with os.fdopen(tmp_fd, "wb") as f:
                 f.write(zip_bytes)
         except Exception:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             raise
 
         return self.start_zip_replace_from_file(
@@ -638,7 +639,7 @@ class FinReportZipImportManager:
                 finishedAt=utc_now(),
             )
         finally:
-            tmp_path.unlink(missing_ok=True)
+            safe_unlink(tmp_path)
             with self._lock:
                 if self._active_by_chain.get(chain_code) == job_id:
                     self._active_by_chain.pop(chain_code, None)

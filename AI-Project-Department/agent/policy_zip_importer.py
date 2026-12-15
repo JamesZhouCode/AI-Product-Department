@@ -23,6 +23,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from compat import safe_unlink
 
 MAX_ZIP_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_POLICY_ROWS = 5000
@@ -262,7 +263,7 @@ class PolicyZipImportManager:
             self._update(job_id, status="error", phase="error", error=f"导入失败：{exc}", currentFile="", finishedAt=utc_now())
         finally:
             try:
-                tmp_path.unlink(missing_ok=True)
+                safe_unlink(tmp_path)
             except Exception:
                 pass
             with self._lock:
