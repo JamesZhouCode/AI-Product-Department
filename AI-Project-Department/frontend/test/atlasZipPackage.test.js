@@ -1,4 +1,4 @@
-// 产业图谱数据包（ZIP）单测：目录读取、12 张表名校验、条目解压。
+// 产业图谱数据包（ZIP）单测：目录读取、11 张表名校验、条目解压。
 // 用内存里现造的小压缩包验证边界，不依赖 G 盘上的真实数据包。
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -64,7 +64,7 @@ function buildZip(files) {
   return new Uint8Array(Buffer.concat([...locals, centralBytes, eocd]));
 }
 
-const TWELVE_TABLES = [
+const ELEVEN_TABLES = [
   '算力_产业链骨架_20261201.xlsx',
   '算力_企业信息表_20261201.xlsx',
   '算力_企业关系_20261213.xlsx',
@@ -74,7 +74,6 @@ const TWELVE_TABLES = [
   '算力_普惠授信额度_20261214.xlsx',
   '算力_展会信息_20261201.xlsx',
   '算力_招投标信息表_20261207.xlsx',
-  '算力_科技认证表_20261201.xlsx',
   '算力_资本市场波动_20261201.xlsx',
   '算力_项目信息表_20261201.xlsx',
 ];
@@ -82,19 +81,19 @@ const TWELVE_TABLES = [
 const packageEntries = (names) =>
   names.map((name) => ({ name: `算力_全量数据_20261213/${name}`, data: 'x' }));
 
-test('约定表清单正好 12 张，且标签不重复', () => {
-  assert.equal(ATLAS_ZIP_TABLE_COUNT, 12);
-  assert.equal(ATLAS_ZIP_TABLES.length, 12);
-  assert.equal(new Set(ATLAS_ZIP_TABLES.map((item) => item.label)).size, 12);
-  assert.equal(new Set(ATLAS_ZIP_TABLES.map((item) => item.key)).size, 12);
+test('约定表清单正好 11 张，且标签不重复', () => {
+  assert.equal(ATLAS_ZIP_TABLE_COUNT, 11);
+  assert.equal(ATLAS_ZIP_TABLES.length, 11);
+  assert.equal(new Set(ATLAS_ZIP_TABLES.map((item) => item.label)).size, 11);
+  assert.equal(new Set(ATLAS_ZIP_TABLES.map((item) => item.key)).size, 11);
 });
 
-test('12 张表齐全：校验通过，且按约定顺序给出（骨架先于企业、营销先于企业）', () => {
-  const entries = readZipEntries(buildZip(packageEntries(TWELVE_TABLES))).entries;
+test('11 张表齐全：校验通过，且按约定顺序给出（骨架先于企业、营销先于企业）', () => {
+  const entries = readZipEntries(buildZip(packageEntries(ELEVEN_TABLES))).entries;
   const check = validateZipTables(entries);
   assert.equal(check.ok, true);
   assert.deepEqual(check.problems, []);
-  assert.equal(check.tableCount, 12);
+  assert.equal(check.tableCount, 11);
   const labels = check.tables.map((item) => item.table.label);
   assert.equal(labels[0], '产业链骨架');
   assert.equal(labels[1], '企业营销信息表');
@@ -107,11 +106,11 @@ test('12 张表齐全：校验通过，且按约定顺序给出（骨架先于�
 });
 
 test('缺少一张表：校验失败并指名缺哪张，其他字段不受影响', () => {
-  const missing = TWELVE_TABLES.filter((name) => !name.includes('企业关系'));
+  const missing = ELEVEN_TABLES.filter((name) => !name.includes('企业关系'));
   const entries = readZipEntries(buildZip(packageEntries(missing))).entries;
   const check = validateZipTables(entries);
   assert.equal(check.ok, false);
-  assert.equal(check.tableCount, 11);
+  assert.equal(check.tableCount, 10);
   assert.ok(
     check.problems.some((text) => text.includes('缺少 1 张表：企业关系')),
     check.problems,
@@ -120,7 +119,7 @@ test('缺少一张表：校验失败并指名缺哪张，其他字段不受影�
 
 test('多一个不属于约定的 xlsx：校验失败（不会静默忽略）', () => {
   const entries = readZipEntries(
-    buildZip(packageEntries([...TWELVE_TABLES, '算力_季度汇报_20261201.xlsx'])),
+    buildZip(packageEntries([...ELEVEN_TABLES, '算力_季度汇报_20261201.xlsx'])),
   ).entries;
   const check = validateZipTables(entries);
   assert.equal(check.ok, false);
@@ -132,7 +131,7 @@ test('多一个不属于约定的 xlsx：校验失败（不会静默忽略）', 
 
 test('同一类表出现两份：校验失败并指出重复文件', () => {
   const entries = readZipEntries(
-    buildZip(packageEntries([...TWELVE_TABLES, '算力_债券信息表_20261209.xlsx'])),
+    buildZip(packageEntries([...ELEVEN_TABLES, '算力_债券信息表_20261209.xlsx'])),
   ).entries;
   const check = validateZipTables(entries);
   assert.equal(check.ok, false);
@@ -148,12 +147,12 @@ test('目录条目与系统伴随文件被忽略，不影响校验结果', () =>
       { name: '算力_全量数据_20261213/', data: '' },
       { name: '__MACOSX/算力_企业信息表_20261201.xlsx', data: 'junk' },
       { name: '算力_全量数据_20261213/.DS_Store', data: 'junk' },
-      ...packageEntries(TWELVE_TABLES),
+      ...packageEntries(ELEVEN_TABLES),
     ]),
   ).entries;
   const check = validateZipTables(entries);
   assert.equal(check.ok, true);
-  assert.equal(check.tableCount, 12);
+  assert.equal(check.tableCount, 11);
   assert.ok(check.ignored.length >= 2, '伴随文件应被列入 ignored');
 });
 

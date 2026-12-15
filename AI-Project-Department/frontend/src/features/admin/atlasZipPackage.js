@@ -1,7 +1,7 @@
 // 产业图谱数据包（ZIP）读取与表名校验。
 //
-// 上传口径从「一张张 Excel」改为「12 张表打成一个 ZIP」：解析前先校验包里
-// 是否正好是约定的 12 张表，名字对不上就整包丢弃（不入库、不改动任何数据），
+// 上传口径从「一张张 Excel」改为「11 张表打成一个 ZIP」：解析前先校验包里
+// 是否正好是约定的 11 张表，名字对不上就整包丢弃（不入库、不改动任何数据），
 // 避免把「少一张关系表」的半套数据写进库，事后很难发现。
 //
 // 表名匹配用的是文件名里的关键词（业务方导出时会带产业链前缀与日期后缀，
@@ -35,13 +35,6 @@ export const ATLAS_ZIP_TABLES = [
     kind: '债券信息表',
     pattern: /债券/,
     hint: '债券名称 / 发行人 / 受理日期',
-  },
-  {
-    key: 'certifications',
-    label: '科技认证表',
-    kind: '科技认证表',
-    pattern: /认证/,
-    hint: '企业名称 / 认证名称 / 认证级别',
   },
   {
     key: 'techRating',
@@ -136,7 +129,7 @@ const findEocd = (view) => {
 /**
  * 读取压缩包目录（不解析任何表内容）。
  * 返回 { entries: [{ name, size, compressedSize, method, offset }] }。
- * 只支持普通 ZIP（不支持 ZIP64 分卷 / 加密包）——10 张表远达不到 4 GB 上限。
+ * 只支持普通 ZIP（不支持 ZIP64 分卷 / 加密包）——11 张表远达不到 4 GB 上限。
  */
 export function readZipEntries(input) {
   const bytes = toBytes(input);

@@ -1758,6 +1758,53 @@ test('企业资质列：表头多括号 / 是（有效期）写法都能识别',
   assert.deepEqual(byName.get('乙企业').qualifications, { manufacturingChampion: true });
 });
 
+test('企业资质列：基础信息表新版「…标识」列也能解析为 company.qualifications', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '一级环节',
+        '二级环节',
+        '高新技术企业标识',
+        '科技型中小企业标识',
+        '专精特新小巨人企业标识',
+        '专精特新中小企业标识',
+        '国家技术创新示范企业标识',
+        '国家级制造业单项冠军企业标识',
+        '创新型中小企业标识',
+        '是否企业标识',
+      ],
+      [
+        '甲企业',
+        '91310000AAAA1111X',
+        '应用与运营',
+        '电网侧储能',
+        '是',
+        '否',
+        '是',
+        '否',
+        '否',
+        '否',
+        '是',
+        '否',
+      ],
+    ]),
+    '企业信息',
+  );
+  const { data } = parseAtlasUploads(
+    [{ name: '企业信息表.xlsx', buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }) }],
+    '储能产业',
+  );
+  assert.deepEqual(data.companies[0].qualifications, {
+    highTech: true,
+    littleGiant: true,
+    innovativeSme: true,
+  });
+});
+
 test('企业资质列：全部为否时不写 qualifications 字段（控制落库体积）', () => {
   const book = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(
