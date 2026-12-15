@@ -19,12 +19,9 @@ import { useMapWorkspace } from './features/map/useMapWorkspace';
 import { filterCompaniesByRegionScope } from './features/map/regionScopeFilter';
 import EcoPage from './features/eco/EcoPage';
 import useFollowedCompanies from './features/eco/useFollowedCompanies';
-import LandingHub from './features/landing/LandingHub';
 import './features/app/AppShell.css';
 
 function App() {
-  // 落地页（对公智能经营平台）→ 点击「产业驱动链」进入产业链工作台。
-  const [entered, setEntered] = useState(false);
   // 工作台分两帧挂载：先让加载遮罩单独上屏，再挂工作台。
   // 工作台首次渲染要处理 2000+ 企业 / 4 万条关系并初始化 MapLibre，实测主线程会
   // 连续阻塞 1.4s；若遮罩与工作台同一批提交，用户先看到的是白屏、进度条要等几秒
@@ -81,9 +78,9 @@ function App() {
   });
 
   // 进入工作台 / 换产业的首屏进度：按**真实阶段**合成目标值，全部就绪才到 100%。
-  // 落地页停留期间数据就已经开始加载，所以「进入」这一刻也要完整走一遍 0→100，
+  // 去掉落地页后页面直接进入工作台，首屏数据从 0 开始加载，走完整 0→100，
   // 让用户能确认「数据确实加载完了」，而不是进来就看见一屏空白或半截数据。
-  const bootKey = entered ? `${activeIndustry}|${atlasDataVersion}` : '';
+  const bootKey = `${activeIndustry}|${atlasDataVersion}`;
   const [paintedKey, setPaintedKey] = useState('');
   // 「首屏画完」：数据 / 详情 / 区划都就绪后再等两帧，确认 DOM 已经提交
   // （卡片、统计数字真的渲染出来了）。首屏落在「地图拓客」时还要等 MapLibre
@@ -108,19 +105,17 @@ function App() {
 
   // 阶段权重：目录 6 / 企业数据包 50 / 企业详情 16 / 行政区划 8 / 首屏绘制 20。
   // 合成规则与文案阈值放在 bootProgress.js（纯函数，有单测锁住，防止顺序走形）。
-  const bootTarget = !entered
-    ? 0
-    : bootTargetOf({
-        catalog: catalogReady,
-        data: dataSettled,
-        details: detailsSettled,
-        geo: geoSettled,
-        painted,
-      });
+  const bootTarget = bootTargetOf({
+    catalog: catalogReady,
+    data: dataSettled,
+    details: detailsSettled,
+    geo: geoSettled,
+    painted,
+  });
   // 阶段文案直接由目标值推导，保证与百分比严格同向。
-  const bootStage = entered ? bootStageLabel(bootTarget) : '';
+  const bootStage = bootStageLabel(bootTarget);
   // 还在等外部数据时才允许进度条慢速爬升（已就绪的阶段不再虚增）。
-  const booting = entered && bootTarget < 100;
+  const booting = bootTarget < 100;
   // 切产业加载遮罩：进度未满 100% 时锁住全部按钮（inert + 遮罩层吃点击）。
   const loadProgress = useDataProgress(bootTarget, { resetKey: bootKey });
 
@@ -130,10 +125,10 @@ function App() {
 
   // 遮罩先上屏一帧，再挂工作台（见 workspaceMounted 的注释）。
   useEffect(() => {
-    if (!entered || workspaceMounted) return undefined;
+    if (workspaceMounted) return undefined;
     const raf = requestAnimationFrame(() => startTransition(() => setWorkspaceMounted(true)));
     return () => cancelAnimationFrame(raf);
-  }, [entered, workspaceMounted]);
+  }, [workspaceMounted]);
 
   // 顶栏区域筛选：严格按企业数据的「省」字段过滤（管理员上传 Excel 的省列），
   // 只用于产业图谱卡片；地图仍走自身的 visibleCompanies 口径。
@@ -178,9 +173,6 @@ function App() {
     setWorkspace('atlas');
     if (tab) handleTabChange(tab);
   };
-
-  // 落地页：仅作 UI 演示，点击「产业驱动链」跳转百核千链工作台。
-  if (!entered) return <LandingHub onEnterIndustry={() => setEntered(true)} />;
 
   // 加载遮罩单独抽出来：工作台还没挂载时也要能渲染（否则遮罩会被首屏渲染阻塞）。
   const loadingBar = (
