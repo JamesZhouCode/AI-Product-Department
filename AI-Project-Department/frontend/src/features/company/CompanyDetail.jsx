@@ -347,7 +347,6 @@ export default function CompanyDetail({
   relationList = [],
   offChainRelations = [],
   shareholders = [],
-  mappedNames,
   marketingEnabled,
   marketingProfile,
   marketingRecords,
@@ -481,7 +480,6 @@ export default function CompanyDetail({
         entityName={entity.name}
         relations={relationList}
         offChainRelations={offChainRelations}
-        mappedNames={mappedNames}
         onSelectRelation={onSelectRelation}
       />
       <CompanyRelationsPanel entity={entity} />

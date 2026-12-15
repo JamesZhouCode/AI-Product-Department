@@ -12,7 +12,6 @@ export function useWorkspaceCompanyActions({
   filters,
   mapRef,
   marketing,
-  mappedNames,
   marketingRecords,
   setActiveOverlap,
   setActiveRelation,
@@ -108,7 +107,6 @@ export function useWorkspaceCompanyActions({
       relationList,
       // 链外供销对端（无坐标、不在链上企业清单）：信息卡里排在链上企业之后展示。
       offChainRelations: Array.isArray(offChainRelationList) ? offChainRelationList : [],
-      mappedNames,
       // 股东信息（最多 10 条大股东，按持股比例降序）：优先用归档预计算的 topShareholders，
       // 其次用数据层按原始关系建好的股东索引（含自然人 / 链外股东），最后兜底扫关系表。
       shareholders: entity
@@ -147,7 +145,6 @@ export function useWorkspaceCompanyActions({
       data.relations,
       data.shareholderIndex,
       deleteMarketingRecord,
-      mappedNames,
       marketing,
       marketingRecords,
       selectRelation,
