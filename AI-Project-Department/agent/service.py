@@ -14,6 +14,7 @@
 政策库（独立 policy.db）：
   GET    /api/policies?chain=             政策列表（按赛道），前端政策页数据源
   GET    /api/policies/stats              政策库统计
+  GET    /api/policies/focus              重点省市/城市排序配置（整包携带）
   GET    /api/policies/pdf?name=          下载政策原文 PDF（按文件名，同名去重）
   POST   /api/policies                    新增/更新一条政策（JSON，需 token）
   POST   /api/policies/batch              批量导入政策（JSON 数组，需 token）
@@ -259,6 +260,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_policy_list(params)
             if path == "/api/policies/stats":
                 return self._handle_policy_stats()
+            if path == "/api/policies/focus":
+                return self._handle_policy_focus()
             if path == "/api/policies/pdf":
                 return self._handle_policy_pdf_download(params)
             policy_job = _POLICY_JOB_RE.match(path)
@@ -659,6 +662,20 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._require_policy():
             return None
         return self._send_json(200, self.policy_store.stats())
+
+    def _handle_policy_focus(self):
+        """重点省市/城市排序配置。库里没有配置时返回 configured=false，前端用内置默认。"""
+        if not self._require_policy():
+            return None
+        import json as _json
+        raw = self.policy_store.get_meta("focus_config", "")
+        if not raw:
+            return self._send_json(200, {"configured": False, "config": None})
+        try:
+            config = _json.loads(raw)
+        except (ValueError, TypeError):
+            return self._send_json(200, {"configured": False, "config": None})
+        return self._send_json(200, {"configured": True, "config": config})
 
     def _handle_policy_pdf_download(self, params):
         if not self._require_policy():

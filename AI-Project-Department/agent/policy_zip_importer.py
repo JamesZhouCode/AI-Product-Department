@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import tempfile
@@ -220,6 +221,22 @@ class PolicyZipImportManager:
                     raw = zf.read(info)
                     pdfs[_basename(_decode_zip_member_name(info))] = raw
 
+                # 可选：重点省市/城市排序配置（focus.json）。有就解析，没有则不动库内配置。
+                # 格式：{"provinces": {"储能":[...], ...}, "cities": {"储能": {"广东":[...]}, ...}}
+                focus_config = None
+                focus_names = [_decode_zip_member_name(i) for i in entries
+                               if _decode_zip_member_name(i).lower().endswith("focus.json")]
+                if focus_names:
+                    self._update(job_id, phase="parsing", currentFile="正在读取重点省市配置…")
+                    try:
+                        raw_focus = zf.read(next(i for i in entries
+                                                 if _decode_zip_member_name(i) == focus_names[0]))
+                        parsed = json.loads(raw_focus.decode("utf-8-sig"))
+                        if isinstance(parsed, dict) and isinstance(parsed.get("provinces"), dict):
+                            focus_config = parsed
+                    except Exception:
+                        focus_config = None  # 配置损坏则忽略，不影响政策入库
+
                 # 解析台账
                 self._update(job_id, phase="parsing", currentFile="正在解析政策台账…")
                 ledger_name = ledgers[0]
@@ -252,6 +269,9 @@ class PolicyZipImportManager:
                 currentFile=f"正在整库替换写入 {len(policies)} 条政策…",
             )
             res = policy_store.replace_all(policies, final_pdfs)
+            # 整包携带 focus.json 时同步写入配置；没有则沿用库中原有配置（实现只换包不换代码）。
+            if focus_config is not None and hasattr(policy_store, "set_meta"):
+                policy_store.set_meta("focus_config", json.dumps(focus_config, ensure_ascii=False))
             self._update(
                 job_id, status="done", phase="done", succeeded=len(policies),
                 skipped=skipped, skippedFiles=skipped_files, errors=errors,

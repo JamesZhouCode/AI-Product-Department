@@ -2,7 +2,7 @@
 // 数据源：优先读后端 policy.db，后端不可用时回落到内置 policyNewData.js。
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { LEVELS, POLICIES as BUILTIN_POLICIES } from './policyNewData';
-import { fetchPolicies, policyPdfUrl } from './policyBackend';
+import { fetchPolicies, fetchFocusConfig, policyPdfUrl } from './policyBackend';
 import PdfViewer from './PdfViewer';
 import './policyNew.css';
 
@@ -17,17 +17,18 @@ const CHAIN_BY_INDUSTRY = {
 };
 const PAGE_SIZE = 10;
 
-// 1218 发布版：省市下拉按重点省市排名从上到下。
-// 各链重点省市依双维度（头部企业分布 + 政策支持力度）综合评估得出。
-const FOCUS_PROVINCES = {
-  '储能': ['广东', '浙江', '上海', '江苏'],
-  '算力': ['上海', '广东', '北京', '江苏'],
-  '集成电路': ['上海', '广东', '浙江', '江苏'],
+// 重点省市/城市排序：优先从后端配置读取（整包携带 focus.json，改口径只换包不改代码）；
+// 后端不可用或未配置时回落到下列内置默认，保证展示不受影响。
+// 各链重点省市依头部企业分布 + 政策支持力度 + 产业体系综合评估得出。
+const DEFAULT_FOCUS_PROVINCES = {
+  '储能': ['广东', '江苏', '浙江', '福建'],
+  '算力': ['广东', '北京', '江苏', '上海'],
+  '集成电路': ['上海', '北京', '广东', '江苏'],
 };
 
 // 地级市重点排名：依头部企业与产业集群分布，按链、按省列出重点城市。
 // 用于 03 组内城市下拉顺序，以及政策卡片的城市成组排序。
-const FOCUS_CITIES = {
+const DEFAULT_FOCUS_CITIES = {
   '储能': {
     '广东': ['深圳', '惠州', '东莞', '广州'],
     '浙江': ['杭州', '宁波', '温州', '湖州'],
@@ -88,7 +89,7 @@ const byFocusThenRecency = (focus) => (a, b) => {
 const str = (v) => (v == null ? '' : String(v).trim());
 
 // 03 组专用：先按重点省市成组（省级政策），同组内地级市政策按重点城市排名排列。
-// 省级政策（无 city）优先于该省的地级市政策；地级市之间按 FOCUS_CITIES 排名，其余按中文。
+// 省级政策（无 city）优先于该省的地级市政策；地级市之间按重点城市配置排名，其余按中文。
 const byProvinceThenCity = (focus, cityMap) => (a, b) => {
   const ra = focusRankOf(a, focus), rb = focusRankOf(b, focus);
   if (ra !== rb) return ra - rb;
@@ -247,12 +248,28 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
   // 政策数据：先用内置数据即时渲染，再由后端数据覆盖；后端失败保持内置数据。
   const [policies, setPolicies] = useState(BUILTIN_POLICIES);
   const [reloadKey, setReloadKey] = useState(0);
+  // 排序配置：先用内置默认，再由后端配置覆盖（整包携带 focus.json）。
+  const [focusProvinces, setFocusProvinces] = useState(DEFAULT_FOCUS_PROVINCES);
+  const [focusCities, setFocusCities] = useState(DEFAULT_FOCUS_CITIES);
 
   useEffect(() => {
     let alive = true;
     fetchPolicies()
       .then((rows) => { if (alive && Array.isArray(rows) && rows.length) setPolicies(rows); })
       .catch(() => { /* 后端不可用，保留内置数据 */ });
+    return () => { alive = false; };
+  }, [reloadKey]);
+
+  useEffect(() => {
+    let alive = true;
+    fetchFocusConfig()
+      .then((res) => {
+        if (!alive || !res || !res.configured || !res.config) return;
+        const cfg = res.config;
+        if (cfg.provinces && typeof cfg.provinces === 'object') setFocusProvinces(cfg.provinces);
+        if (cfg.cities && typeof cfg.cities === 'object') setFocusCities(cfg.cities);
+      })
+      .catch(() => { /* 后端不可用，保留内置排序 */ });
     return () => { alive = false; };
   }, [reloadKey]);
 
@@ -269,14 +286,14 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
     chainPolicies.filter((p) => p.level === 3).forEach((p) => (p.regions || []).forEach((r) => set.add(r)));
     // 统一口径：重点省市按评估排名从上到下，非重点省市按中文排在后面。
     // 1218 精简版只有重点省市 → 全部按排名展示；全量版含其它省市 → 重点在前、其余在后，两版兼容。
-    const focus = FOCUS_PROVINCES[chain] || [];
+    const focus = focusProvinces[chain] || [];
     const rank = (r) => { const i = focus.indexOf(r); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
     return [...set].sort((a, b) => {
       const ra = rank(a), rb = rank(b);
       if (ra !== rb) return ra - rb;
       return a.localeCompare(b, 'zh');
     });
-  }, [chainPolicies, chain]);
+  }, [chainPolicies, chain, focusProvinces]);
 
   const [level, setLevel] = useState('all');
   const [nature, setNature] = useState('');
@@ -291,14 +308,14 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
     const set = new Set();
     chainPolicies.filter((p) => p.level === 3 && p.city && (p.regions || []).includes(province))
       .forEach((p) => set.add(p.city));
-    const focus = (FOCUS_CITIES[chain] || {})[province] || [];
+    const focus = (focusCities[chain] || {})[province] || [];
     const rank = (c) => { const i = focus.indexOf(c); return i < 0 ? Number.MAX_SAFE_INTEGER : i; };
     return [...set].sort((a, b) => {
       const ra = rank(a), rb = rank(b);
       if (ra !== rb) return ra - rb;
       return a.localeCompare(b, 'zh');
     });
-  }, [chainPolicies, chain, province]);
+  }, [chainPolicies, chain, province, focusCities]);
   const [selected, setSelected] = useState(null);
   const pageRef = useRef(null);
 
@@ -327,8 +344,8 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
   }, [chainPolicies, level, nature, usage, province, city, keyword]);
 
   const grouped = useMemo(() => {
-    const focus = FOCUS_PROVINCES[chain] || [];
-    const cityMap = FOCUS_CITIES[chain] || {};
+    const focus = focusProvinces[chain] || [];
+    const cityMap = focusCities[chain] || {};
     return LEVELS
       .map((l) => {
         // 02 区域监管细则按重点省市排名；03 省市落地配套按省排名 + 地级市重点排名；
@@ -339,7 +356,7 @@ export default function PolicyNewPage({ selectedIndustry = '' }) {
         return { ...l, items: filtered.filter((p) => p.level === l.key).sort(sorter), onOpen: setSelected };
       })
       .filter((g) => g.items.length);
-  }, [filtered, chain]);
+  }, [filtered, chain, focusProvinces, focusCities]);
 
   const resetFilters = () => {
     setLevel('all'); setNature(''); setUsage(''); setProvince(''); setCity(''); setKeyword('');

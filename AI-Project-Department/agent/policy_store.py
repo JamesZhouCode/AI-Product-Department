@@ -81,6 +81,39 @@ class PolicyStore:
         # SQLite 连接按需创建即开即关，无需长期持有。
         return None
 
+    # ---- 配置（policy_meta，key-value） -----------------------------------
+
+    def get_meta(self, key: str, default: str = "") -> str:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT value FROM policy_meta WHERE key=?", (key,)).fetchone()
+                return row["value"] if row else default
+            finally:
+                conn.close()
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """INSERT INTO policy_meta (key, value) VALUES (?,?)
+                       ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                    (key, str(value)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def delete_meta(self, key: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM policy_meta WHERE key=?", (key,))
+                conn.commit()
+            finally:
+                conn.close()
+
     # ---- 读取 -------------------------------------------------------------
 
     def list_policies(self, chain: str = "") -> list[dict]:

@@ -43,6 +43,11 @@ export async function fetchPolicyStats() {
   return request('/api/policies/stats', {}, 4000);
 }
 
+/** 重点省市/城市排序配置（整包携带）。后端未配置时返回 { configured:false }。 */
+export async function fetchFocusConfig() {
+  return request('/api/policies/focus', {}, 4000);
+}
+
 /** 政策原文 PDF 的 URL（走后端接口，逐段编码文件名中的 / 与中文）。 */
 export function policyPdfUrl(pdfName) {
   if (!pdfName) return '';
