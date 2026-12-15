@@ -5,13 +5,13 @@
 
 | 项目 | 值 |
 |---|---|
-| 镜像标签 | `atlas-chain:20261208` |
+| 镜像标签 | `atlas-chain:20261215` |
 | 平台 | `linux/amd64`（x86_64） |
 | 镜像体积 | 1.17 GiB（导出 tar.gz 1.2 GB，载入后约占 1.3 GB 磁盘） |
 | 暴露端口 | `8080` |
-| 数据卷 | `/data`（`atlas.db`、`finreport.db`） |
+| 数据卷 | `/data`（`atlas.db`、`finreport.db`、`policy.db`） |
 | 静态目录 | `/app/dist`（镜像内置，含 1.11 GB 地图） |
-| 基础镜像 | `python:3.12-slim`（零第三方依赖，构建不需要联网） |
+| 基础镜像 | `python:3.12-slim`（内置 openpyxl 3.1.5 + et_xmlfile 2.0.0 离线 wheel，构建不需要联网） |
 
 ## 产物
 
@@ -183,7 +183,7 @@ certutil -hashfile atlas-chain-20261208-amd64.tar.gz SHA256
 
 ## 八、原生 Python 部署（不装 Docker）
 
-后端**零第三方依赖**（纯标准库 + SQLite），只要 Python 与 libsqlite3 满足版本即可直接跑。
+后端仅依赖 **openpyxl**（xlsx 解析，随 `agent/requirements.txt` 声明；Python 3.8+ 用 3.1.5，Python 3.7.9 用 3.1.3 + et_xmlfile 1.1.0），其余为标准库 + SQLite。Docker 镜像已内置该依赖，原生部署需自行 `pip install -r agent/requirements.txt`。
 
 ### 8.1 前置检查（三条都要过）
 
@@ -301,7 +301,7 @@ journalctl -u atlas -f
 
 | 项 | Docker | 原生 Python |
 |---|---|---|
-| 依赖 | 无（镜像自带 3.46.1） | 需 Python ≥3.7 + libsqlite3 ≥3.24（含 FTS5） |
+| 依赖 | 镜像自带 Python 3.12 + openpyxl 3.1.5 + SQLite 3.46.1 | 需 Python ≥3.7（3.7.9 用 openpyxl 3.1.3）+ libsqlite3 ≥3.24（含 FTS5） |
 | 升级 | 换镜像 | 覆盖 `/opt/atlas/agent` 后 `systemctl restart atlas` |
 | 日志 | `docker logs` | `journalctl -u atlas` |
 | 数据 | `/data` 卷 | `/opt/atlas/data` |
