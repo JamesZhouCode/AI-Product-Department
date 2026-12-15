@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { CHAIN_COLOR_POOL } from '../../chainPalette';
+import { CHAIN_COLOR_POOL, industryGroupFor } from '../../chainPalette';
 import { normalize } from '../../shared/text';
 import CompanyDetailRail from '../company/CompanyDetailRail';
+import { useOffChainRelations } from '../map/useOffChainRelations';
 import { TIER_THRESHOLDS, TIERING_DIMENSIONS } from '../credit/tieringModel';
 import './flow.css';
 
@@ -1763,6 +1764,18 @@ export default function IndustryFlowPage({
     setSelectedRelation(null);
   }, [selectedIndustry]);
 
+  const selectedCompanyRelations = useMemo(() => {
+    if (!selectedCompany) return [];
+    const selectedName = normalize(selectedCompany.name);
+    return (data?.relations || []).filter(
+      (relation) =>
+        normalize(relation.from) === selectedName || normalize(relation.to) === selectedName,
+    );
+  }, [data, selectedCompany]);
+  const offChain = useOffChainRelations({
+    industryId: industryGroupFor(selectedIndustry),
+    companyName: selectedCompany?.name || '',
+  });
   // 企业全称 / 简称 -> 上传数据里的企业对象，供标签点击联动详情
   const entityByName = useMemo(() => {
     const map = new Map();
@@ -2335,7 +2348,7 @@ export default function IndustryFlowPage({
         {selectedCompany && (
           <CompanyDetailRail
             entity={selectedCompany}
-            detailProps={companyDetailPropsFor?.(selectedCompany, [])}
+            detailProps={companyDetailPropsFor?.(selectedCompany, selectedCompanyRelations, offChain.relations)}
             onClearSelection={() => setSelectedCompany(null)}
             className="company-detail-rail--atlas"
           />
