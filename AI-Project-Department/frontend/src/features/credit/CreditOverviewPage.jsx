@@ -206,6 +206,15 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
 
   const selectedEntry = model.entries.find((entry) => entry.company.id === selectedId) || null;
   const profile = model.profile;
+  // 集成电路专有三级环节：单独多显示一列；其余产业只到二级环节。
+  const showTertiary = selectedIndustry === '集成电路';
+  const columnCount = showTertiary ? 11 : 10;
+  const secondaryOf = (company) =>
+    company.secondarySector ||
+    (company.level2?.length ? company.level2.join('、') : company.sector) ||
+    '—';
+  const tertiaryOf = (company) =>
+    (company.level3?.length ? company.level3.join('、') : company.tertiarySector) || '—';
 
   return (
     <main className="credit-page" ref={pageRef}>
@@ -408,6 +417,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th>企业名称</th>
                   <th>一级环节</th>
                   <th>二级环节</th>
+                  {showTertiary && <th>三级环节</th>}
                   <th>地区</th>
                   <th>上市</th>
                   <th className="num">七维得分</th>
@@ -415,7 +425,6 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th className="num credit-center-col">科技型企业“1+N”综合评分</th>
                   <th className="num credit-center-col">主动授信</th>
                   <th>参考分层</th>
-                  <th>数据完整度</th>
                 </tr>
               </thead>
               <tbody>
@@ -426,7 +435,8 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                       {company.stockShort && <span className="muted"> {company.stockShort}</span>}
                     </td>
                     <td>{company.chain || '—'}</td>
-                    <td>{company.sector || '—'}</td>
+                    <td>{secondaryOf(company)}</td>
+                    {showTertiary && <td>{tertiaryOf(company)}</td>}
                     <td>{company.region?.province || '—'}</td>
                     <td>{evaluation.facts.listed ? '上市' : '—'}</td>
                     <td className="num">
@@ -470,17 +480,11 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                         {TIER_META[evaluation.badgeTier].label}
                       </span>
                     </td>
-                    <td className="tier-completeness">
-                      <span className="tier-completeness-track">
-                        <i style={{ width: `${evaluation.completeness}%` }} />
-                      </span>
-                      {evaluation.completeness}%
-                    </td>
                   </tr>
                 ))}
                 {!pageEntries.length && (
                   <tr>
-                    <td colSpan={11} className="tier-empty-row">
+                    <td colSpan={columnCount} className="tier-empty-row">
                       当前筛选条件下没有企业，请调整筛选或重置。
                     </td>
                   </tr>
