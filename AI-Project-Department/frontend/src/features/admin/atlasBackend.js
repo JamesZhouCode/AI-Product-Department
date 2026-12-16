@@ -112,7 +112,7 @@ export async function fetchOffChainRelations(industryId, companyName, limit = 20
 
 /** 下载后端归档的 Excel 原件。 */
 export async function fetchAtlasFileContent(fileId) {
-  const response = await fetch(`/api/atlas/file/${fileId}/content`);
+  const response = await fetch(`/api/atlas/file/${fileId}/content`, { cache: 'no-store' });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.blob();
 }

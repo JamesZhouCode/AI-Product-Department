@@ -248,8 +248,7 @@ export default function FinReportOverview({
                   {aligned.en}
                 </span>
                 <span className="cl-num cl-muted-text" style={{ fontSize: '11px' }}>
-                  · 最近一期完整年报 2025 · 范围：主页上市企业（已覆盖财报 {scopedCoveredCount} 户 /
-                  上市 {scopedTotal} 户）
+                  · 当前仅展示上市公司财报，非上市公司财报仍在接入中。
                 </span>
               </div>
               <h1 className="cl-display-hero cl-hero-h1">{aligned.chainName} · 核心财务总览</h1>

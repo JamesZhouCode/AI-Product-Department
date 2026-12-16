@@ -338,6 +338,12 @@
   padding: 6px 20px 18px;
   overflow: auto;
 }
+.changelog-empty {
+  margin: 22px 0;
+  text-align: center;
+  color: #8a97a8;
+  font-size: 13px;
+}
 .changelog-body h4 {
   margin: 14px 0 8px;
   color: var(--blue-deep, #17354c);
