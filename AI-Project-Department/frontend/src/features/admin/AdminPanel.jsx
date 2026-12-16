@@ -3,14 +3,11 @@ import {
   ADMIN_PASSWORD,
   applyCompanyDetails,
   attachTopShareholders,
-  buildDataSourceWorkbook,
-  buildTemplateWorkbook,
   clearAtlasOverride,
   mergeAtlasPayloads,
   parseAtlasUploads,
   readAtlasOverride,
   saveAtlasOverride,
-  workbookToArrayBuffer,
 } from './atlasDataSource';
 import {
   buildCompanyDetailMap,
@@ -40,6 +37,7 @@ import {
 } from './atlasBackend';
 import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
 import AdminFinReportTab from './AdminFinReportTab';
+import AdminIndustryReportTab from './AdminIndustryReportTab';
 import PolicyAdminPanel from '../policyNew/PolicyAdminPanel';
 
 // 顶层产业名 → 政策赛道（与政策页口径一致）。
@@ -72,10 +70,13 @@ const triggerDownload = (blob, fileName) => {
   const anchor = document.createElement('a');
   anchor.href = url;
   anchor.download = fileName;
+  anchor.style.display = 'none';
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  URL.revokeObjectURL(url);
+  // 不能立即 revoke：点击只是把下载排入队列，浏览器异步读取 blob URL 时若已被释放，
+  // 下载会无提示失败（大文件更明显）。延后释放，保证下载真正开始。
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
 // 大表解析是同步 CPU 操作：先让浏览器把进度渲染出来，再继续下一步。
@@ -546,17 +547,8 @@ export default function AdminPanel({
     }
   };
 
-  const downloadTemplate = () => {
-    try {
-      const buffer = workbookToArrayBuffer(buildTemplateWorkbook(industry));
-      const excelType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      triggerDownload(new Blob([buffer], { type: excelType }), `${industry}-产业图谱上传模板.xlsx`);
-    } catch (failure) {
-      setError(`模板生成失败：${failure?.message || String(failure)}`);
-    }
-  };
-
   const downloadOriginal = async (record) => {
+    setArchiveError('');
     try {
       if (record.source === 'backend') {
         const blob = await fetchAtlasFileContent(record.id);
@@ -567,22 +559,16 @@ export default function AdminPanel({
       if (!stored?.blob) throw new Error('未找到原件数据');
       triggerDownload(stored.blob, stored.name || record.name);
     } catch (failure) {
-      setArchiveError(`下载失败：${failure?.message || String(failure)}`);
-    }
-  };
-
-  const downloadCurrentData = () => {
-    try {
-      if (!status?.data) throw new Error('当前没有上传数据可导出');
-      const workbook = buildDataSourceWorkbook(status.data, industry);
-      const buffer = workbookToArrayBuffer(workbook);
-      const excelType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-      triggerDownload(
-        new Blob([buffer], { type: excelType }),
-        `${industry}-当前产业图谱数据源.xlsx`,
+      const reason = failure?.message || String(failure);
+      setArchiveError(
+        /HTTP 404/.test(reason)
+          ? '下载失败：该文件已不在服务器上（可能已被删除或清空），已刷新清单。'
+          : `下载失败：${reason}`,
       );
-    } catch (failure) {
-      setArchiveError(`导出失败：${failure?.message || String(failure)}`);
+      // 清单里仍显示旧记录时（例如其他标签页已清空数据），顺手同步后端最新清单。
+      if (/HTTP 404/.test(reason) && record.source === 'backend') {
+        setBackendFiles(await listAtlasFiles(industry).catch(() => []));
+      }
     }
   };
 
@@ -628,34 +614,6 @@ export default function AdminPanel({
     }
   };
 
-  // 恢复系统内置数据：同样清空上传数据，但连「已清空」标记一起清掉。
-  const resetDataSource = async () => {
-    setBusy(true);
-    setError('');
-    setMessage('');
-    setConfirmDelete(false);
-    clearAtlasOverride(industry);
-    await deleteCompanyDetails(industry);
-    for (const local of await listUploadedFiles(industry).catch(() => [])) {
-      await deleteUploadedFile(local.id);
-    }
-    setArchiveFiles([]);
-    setStatus(null);
-    let backendNote = '';
-    try {
-      if (await atlasBackendAvailable()) {
-        const result = await deleteAtlasGroup(industry, { revert: true });
-        backendNote = `已永久删除 ${result?.deleted ?? 0} 个上传文件，`;
-        setBackendFiles(await listAtlasFiles(industry));
-      }
-    } catch {
-      backendNote = '后端清除失败（服务未连接或已下线），';
-    }
-    setMessage(`${backendNote}前台恢复为系统内置数据源。`);
-    onDataSourceChange?.();
-    setBusy(false);
-  };
-
   // 数据包清单：后端已落库的为权威条目（跨浏览器共享），本地 IndexedDB 条目补足差异。
   const remoteById = new Map((backendFiles || []).map((file) => [file.fileName, file]));
   const displayRows = [
@@ -688,7 +646,9 @@ export default function AdminPanel({
                 ? '财报分析数据源'
                 : section === 'policy'
                   ? '政策库'
-                  : '产业图谱数据源'}
+                  : section === 'report'
+                    ? '行业研究报告'
+                    : '产业图谱数据源'}
             </h2>
           </div>
           <button type="button" className="admin-close" aria-label="关闭管理面板" onClick={onClose}>
@@ -728,6 +688,16 @@ export default function AdminPanel({
             >
               政策库
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={section === 'report'}
+              className={`admin-tab ${section === 'report' ? 'is-active' : ''}`}
+              data-testid="admin-tab-report"
+              onClick={() => setSection('report')}
+            >
+              行业报告
+            </button>
           </nav>
         )}
 
@@ -761,6 +731,8 @@ export default function AdminPanel({
             chain={POLICY_CHAIN_BY_INDUSTRY[industry] || ''}
             industry={industry}
           />
+        ) : section === 'report' ? (
+          <AdminIndustryReportTab industry={industry} />
         ) : (
           <div className="admin-body">
             <div className={`admin-source-state ${status ? 'is-custom' : ''}`}>
@@ -958,29 +930,6 @@ export default function AdminPanel({
                 {syncing}
               </p>
             )}
-
-            <div className="admin-actions">
-              <button type="button" className="admin-ghost" onClick={downloadTemplate}>
-                下载上传模板
-              </button>
-              <button
-                type="button"
-                className="admin-ghost"
-                data-testid="admin-export-current"
-                onClick={downloadCurrentData}
-                disabled={!status || sourceEmpty}
-              >
-                导出当前数据源
-              </button>
-              <button
-                type="button"
-                className="admin-ghost danger"
-                onClick={resetDataSource}
-                disabled={busy || !hasFiles}
-              >
-                恢复系统内置数据
-              </button>
-            </div>
 
             {message && (
               <p className="admin-success" role="status">

@@ -309,7 +309,11 @@ test('算力示例政策成套提供，覆盖国家 / 省 / 地市 / 园区四�
 test('页面源码：分析 / 行业 / 政策都已按产业链切换数据源', () => {
   const analysisPage = readText('src/features/analysis/AnalysisPage.jsx');
   assert.ok(analysisPage.includes('useAnalysisData(industry)'));
-  assert.ok(analysisPage.includes('STRUCTURED_REPORT_INDUSTRIES'), '分析页应区分有无结构化研报');
+  assert.ok(analysisPage.includes('useIndustryReport(industry)'), '分析页应按行业读取导入的行研报告');
+  assert.ok(
+    analysisPage.includes('hasStructuredReport = Boolean(report?.parts?.length)'),
+    '分析页应按是否导入报告决定是否展示结构化研报',
+  );
 
   const macroPage = readText('src/features/macro/MacroPage.jsx');
   assert.ok(macroPage.includes('macroDataFor(selectedIndustry)'));

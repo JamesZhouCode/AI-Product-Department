@@ -21,11 +21,20 @@
   PUT    /api/policies/pdf?name=          上传政策 PDF（raw body，需 token）
   DELETE /api/policies/<id>?deletePdf=1   删除一条政策（默认保留 PDF，需 token）
 
+行业研究报告（独立 report.db）：
+  GET    /api/reports?industry=           已导入的报告清单（按产业分组）
+  GET    /api/reports/latest?industry=    最新一份报告（含解析后的结构化正文）
+  GET    /api/reports/<id>/pdf            下载/预览报告原件 PDF
+  POST   /api/reports?industry=           导入一份 PDF 报告（JSON：parsed + pdfBase64，需 token）
+  DELETE /api/reports/<id>                删除一份报告（行研报告页对应内容一并移除，需 token）
+
 启动：python agent/service.py（默认 127.0.0.1:8787）
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import hashlib
 import io
@@ -62,11 +71,13 @@ from policy_zip_importer import (  # noqa: E402
     PolicyZipImportManager,
     MAX_ZIP_UPLOAD_BYTES as POLICY_MAX_ZIP_UPLOAD_BYTES,
 )
+from report_store import ReportStore  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
 FINREPORT_DB_PATH = os.environ.get("FINREPORT_DB") or str(BASE_DIR / "data" / "finreport.db")
 POLICY_DB_PATH = os.environ.get("POLICY_DB") or str(BASE_DIR / "data" / "policy.db")
+REPORT_DB_PATH = os.environ.get("REPORT_DB") or str(BASE_DIR / "data" / "report.db")
 HOST = os.environ.get("AGENT_HOST") or "127.0.0.1"
 PORT = int(os.environ.get("AGENT_PORT") or "8787")
 MAX_BODY = 512 * 1024 * 1024
@@ -93,6 +104,10 @@ _FINREPORT_CHAIN_RE = re.compile(r"^/api/finreport/chains/([^/]+)/overview$")
 _FINREPORT_JOB_RE = re.compile(r"^/api/finreport/import/jobs/([A-Za-z0-9_-]+)$")
 _POLICY_ID_RE = re.compile(r"^/api/policies/([^/]+)$")
 _POLICY_JOB_RE = re.compile(r"^/api/policies/import/jobs/([A-Za-z0-9_-]+)$")
+_REPORT_ID_RE = re.compile(r"^/api/reports/([A-Za-z0-9_-]+)(/pdf)?$")
+# 上传报告解析结果体量上限（正文字符串 JSON）与原件上限
+MAX_REPORT_PARSED_BYTES = 32 * 1024 * 1024
+MAX_REPORT_PDF_BYTES = 100 * 1024 * 1024
 
 # /api/atlas/data 的「序列化结果」缓存：合并数据本身有缓存，但每次请求仍要
 # json.dumps 整包（储能 33 MB）再 gzip（约 2 秒 CPU），文件没变时结果逐字节相同。
@@ -172,6 +187,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     finreport_importer: FinReportZipImportManager = FinReportZipImportManager()
     policy_store: PolicyStore | None = None  # 由 serve() 注入
     policy_importer: PolicyZipImportManager = PolicyZipImportManager()
+    report_store: ReportStore | None = None  # 由 serve() 注入
 
     # ---- 基础工具 ---------------------------------------------------------
 
@@ -230,6 +246,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", "application/octet-stream")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         # HTTP 头只允许 latin-1：ASCII 兜底名 + RFC 5987 编码的 UTF-8 原名（quote 后纯 ASCII）。
         ascii_fallback = safe_name.encode("ascii", "ignore").decode() or "download.xlsx"
         self.send_header(
@@ -287,6 +304,14 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_policy_focus()
             if path == "/api/policies/pdf":
                 return self._handle_policy_pdf_download(params)
+            # ---- 行业研究报告（独立 report.db） ----
+            if path == "/api/reports":
+                return self._handle_report_list(params)
+            if path == "/api/reports/latest":
+                return self._handle_report_latest(params)
+            report_match = _REPORT_ID_RE.match(path)
+            if report_match and report_match.group(2) == "/pdf":
+                return self._handle_report_pdf(report_match.group(1), params)
             policy_job = _POLICY_JOB_RE.match(path)
             if policy_job:
                 return self._handle_policy_import_job(policy_job.group(1))
@@ -377,6 +402,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_policy_save(single=False)
             if path == "/api/policies/import/zip":
                 return self._handle_policy_zip_replace(params)
+            if path == "/api/reports":
+                return self._handle_report_upload(params)
             match = _FILE_ID_RE.match(path)
             if match and match.group(2) == "/data":
                 return self._handle_payload(int(match.group(1)))
@@ -393,6 +420,9 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             match_policy = _POLICY_ID_RE.match(path)
             if match_policy:
                 return self._handle_policy_delete(unquote(match_policy.group(1)), params)
+            report_match = _REPORT_ID_RE.match(path)
+            if report_match and not report_match.group(2):
+                return self._handle_report_delete(report_match.group(1))
             if path == "/api/atlas/group":
                 return self._handle_delete_group(params)
             if path == "/api/finreport/admin/chain":
@@ -437,6 +467,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             }
         if self.policy_store is not None:
             payload["policies"] = self.policy_store.stats()
+        if self.report_store is not None:
+            payload["reports"] = self.report_store.stats()
         return self._send_json(200, payload)
 
     def _handle_upload(self, params):
@@ -859,6 +891,148 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not job:
             return self._send_json(404, {"error": f"未找到导入任务：{job_id}"})
         return self._send_json(200, job)
+
+    # ---- 行业研究报告处理器 ---------------------------------------------
+
+    def _require_reports(self):
+        if self.report_store is None:
+            self._send_json(503, {"error": "行业报告数据库服务未初始化"})
+            return False
+        return True
+
+    def _report_industry(self, params):
+        raw = unquote(str(params.get("industry") or "")).strip()
+        return normalize_group(raw) if raw else ""
+
+    def _handle_report_list(self, params):
+        if not self._require_reports():
+            return None
+        industry = self._report_industry(params)
+        if industry and industry not in INDUSTRY_LABELS:
+            return self._send_json(
+                400, {"error": "industry 需为 storage / compute / integrated-circuit"}
+            )
+        reports = self.report_store.list_reports(industry)
+        latest = self.report_store.latest_report(industry) if industry else None
+        return self._send_json(
+            200,
+            {
+                "reports": reports,
+                "total": len(reports),
+                "latestId": latest["id"] if latest else "",
+            },
+        )
+
+    def _handle_report_latest(self, params):
+        if not self._require_reports():
+            return None
+        industry = self._report_industry(params)
+        if industry not in INDUSTRY_LABELS:
+            return self._send_json(
+                400, {"error": "industry 需为 storage / compute / integrated-circuit"}
+            )
+        record = self.report_store.latest_report(industry)
+        return self._send_json(200, {"report": record})
+
+    def _handle_report_pdf(self, report_id, params=None):
+        if not self._require_reports():
+            return None
+        found = self.report_store.get_pdf(report_id)
+        if not found:
+            return self._send_json(404, {"error": "报告不存在或已被删除"})
+        content, file_name = found
+        from urllib.parse import quote
+
+        safe_name = re.sub(r'["\\\r\n]', "", file_name or "行业研究报告.pdf")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/pdf")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        # ?download=1 触发浏览器下载原件（导出报告用），默认 inline 供在线预览。
+        disposition = "attachment" if (params or {}).get("download") in ("1", "true", "yes") else "inline"
+        self.send_header(
+            "Content-Disposition",
+            "%s; filename=\"report.pdf\"; filename*=UTF-8''%s" % (disposition, quote(safe_name)),
+        )
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _handle_report_upload(self, params):
+        if not self._check_token() or not self._require_reports():
+            return None
+        industry = self._report_industry(params)
+        if industry not in INDUSTRY_LABELS:
+            return self._send_json(
+                400, {"error": "industry 需为 storage / compute / integrated-circuit"}
+            )
+        body = self._read_body()
+        try:
+            payload = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as failure:
+            return self._send_json(400, {"error": f"请求体不是合法 JSON：{failure}"})
+        if not isinstance(payload, dict):
+            return self._send_json(400, {"error": "请求体需为 JSON 对象"})
+
+        file_name = str(payload.get("fileName") or "").strip().replace("\\", "/")
+        file_name = file_name.rsplit("/", 1)[-1]
+        if not file_name.lower().endswith(".pdf"):
+            return self._send_json(400, {"error": "仅支持导入 .pdf 格式的行业研究报告"})
+
+        parsed = payload.get("parsed")
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("parts"), list) or not parsed["parts"]:
+            return self._send_json(400, {"error": "报告解析结果为空（未识别到正文章节），无法导入"})
+        try:
+            parsed_size = len(json.dumps(parsed, ensure_ascii=False).encode("utf-8"))
+        except (TypeError, ValueError) as failure:
+            return self._send_json(400, {"error": f"报告解析结果无法序列化：{failure}"})
+        if parsed_size > MAX_REPORT_PARSED_BYTES:
+            return self._send_json(413, {"error": "报告解析结果过大，无法导入"})
+
+        encoded = payload.get("pdfBase64")
+        if not isinstance(encoded, str) or not encoded:
+            return self._send_json(400, {"error": "缺少报告 PDF 原件（pdfBase64）"})
+        try:
+            pdf_bytes = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            return self._send_json(400, {"error": "报告 PDF 原件解码失败"})
+        if not pdf_bytes.startswith(b"%PDF"):
+            return self._send_json(400, {"error": "上传内容不是有效 PDF（缺少 %PDF 文件头）"})
+        if len(pdf_bytes) > MAX_REPORT_PDF_BYTES:
+            return self._send_json(413, {"error": "报告 PDF 超过 100MB 上限"})
+
+        meta = parsed.get("meta") if isinstance(parsed.get("meta"), dict) else {}
+        title = str(meta.get("title") or payload.get("title") or "").strip() or file_name
+        raw_pages = meta.get("pages") or payload.get("pageCount") or 0
+        try:
+            page_count = int(raw_pages)
+        except (TypeError, ValueError):
+            page_count = 0
+        saved = self.report_store.add_report(
+            industry=industry,
+            file_name=file_name,
+            title=title,
+            page_count=page_count,
+            parsed=parsed,
+            pdf_bytes=pdf_bytes,
+        )
+        return self._send_json(
+            200,
+            {
+                "saved": True,
+                "report": saved,
+                "message": f"行业报告《{title}》已导入，行研报告页已生效",
+            },
+        )
+
+    def _handle_report_delete(self, report_id):
+        if not self._check_token() or not self._require_reports():
+            return None
+        if not self.report_store.delete_report(report_id):
+            return self._send_json(404, {"error": "报告不存在或已被删除"})
+        return self._send_json(
+            200,
+            {"deleted": True, "id": report_id, "message": "行业报告已删除，页面内容已移除"},
+        )
 
     # ---- 财报 SQLite 处理器 -----------------------------------------------
 
@@ -1283,9 +1457,11 @@ def serve():
     fr_store = FinReportStore(FINREPORT_DB_PATH)
     cleanup_stale_temp_zips(fr_store)
     policy_store = PolicyStore(POLICY_DB_PATH)
+    report_store = ReportStore(REPORT_DB_PATH)
     AtlasServiceHandler.store = store
     AtlasServiceHandler.finreport_store = fr_store
     AtlasServiceHandler.policy_store = policy_store
+    AtlasServiceHandler.report_store = report_store
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
     server.daemon_threads = True
     # 后台预热序列化缓存：首个用户打开产业链页面时直接命中字节缓存（毫秒级），
@@ -1296,6 +1472,7 @@ def serve():
         f"  atlas db     : {DB_PATH}\n"
         f"  finreport db : {FINREPORT_DB_PATH}\n"
         f"  policy db    : {POLICY_DB_PATH}\n"
+        f"  report db    : {REPORT_DB_PATH}\n"
         f"{_runtime_banner()}"
     )
     try:
@@ -1306,6 +1483,7 @@ def serve():
         server.server_close()
         fr_store.close()
         policy_store.close()
+        report_store.close()
         store.close()
 
 
