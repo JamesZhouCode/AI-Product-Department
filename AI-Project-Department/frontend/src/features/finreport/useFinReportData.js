@@ -274,7 +274,13 @@ export function useFinReportCatalog(enabled = true, chain = '', refreshVersion =
     };
   }, [enabled, chainKey, cacheKey, reloadTick, refreshVersion]);
 
-  return { catalog, loading, error, source: dataSource, reload };
+  return {
+    catalog: enabled && catalogCache.get(cacheKey) === catalog ? catalog : null,
+    loading,
+    error,
+    source: dataSource,
+    reload,
+  };
 }
 
 export function useFinReportOverview({
@@ -564,67 +570,60 @@ export function useFinReportCompany(companyId, enabled = true, refreshVersion = 
     };
   }, [enabled, id, refreshVersion]);
 
-  return { detail, loading, error, reload };
+  return { detail: enabled && detail?.id === id ? detail : null, loading, error, reload };
 }
 
 export function useFinReportStatementAverages({
-  codes = null,
+  companyIds = null,
   chain = '',
   year = 2025,
   enabled = true,
   refreshVersion = 0,
 }) {
-  const sortedCodes = Array.isArray(codes)
-    ? [...new Set(codes.map((x) => String(x || '').trim()).filter(Boolean))].sort()
-    : null;
-  const cacheKey = `${year}|${chain || ''}|${sortedCodes ? sortedCodes.join(',') : ''}`;
-  const [data, setData] = useState(() => statementAvgCache.get(cacheKey) || null);
-  const [loading, setLoading] = useState(() =>
-    Boolean(enabled && !statementAvgCache.has(cacheKey)),
-  );
+  // 未提供名单表示全链，显式空数组表示没有有效企业，两者不能共用缓存。
+  const body = JSON.stringify({
+    year,
+    chain,
+    companyIds: companyIds == null ? undefined : [...new Set(companyIds)].sort((a, b) => a - b),
+  });
+  const cacheKey = `${refreshVersion}|${body}`;
+  const [result, setResult] = useState(null);
+  const cached = statementAvgCache.get(cacheKey);
 
   useEffect(() => {
-    if (!enabled) {
-      setLoading(false);
-      return undefined;
-    }
-    if (statementAvgCache.has(cacheKey)) {
-      setData(statementAvgCache.get(cacheKey));
-      setLoading(false);
-      return undefined;
-    }
+    if (!enabled || cached) return undefined;
     let active = true;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
-    setLoading(true);
-    (async () => {
-      const res = await fetch('/api/finreport/statement-averages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          year,
-          chain: chain || '',
-          codes: sortedCodes,
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok) throw new Error(`行业均值接口请求失败 (${res.status})`);
-      const json = await res.json();
-      if (!active) return;
-      statementAvgCache.set(cacheKey, json);
-      setData(json);
-      setLoading(false);
-    })().catch((err) => {
-      if (!active || err?.name === 'AbortError') return;
-      setLoading(false);
-    });
+    fetch('/api/finreport/statement-averages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+      signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error(`行业均值接口请求失败 (${res.status})`);
+        return res.json();
+      })
+      .then((data) => {
+        if (!active || controller.signal.aborted) return;
+        statementAvgCache.set(cacheKey, data);
+        setResult({ cacheKey, data });
+      })
+      .catch(() => {
+        if (active) setResult({ cacheKey, data: null });
+      })
+      .finally(() => clearTimeout(timer));
     return () => {
       active = false;
       clearTimeout(timer);
       controller.abort();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey, enabled, refreshVersion]);
+  }, [body, cacheKey, cached, enabled]);
 
-  return { averages: data, loading };
+  const current = result?.cacheKey === cacheKey ? result : null;
+  return {
+    averages: enabled ? cached || current?.data || null : null,
+    loading: enabled && !cached && !current,
+  };
 }

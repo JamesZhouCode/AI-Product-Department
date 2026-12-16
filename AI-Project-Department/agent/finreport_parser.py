@@ -14,7 +14,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from finreport_store import parse_period_code, safe_div, to_float
+from finreport_store import parse_period_code, safe_div, security_code, to_float, zip_company_name, zip_stock_code
 
 # Sheet 1：基础报表-资产负债表（27 个模板标准列，含别名）
 BS_LABEL_TO_COL: dict[str, str] = {
@@ -224,8 +224,12 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
     note = _clean_text(ws.cell(2, 1).value)
     top_start = None
     bot_start = None
+    main_end = ws.max_row + 1
     for r in range(1, ws.max_row + 1):
         c1 = _clean_text(ws.cell(r, 1).value)
+        if re.match(r"^(?:\d{4}\s*年\s*)?(?:分项补充披露|独立维度核对)", c1):
+            main_end = r
+            break
         c2 = _clean_text(ws.cell(r, 2).value)
         if ("产品" in c1 or "业务" in c1 or "分类" in c1) and "营业收入" in c2:
             top_start = r + 2
@@ -234,7 +238,7 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
     if top_start is None:
         return note, []
 
-    top_end = (bot_start - 2) if bot_start else (ws.max_row + 1)
+    top_end = (bot_start - 2) if bot_start else main_end
 
     def detect_block_cols(title_row: int, period_row: int) -> dict[str, list[tuple[int, str]]]:
         """返回 {metric_key: [(col_idx, period_code), ...]}。"""
@@ -276,37 +280,22 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
     top_cols = detect_block_cols(top_start - 2, top_start - 1)
     bot_cols = detect_block_cols(bot_start - 2, bot_start - 1) if bot_start else {}
 
-    # 按产品线名 -> {period_code: {metric: val}} 聚合
-    by_prod: dict[str, dict[str, dict[str, float | None]]] = {}
-    order: list[str] = []
-
-    def ensure_prod(name: str) -> None:
-        if name not in by_prod:
-            by_prod[name] = {}
-            order.append(name)
-
+    # 上下两块独立按同名行的出现次序配对。先编号再过滤空期，避免跨年串行。
+    by_prod: dict[tuple[str, int], dict[str, dict[str, float | None]]] = {}
     skip_labels = {"合计", "总计", "小计", "按产品线分类", "按业务分类", "按地区分类"}
-
-    for r in range(top_start, top_end):
-        name = _clean_text(ws.cell(r, 1).value)
-        if not name or name in skip_labels:
+    for start, end, columns in ((top_start, top_end, top_cols), (bot_start, main_end, bot_cols)):
+        if start is None:
             continue
-        ensure_prod(name)
-        for metric, col_list in top_cols.items():
-            for col_idx, p_code in col_list:
-                val = to_float(ws.cell(r, col_idx).value)
-                by_prod[name].setdefault(p_code, {})[metric] = val
-
-    if bot_start:
-        for r in range(bot_start, ws.max_row + 1):
+        occurrences: dict[str, int] = {}
+        for r in range(start, end):
             name = _clean_text(ws.cell(r, 1).value)
             if not name or name in skip_labels:
                 continue
-            ensure_prod(name)
-            for metric, col_list in bot_cols.items():
+            occurrences[name] = occurrences.get(name, 0) + 1
+            periods = by_prod.setdefault((name, occurrences[name]), {})
+            for metric, col_list in columns.items():
                 for col_idx, p_code in col_list:
-                    val = to_float(ws.cell(r, col_idx).value)
-                    by_prod[name].setdefault(p_code, {})[metric] = val
+                    periods.setdefault(p_code, {})[metric] = to_float(ws.cell(r, col_idx).value)
 
     all_periods = sorted(
         {p for pmap in by_prod.values() for p in pmap.keys()}
@@ -315,8 +304,7 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
     latest_fy = fy_periods[-1] if fy_periods else None
 
     rows: list[dict[str, Any]] = []
-    for idx, name in enumerate(order):
-        pmap = by_prod[name]
+    for idx, ((name, seq), pmap) in enumerate(by_prod.items()):
         # 判断该产品线是否在所有期间全空（模板未填占位，如「租赁收入」）
         has_any_val = any(
             any(pmap.get(p, {}).get(m) is not None for m in ("revenue", "cost", "gross_profit"))
@@ -329,6 +317,7 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
                     {
                         "period_code": latest_fy,
                         "product_name": name,
+                        "product_seq": seq,
                         "revenue": None,
                         "revenue_share": None,
                         "cost": None,
@@ -372,6 +361,7 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
                 {
                     "period_code": p_code,
                     "product_name": name,
+                    "product_seq": seq,
                     "revenue": rev,
                     "revenue_share": rs,
                     "cost": cost,
@@ -388,44 +378,93 @@ def _parse_revenue_sheet(ws: Any) -> tuple[str, list[dict[str, Any]]]:
 
 
 class NotFinReportWorkbookError(ValueError):
-    """工作簿缺少标准基础报表页签（如汇总总览表 / 清单表），批量导入时应跳过而非报错。"""
+    """总览、质检表等非企业报表，批量导入可跳过。残缺的企业报表不能用此异常。"""
 
 
-def _extract_code_and_short_from_name(file_name: str | None) -> tuple[str, str, str]:
-    """从文件名或 ZIP 路径中提取 (stock_code, stock_symbol, short_name_hint)。"""
-    raw = str(file_name or "").strip()
-    if not raw:
-        return "", "", ""
-    base = Path(raw).name
-    stem = Path(base).stem
+_REQUIRED_SHEETS = ("基础报表-资产负债表", "基础报表-利润表", "基础报表-现金流量表")
 
-    # 优先匹配带交易所后缀的 6 位股票代码（先查文件名，再查完整路径含父目录）
-    sym_match = re.search(r"(?<!\d)(\d{6}\.(?:SH|SZ|BJ|HK))(?!\w)", raw, flags=re.IGNORECASE)
-    stock_symbol = sym_match.group(1).upper() if sym_match else ""
-    stock_code = stock_symbol.split(".")[0] if stock_symbol else ""
-    if not stock_code:
-        code_match = re.search(r"(?<!\d)(\d{6})(?!\d)", base) or re.search(r"(?<!\d)(\d{6})(?!\d)", raw)
-        if code_match:
-            stock_code = code_match.group(1)
 
+def _check_statement_sheets(names: list[str], file_name: str) -> None:
+    missing = [name for name in _REQUIRED_SHEETS if name not in names]
+    if not missing:
+        return
+    # 即使文件改过名，只要还能认出报表页签，就不能当作普通附件跳过。
+    stem = Path(file_name.replace("\\", "/")).stem
+    report_tabs = any(
+        name.startswith("基础报表") or name.strip() in (
+            "资产负债表", "利润表", "现金流量表", "主营业务收入构成", "营业收入构成", "原始底稿(元)"
+        )
+        for name in names
+    )
+    summary_name = re.search(r"汇总|质检|总览|清单", stem)
+    report_name = re.search(r"基础分析表|财报|报表|年报|季报|(?<!\d)\d{5,6}(?!\d)", stem)
+    if report_tabs or (report_name and not summary_name):
+        raise ValueError(f"企业财报缺少必要页签 {'、'.join(missing)}，请检查模板和页签名称。")
+    raise NotFinReportWorkbookError(f"未识别到企业基础报表页签（当前页签：{names}）")
+
+
+def _short_name_hint(stem: str) -> str:
     # 提取简称提示：如「中国天楹_000035.SZ_基础分析表」→「中国天楹」
-    short_hint = ""
     parts = [p.strip() for p in re.split(r"[_－—]+", stem) if p.strip()]
     for part in parts:
         if re.fullmatch(r"\d{1,6}(?:\.(?:SH|SZ|BJ|HK))?", part, flags=re.IGNORECASE):
             continue
         if any(kw in part for kw in ("财报分析", "基础分析表", "利润结构", "年报", "半年报")):
             continue
-        short_hint = part
-        break
+        return part
+    return ""
 
-    return stock_code, stock_symbol, short_hint
+
+# 明确带 .HK 才接受短码，避免把 2025 等报告期当作证券代码。
+_SYMBOL = r"(?:[0-9]{1,4}\.HK|[0-9]{5,6}(?:\.(?:SH|SZ|BJ|HK))?)"
+_FILE_CODE = re.compile(rf"(?<![0-9A-Za-z])({_SYMBOL})(?![0-9A-Za-z])", re.I)
+_TITLE_CODE = re.compile(rf"[（(]\s*({_SYMBOL})\s*[)）]", re.I)
+
+
+def _workbook_issuer(wb: Any, file_name: str) -> tuple[str, str, str, str]:
+    """单户、命令行和 ZIP 使用相同的三表表头、文件名及交易所校验。"""
+    path = Path(file_name.replace("\\", "/"))
+    short_hint = _short_name_hint(path.stem)
+    codes = []
+    names = []
+    for sheet in _REQUIRED_SHEETS:
+        title = re.split(r"[｜|]", _clean_text(wb[sheet].cell(1, 1).value))[0].strip()
+        codes.extend(_TITLE_CODE.findall(title))
+        names.append(_TITLE_CODE.sub("", title).strip())
+    company = next((n for n in names if n.endswith("公司")), names[0])
+    legal_names = {zip_company_name(n) for n in names if n.endswith("公司")}
+    if len(legal_names) > 1:
+        raise ValueError("三张主表的企业全称冲突，请检查工作簿。")
+    if legal_names:
+        company = zip_company_name(company)
+
+    file_codes = _FILE_CODE.findall(path.stem)
+    codes.extend(file_codes)
+    if not codes:
+        # 兼容「000035.SZ_中国天楹/基础分析表.xlsx」，不从上级目录猜代码。
+        codes = [c for c in _FILE_CODE.findall(path.parent.name) if "." in c]
+    if file_codes and legal_names:
+        prefix = path.stem.split(file_codes[0], 1)[0].strip(" _-")
+        prefix = re.sub(r"^\d{1,4}[_-]", "", prefix)
+        if prefix.endswith("公司"):
+            # 文件名常将公司名称内的括号换成下划线，首个下划线之前的部分不是简称。
+            if zip_company_name(prefix) not in (company, company.replace("（", "_").replace("）", "_")):
+                raise ValueError("文件名与报表内的企业全称冲突，请核对文件。")
+            short_hint = company
+
+    normalized = [security_code(value) for value in codes]
+    markets = {value.split(".")[1].upper() for value in codes if "." in value}
+    if "" in normalized or len({zip_stock_code(c) for c in normalized}) > 1 or len(markets) > 1:
+        raise ValueError("文件名或主表中的证券代码、交易所冲突，请核对文件。")
+    code = normalized[0] if normalized else ""
+    market = "HK" if len(code) == 5 else next(iter(markets), "")
+    return company, code, f"{code}.{market}" if market else "", short_hint
 
 
 def parse_basic_workbook(
-    source: str | Path | bytes, *, file_name: str | None = None
+    source: str | Path | bytes, *, file_name: str | None = None, zip_member: bool = False
 ) -> dict[str, Any]:
-    """解析符合 doc/基础分析表20261201.xlsx 格式的五页工作簿。"""
+    """解析五页基础分析表。保留 zip_member 参数兼容原调用方，单户与整包使用同一套主体校验。"""
     import openpyxl
 
     if isinstance(source, (bytes, bytearray)):
@@ -435,28 +474,14 @@ def parse_basic_workbook(
 
     try:
         names = wb.sheetnames
-        bs_sheet = "基础报表-资产负债表" if "基础报表-资产负债表" in names else None
-        is_sheet = "基础报表-利润表" if "基础报表-利润表" in names else None
-        cf_sheet = "基础报表-现金流量表" if "基础报表-现金流量表" in names else None
+        name_source = file_name or (str(source) if not isinstance(source, (bytes, bytearray)) else "")
+        _check_statement_sheets(names, name_source)
+        bs_sheet, is_sheet, cf_sheet = _REQUIRED_SHEETS
         rev_sheet = next(
             (s for s in ("主营业务收入构成", "营业收入构成") if s in names), None
         )
-        if not (bs_sheet and is_sheet and cf_sheet):
-            raise NotFinReportWorkbookError(f"工作簿缺少标准基础报表页签（当前页签：{names}）")
 
-        title_r1 = _clean_text(wb[bs_sheet].cell(1, 1).value)
-        raw_head = re.split(r"[｜|]", title_r1)[0].strip() if title_r1 else ""
-        # v2 模板 R01 示例：澜起科技股份有限公司（688008.SH）｜资产负债表主要指标｜2023—2025 年及 2026 年上半年
-        sym_match = re.search(r"[（(]\s*(\d{6}(?:\.[A-Za-z]{2})?)\s*[)）]", raw_head)
-        stock_symbol = sym_match.group(1).upper() if sym_match else ""
-        stock_code = stock_symbol.split(".")[0] if stock_symbol else ""
-        name_source = file_name or (str(source) if not isinstance(source, (bytes, bytearray)) else "")
-        fn_code, fn_symbol, short_hint = _extract_code_and_short_from_name(name_source)
-        if not stock_symbol and fn_symbol:
-            stock_symbol = fn_symbol
-        if not stock_code and fn_code:
-            stock_code = fn_code
-        company_title = re.sub(r"[（(]\s*\d{6}(?:\.[A-Za-z]{2})?\s*[)）]", "", raw_head).strip()
+        company_title, stock_code, stock_symbol, short_hint = _workbook_issuer(wb, name_source)
         template_ver = "v2_20261201" if "原始底稿(元)" in names else "basic_20261201"
 
         bs_note, bs_data = _parse_statement_sheet(wb[bs_sheet], BS_LABEL_TO_COL)

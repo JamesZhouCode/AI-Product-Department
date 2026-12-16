@@ -18,6 +18,7 @@ import unittest
 from pathlib import Path
 
 from finreport_parser import parse_basic_workbook
+from finreport_review import ReviewRequired
 from finreport_store import (
     FinReportStore,
     MAX_PAGE_SIZE,
@@ -439,9 +440,9 @@ class FinReportStoreTest(unittest.TestCase):
             {"operating_net_cashflow": 1.0, "cash_to_employees": None, "depreciation": 0.8946},
         )
 
-        # 用纯 v2 半年报工作簿覆盖写入：标准列应被 v2 新值覆盖，5 个可选扩展列应通过 COALESCE 保留
-        res = self.store.save_parsed_workbook(
-            parsed,
+        # 复核后采用 v2 半年报工作簿的非空标准列，5 个可选扩展列应通过 COALESCE 保留
+        arguments = dict(
+            parsed=parsed,
             company_meta={
                 "short_name": "澜起科技",
                 "full_name": parsed["companyTitle"],
@@ -452,6 +453,9 @@ class FinReportStoreTest(unittest.TestCase):
             chain_memberships=[{"chain_code": "ic", "is_primary": True, "level1_segment": "集成电路设计"}],
             file_name=SAMPLE_V2_688008.name,
         )
+        with self.assertRaises(ReviewRequired) as pending:
+            self.store.save_parsed_workbook(**arguments)
+        res = self.store.save_parsed_workbook(**arguments, review_token=pending.exception.review["token"])
         self.assertGreaterEqual(res["checksPassed"], 73)
 
         detail = self.store.read_company_detail("688008")

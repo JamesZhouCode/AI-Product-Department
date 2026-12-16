@@ -1,6 +1,6 @@
 // 管理员财报批量替换 · 后端接口客户端。
 // 严格绑定当前选中的产业链：上传整包 ZIP 后由后端异步解析并原子替换当前链财报数据，
-// 不保存 Excel 原件，不影响其他产业链数据。
+// 名册按链管理，移除企业或变更共享财报时先复核。
 import { ADMIN_PASSWORD } from './atlasDataSource';
 import { mapHostIndustryToChain } from '../finreport/finreportModel';
 
@@ -39,7 +39,9 @@ export function isFinReportSupportedIndustry(industry) {
 export async function fetchFinReportAdminSummary(industry) {
   const chain = mapHostIndustryToChain(industry);
   if (!chain) return null;
-  return request(`/api/finreport/admin/summary?chain=${encodeURIComponent(chain)}`);
+  return request(`/api/finreport/admin/summary?chain=${encodeURIComponent(chain)}`, {
+    headers: authHeaders(),
+  });
 }
 
 /** 上传整包 ZIP 并启动当前产业链的后台批量替换任务，立即返回 job 快照。 */
@@ -68,7 +70,41 @@ export async function startFinReportZipReplace(industry, file) {
 
 /** 轮询财报批量替换任务进度。 */
 export async function fetchFinReportImportJob(jobId) {
-  return request(`/api/finreport/import/jobs/${encodeURIComponent(jobId)}`);
+  return request(`/api/finreport/import/jobs/${encodeURIComponent(jobId)}`, {
+    headers: authHeaders(),
+  });
+}
+
+function decision(path, body) {
+  return request(
+    path,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify(body),
+    },
+    ZIP_UPLOAD_TIMEOUT_MS,
+  );
+}
+
+export function decideFinReportReview(
+  industry,
+  job,
+  action,
+  { allowProductRemovals = false, allowCompanyRemovals = false } = {},
+) {
+  return decision('/api/finreport/import/review', {
+    jobId: job.jobId,
+    chain: mapHostIndustryToChain(industry),
+    token: job.review.token,
+    action,
+    allowProductRemovals,
+    allowCompanyRemovals,
+  });
+}
+
+export function restoreFinReportVersion(batchId) {
+  return decision('/api/finreport/admin/restore', { batchId, confirm: true });
 }
 
 /** 清空当前产业链的财报归属（不影响其他产业链）。 */

@@ -37,6 +37,10 @@ pnpm dev
 
 ## 数据边界
 
+- 财报证券代码是字符串，查询未命中时不得把它转为内部主键。无代码企业的详情标识用 `id:<company_id>`。三表均值用 `companyIds` 与当前链归属取交集，同一企业只计一次，空名单不回退到全链。修改后在项目根目录运行 `python -m unittest discover -s agent/tests -t agent -p test_finreport_identity.py`，在 `frontend/` 运行 `node --test test/finreport.test.js`。
+- 财报「营业收入构成」允许同名分项。主表上下两块各自按原名和出现次序配对，先编号再过滤空期，补充披露和独立核对区不参与加总。复核、入库、回退、年报与半年报展示都要保留序号。修改后在项目根目录运行 `python -m unittest discover -s agent/tests -t agent -p test_finreport_revenue.py`，在 `frontend/` 运行 `node --test test/finreport.test.js`，核对分项合计和异常提示。
+- 财报 ZIP 整链替换按企业 ID 比较新旧名册。企业报表损坏或缺少必要主表页签时整包拒绝。任何企业退出都要独立复核，确认时在同一写事务内重查待移除企业的报表与剩余归属。回归需覆盖企业总数不变的换户、仅解绑与删除全部历史财报三种情况。
+- 财报 ZIP 中五位港股代码按文本保留前导零。企业全称、证券代码、信用代码须在提交时交叉核对，冲突时整包回滚。北交所换码仅接受已核实的[新旧代码对照](https://www.bse.cn/service/code_mapping.html)，保留已有主档代码。回归要交换跨链上传顺序并重传原包，核对企业标识、报表和指标。
 - 地图展示当前选中产业链的数据：储能、电力、生物医药、人工智能仍读内置分片；集成电路与算力产业只认管理员上传的企业信息表（`uploadOnly`），没有上传就是空状态，不得回落到任何内置企业清单。上市企业筛选与产业链图谱统一使用 `tags` 中的 `上市企业` 口径。
 - 四条产业链是独立样本集，由 `frontend/public/data/industries/index.json` 和各自数据分片登记；不得把其他产业链的企业、标签、三级分类或关系混入当前链路。
 - `ordinary`/`key` 与 `isKey` 仅作为历史研究档案匹配的溯源字段，不要把它们混入当前企业范围筛选；企业标签与二级产业链同样是独立字段。

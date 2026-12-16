@@ -138,6 +138,15 @@ CREATE TABLE IF NOT EXISTS fr_import_batch (
 
 CREATE INDEX IF NOT EXISTS ix_fr_batch_company ON fr_import_batch(company_id, imported_at DESC);
 
+-- 同一法人共享财报。只留存有实际变更的旧报表，不含原 Excel、名册或派生指标。
+CREATE TABLE IF NOT EXISTS fr_report_version (
+  batch_id      INTEGER PRIMARY KEY REFERENCES fr_import_batch(batch_id) ON DELETE CASCADE,
+  subjects_json TEXT NOT NULL,
+  previous_data BLOB NOT NULL,
+  applied_hash  TEXT NOT NULL,
+  restored_at   TEXT
+);
+
 -- 6. 各 Sheet 顶部口径与编制说明表（承接模板各 Sheet 第 2 行）
 CREATE TABLE IF NOT EXISTS fr_statement_note (
   company_id  INTEGER NOT NULL REFERENCES fr_company(company_id) ON DELETE CASCADE,
@@ -328,6 +337,7 @@ CREATE TABLE IF NOT EXISTS fr_revenue_composition (
   dim_type           TEXT NOT NULL DEFAULT 'product'
                      CHECK (dim_type IN ('product', 'region', 'industry')),
   product_name       TEXT NOT NULL,            -- 原表 A 列产品线名（如 '安全与识别芯片'、'租赁收入'）
+  product_seq        INTEGER NOT NULL DEFAULT 1 CHECK (product_seq >= 0), -- 同名行从 1 起，0 仅标识旧库未分行记录
   revenue            REAL,                     -- 营业收入（亿元）
   revenue_share      REAL,                     -- 收入占比（小数）
   cost               REAL,                     -- 营业成本（亿元）
@@ -340,7 +350,7 @@ CREATE TABLE IF NOT EXISTS fr_revenue_composition (
                      CHECK (caliber_flag IN ('', 'new_period', 'legacy_only')),
   batch_id           INTEGER REFERENCES fr_import_batch(batch_id) ON DELETE SET NULL,
   updated_at         TEXT NOT NULL,
-  UNIQUE (company_id, period_code, dim_type, product_name)
+  UNIQUE (company_id, period_code, dim_type, product_name, product_seq)
 );
 
 CREATE INDEX IF NOT EXISTS ix_fr_revcomp_company

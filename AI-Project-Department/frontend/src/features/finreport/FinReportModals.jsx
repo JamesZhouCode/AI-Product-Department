@@ -105,7 +105,7 @@ export function CommandPaletteModal({
                   <div className="cl-comp-cell-name" style={{ flexWrap: 'wrap' }}>
                     <span style={{ fontWeight: 600, fontSize: '13px' }}>{c.name}</span>
                     <span className="cl-mono cl-muted-text" style={{ fontSize: '11px' }}>
-                      {c.stockCode || c.id}
+                      {c.stockCode || '—'}
                     </span>
                     <span
                       className={`cl-entity-pill ${CHAIN_PILL_CLS[c.chain] || 'cl-pill-neutral'}`}
@@ -297,7 +297,7 @@ export function PeerCompareModal({
                         className="cl-mono cl-muted-text"
                         style={{ fontSize: '10px', fontWeight: 400 }}
                       >
-                        {c.stockCode || c.id}
+                        {c.stockCode || '—'}
                       </div>
                     </th>
                   ))}

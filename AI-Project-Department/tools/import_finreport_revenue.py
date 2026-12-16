@@ -84,11 +84,9 @@ def main() -> None:
                     "display_order": int(r.get("RANK") or 0) or None,
                 }
                 (region if dim == "region" else prod).append(item_row)
-        if prod:
-            store.replace_revenue_composition(cid, prod, dim_type="product")
-        if region:
-            store.replace_revenue_composition(cid, region, dim_type="region")
-        return code, len(prod), len(region)
+        # 已有产品/地区分类的期间交给管理员复核，不能用补数脚本整段覆盖。
+        added_products, added_regions = store.supplement_revenue_periods(cid, prod, region)
+        return code, added_products, added_regions
 
     ok = fail = 0
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
@@ -99,7 +97,7 @@ def main() -> None:
                 code, np_, nr = fut.result()
                 ok += 1
                 if i % 25 == 0:
-                    print(f"[{i}/{len(targets)}] {code} 产品{np_} 地区{nr}", flush=True)
+                    print(f"[{i}/{len(targets)}] {code} 新增产品{np_} 新增地区{nr}", flush=True)
             except Exception as exc:  # noqa: BLE001
                 fail += 1
                 print(f"[{i}/{len(targets)}] FAIL {t[1]}: {exc}", flush=True)

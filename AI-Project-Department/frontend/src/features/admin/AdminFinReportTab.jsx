@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReportReview, ReportHistory } from './AdminReportReview';
+import { importStatus } from './finreportReview';
 import { invalidateFinReportCache } from '../finreport/useFinReportData';
 import {
   clearChainFinReports,
+  decideFinReportReview,
+  restoreFinReportVersion,
   fetchFinReportAdminSummary,
   fetchFinReportImportJob,
   isFinReportSupportedIndustry,
@@ -27,7 +31,7 @@ const formatSize = (bytes) => {
 
 const computeProgressPercent = (job) => {
   if (!job) return 0;
-  if (job.status === 'done') return 100;
+  if (job.status === 'done' || job.status === 'review') return 100;
   if (job.phase === 'saving') return 94;
   if (job.phase === 'parsing' && job.total > 0) {
     return Math.min(90, Math.max(6, Math.round(6 + (job.processed / job.total) * 84)));
@@ -35,11 +39,16 @@ const computeProgressPercent = (job) => {
   return 5;
 };
 
-export default function AdminFinReportTab({ industry, onFinReportChange }) {
+export default function AdminFinReportTab(props) {
+  return <FinReportTab key={props.industry} {...props} />;
+}
+
+function FinReportTab({ industry, onFinReportChange }) {
   const supported = isFinReportSupportedIndustry(industry);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [deciding, setDeciding] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [job, setJob] = useState(null);
@@ -106,17 +115,32 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
             return;
           }
           setUploading(false);
+          if (latest.status === 'review') return;
           if (latest.status === 'done') {
             const count = latest.result?.companyCount ?? latest.succeeded ?? 0;
             const passed = latest.result?.checksPassed ?? 0;
             const totalChecks = latest.result?.checksTotal ?? 0;
             const passText =
               totalChecks > 0 ? `，勾稽通过率 ${((passed / totalChecks) * 100).toFixed(1)}%` : '';
-            setMessage(
-              `整链批量替换完成：「${industry}」已入库 ${count} 家企业财报` +
-                `${latest.skipped ? `（跳过非财报表 ${latest.skipped} 份）` : ''}` +
-                `${latest.failed ? `（解析异常 ${latest.failed} 份）` : ''}${passText}。财报页已自动刷新。`,
-            );
+            const counts = latest.result?.reviewCounts;
+            const impact =
+              counts && (latest.result.versionCount || counts.protected || counts.precision)
+                ? `已同步更新已有财报 ${latest.result.versionCount} 家，保护空值 ${counts.protected} 项，保留尾差 ${counts.precision} 项。`
+                : '';
+            const removals = latest.result?.unlinked
+              ? `已从本链移除 ${latest.result.unlinked} 家，其中 ${latest.result.removedOrphans} 家的历史财报已删除。`
+              : '';
+            if (latest.failed > 0) {
+              setError(
+                `本批已写入 ${count} 家，但有 ${latest.failed} 份解析失败，请核对企业名册及历史财报。`,
+              );
+            } else {
+              setMessage(
+                `整链批量替换完成：「${industry}」已入库 ${count} 家企业财报` +
+                  `${latest.skipped ? `（跳过非财报表 ${latest.skipped} 份）` : ''}` +
+                  `${passText}。${removals}${impact}财报页已自动刷新。`,
+              );
+            }
             invalidateFinReportCache();
             onFinReportChange?.();
             await loadSummary();
@@ -133,6 +157,20 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
     },
     [industry, loadSummary, onFinReportChange, stopPolling],
   );
+
+  // 关闭面板不会取消后台任务。返回同一产业链时重新接上该任务。
+  useEffect(() => {
+    const id = summary?.pendingJobId;
+    if (!id || job || uploading || deciding) return;
+    setUploading(true);
+    setJob({
+      jobId: id,
+      status: 'running',
+      phase: 'scanning',
+      currentFile: '正在读取未完成的导入…',
+    });
+    pollJob(id);
+  }, [summary?.pendingJobId, job, uploading, deciding, pollJob]);
 
   const handleZipSelect = async (event) => {
     const file = event.target.files?.[0];
@@ -164,11 +202,7 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
       const started = await startFinReportZipReplace(industry, file);
       if (!mountedRef.current) return;
       setJob(started);
-      if (started.status === 'running') {
-        pollJob(started.jobId);
-      } else {
-        setUploading(false);
-      }
+      pollJob(started.jobId);
     } catch (failure) {
       if (!mountedRef.current) return;
       setUploading(false);
@@ -176,6 +210,52 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
       setError(`上传失败：${failure?.message || String(failure)}`);
     } finally {
       if (fileRef.current) fileRef.current.value = '';
+    }
+  };
+
+  const handleReview = async (action, approvals) => {
+    setDeciding(true);
+    setError('');
+    try {
+      const next = await decideFinReportReview(industry, job, action, approvals);
+      if (!mountedRef.current) return;
+      setSummary((prev) => prev && { ...prev, pendingJobId: null });
+      if (action === 'cancel') {
+        setJob(null);
+        setMessage('已取消导入，原数据未变动。');
+      } else {
+        setJob(next);
+        setUploading(true);
+        pollJob(next.jobId);
+      }
+    } catch (failure) {
+      if (!mountedRef.current) return;
+      setError(failure.message);
+      setJob(null);
+      await loadSummary();
+    } finally {
+      if (mountedRef.current) setDeciding(false);
+    }
+  };
+
+  const handleRestore = async (batchId) => {
+    setDeciding(true);
+    setMessage('');
+    setError('');
+    try {
+      const result = await restoreFinReportVersion(batchId);
+      invalidateFinReportCache();
+      onFinReportChange?.();
+      if (!mountedRef.current) return;
+      setJob(null);
+      setMessage(
+        `已恢复批次 ${batchId} 更新前的 ${result.restored} 家财报，所有相关产业链同步生效。`,
+      );
+      await loadSummary();
+    } catch (failure) {
+      if (mountedRef.current) setError(failure.message);
+    } finally {
+      if (mountedRef.current) setDeciding(false);
     }
   };
 
@@ -245,8 +325,10 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
     summary?.passRate !== null && summary?.passRate !== undefined
       ? `勾稽通过率 ${(summary.passRate * 100).toFixed(1)}%`
       : '';
-  const busy = uploading || clearing;
+  const reviewing = job?.status === 'review';
+  const busy = uploading || clearing || deciding || reviewing || job?.status === 'running';
   const progressPct = computeProgressPercent(job);
+  const status = job && importStatus(job, progressPct);
 
   return (
     <div className="admin-body" data-testid="admin-finreport-tab">
@@ -270,7 +352,7 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
                 ]
                   .filter(Boolean)
                   .join(' · ')
-              : '上传当前产业链的整包财报 ZIP，将自动解析并批量替换当前产业链的财报数据'}
+              : '上传整链 ZIP。已有企业的报表发生变化时，需先复核。'}
           </small>
         </div>
       </div>
@@ -295,10 +377,7 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
                   : '正在上传并扫描压缩包…'
               : `点击选择「${industry}」财报 ZIP 压缩包（整链批量替换）`}
           </strong>
-          <span>
-            支持含多层子目录的整链财报包（如 300+ 份五页基础分析表
-            Excel）；严格绑定当前产业链、不保留原件，自动跳过总览汇总表与非报表文件，全量解析确认有效后原子替换当前链财报。
-          </span>
+          <span>请上传完整名册。企业报表解析失败时整包不写入，移除企业前须单独确认。</span>
         </label>
       </div>
 
@@ -306,17 +385,11 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
         <section className="admin-job-card" data-testid="admin-finreport-job">
           <div className="admin-job-head">
             <b title={job.fileName}>{job.fileName}</b>
-            <span className={`admin-job-badge is-${job.status}`}>
-              {job.status === 'running'
-                ? `${progressPct}%`
-                : job.status === 'done'
-                  ? '替换完成'
-                  : '导入失败'}
-            </span>
+            <span className={`admin-job-badge is-${status.state}`}>{status.label}</span>
           </div>
           <div className="admin-progress-track" aria-hidden="true">
             <div
-              className={`admin-progress-fill is-${job.status}`}
+              className={`admin-progress-fill is-${status.state}`}
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -351,6 +424,38 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
         </section>
       )}
 
+      {reviewing && (
+        <ReportReview
+          key={job.jobId}
+          review={job.review}
+          busy={deciding}
+          onDecision={handleReview}
+        />
+      )}
+      {message && (
+        <p className="admin-success" role="status">
+          {message}
+        </p>
+      )}
+      {error && (
+        <p className="admin-error" role="alert">
+          {error}
+        </p>
+      )}
+      {job?.status === 'running' && !uploading && job.jobId && (
+        <button
+          type="button"
+          className="admin-ghost"
+          onClick={() => {
+            setUploading(true);
+            setError('');
+            pollJob(job.jobId);
+          }}
+        >
+          重新查询本次导入
+        </button>
+      )}
+      <ReportHistory versions={summary?.versions} busy={busy} onRestore={handleRestore} />
       <section className="admin-file-section" data-testid="admin-finreport-list">
         <div className="admin-file-section-head">
           <h3>当前链已入库财报企业</h3>
@@ -445,22 +550,9 @@ export default function AdminFinReportTab({ industry, onFinReportChange }) {
         )}
       </div>
 
-      {message && (
-        <p className="admin-success" role="status">
-          {message}
-        </p>
-      )}
-      {error && (
-        <p className="admin-error" role="alert">
-          {error}
-        </p>
-      )}
-
       <p className="admin-hint">
-        整链批量替换口径：先在后台完成压缩包内所有标准五页基础分析表（资产负债表 / 利润表 /
-        现金流量表 / 营业收入构成）的解析，确认至少包含 1 份有效财报后，再单事务替换「{industry}
-        」的财报归属与报表， 并自动清理已无任何链归属的孤儿数据；不落盘原始 Excel
-        文件，其他产业链数据完全隔离不受影响。
+        同一家企业在各链共用一份财报。确认移除后，无其他产业链归属的企业及历史财报将被删除，
+        版本回退无法恢复被移除的企业。系统不保存上传的 ZIP 原件。
       </p>
     </div>
   );

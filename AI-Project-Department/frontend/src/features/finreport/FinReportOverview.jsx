@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   OVERVIEW_SPEC,
   ROSTER_SORT_OPTIONS,
+  buildPaginationItems,
   computeChainOverviewStats,
   filterAtlasFinCompanies,
   fmtNum,
   fmtPct,
   getChainColorVar,
+  parseTargetPage,
 } from './finreportModel';
 import { PAGE_SIZE_OPTIONS } from './useFinReportData';
 import { ChainIcon, DeltaPill, FormulaTip } from './FinReportIcons';
@@ -45,9 +47,11 @@ export default function FinReportOverview({
 }) {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(30);
+  const [jumpPage, setJumpPage] = useState('');
 
   useEffect(() => {
     setPage(1);
+    setJumpPage('');
   }, [
     chain,
     segmentFilter,
@@ -121,6 +125,21 @@ export default function FinReportOverview({
   const totalPages = Math.max(1, Math.ceil(totalMatched / pageSize));
   const safePage = Math.min(page, totalPages);
   const visibleComps = filteredRoster.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const pageItems = buildPaginationItems(safePage, totalPages);
+
+  const goToPage = (target) => {
+    const clamped = Math.min(totalPages, Math.max(1, target));
+    setPage(clamped);
+    setJumpPage('');
+  };
+
+  const handleJumpSubmit = (e) => {
+    e.preventDefault();
+    const target = parseTargetPage(jumpPage, totalPages);
+    if (target !== null) {
+      goToPage(target);
+    }
+  };
 
   const scopedTotal = scopedListed.length;
   const scopedCoveredCount = scopedCovered.length;
@@ -176,7 +195,14 @@ export default function FinReportOverview({
             <span className="cl-mono cl-metric-idx">{spec.num}</span>
             <span className="cl-metric-label cl-truncate">{spec.label}</span>
           </div>
-          <FormulaTip formula={spec.formula} align="right" />
+          <FormulaTip
+            formula={
+              overviewAgg === 'avg'
+                ? `${spec.formula} · 本期有效 ${st.validSampleCount} 户${st.excludedCount ? `，剔除超出 ±500% 的 ${st.excludedCount} 户` : ''}`
+                : spec.formula
+            }
+            align="right"
+          />
         </div>
 
         <div className="cl-metric-mid">
@@ -648,10 +674,10 @@ export default function FinReportOverview({
                             className="cl-num cl-pill-neutral"
                             style={{ fontSize: '10px', padding: '1px 6px', borderRadius: '4px' }}
                           >
-                            {allCovered.length}户
+                            已覆盖 {allCovered.length}户
                           </span>
                         </div>
-                        <div className="cl-comp-seg">全链 2025年报算术均值</div>
+                        <div className="cl-comp-seg">2025 年报 · 各指标按有效户数计算</div>
                       </td>
                       <td className="cl-num" style={{ fontWeight: 600 }}>
                         {fmtNum(benchStats.rev?.v25, 2)}
@@ -720,7 +746,15 @@ export default function FinReportOverview({
                               {c.stockCode && (
                                 <span className="cl-mono cl-comp-code">{c.stockCode}</span>
                               )}
-                              {!hasReport && (
+                              {c.identityConflict && (
+                                <span
+                                  className="cl-pill-neutral cl-missing-badge"
+                                  title="名录与财报标识不一致或重复，请核对主档"
+                                >
+                                  标识待核
+                                </span>
+                              )}
+                              {!hasReport && !c.identityConflict && (
                                 <span className="cl-pill-neutral cl-missing-badge">暂无财报</span>
                               )}
                             </div>
@@ -789,9 +823,8 @@ export default function FinReportOverview({
                 <select
                   value={pageSize}
                   onChange={(e) => setPageSize(Number(e.target.value))}
-                  className="cl-btn-subtle cl-select"
+                  className="cl-btn-subtle cl-select cl-pager-select"
                   aria-label="每页条数"
-                  style={{ height: '28px', fontSize: '11.5px', padding: '0 8px' }}
                 >
                   {PAGE_SIZE_OPTIONS.map((sz) => (
                     <option key={sz} value={sz}>
@@ -802,19 +835,63 @@ export default function FinReportOverview({
                 <button
                   type="button"
                   disabled={safePage <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => goToPage(safePage - 1)}
                   className="cl-btn-spring cl-btn-subtle cl-pager-btn"
                 >
                   上一页
                 </button>
+                <div className="cl-pager-pages" role="navigation" aria-label="页码导航">
+                  {pageItems.map((item) =>
+                    typeof item === 'number' ? (
+                      <button
+                        key={item}
+                        type="button"
+                        onClick={() => goToPage(item)}
+                        aria-label={`第 ${item} 页`}
+                        aria-current={item === safePage ? 'page' : undefined}
+                        className={`cl-btn-spring cl-btn-subtle cl-pager-btn cl-pager-num cl-num ${
+                          item === safePage ? 'is-active' : ''
+                        }`}
+                      >
+                        {item}
+                      </button>
+                    ) : (
+                      <span key={item} className="cl-pager-ellipsis" aria-hidden="true">
+                        …
+                      </span>
+                    ),
+                  )}
+                </div>
                 <button
                   type="button"
                   disabled={safePage >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => goToPage(safePage + 1)}
                   className="cl-btn-spring cl-btn-subtle cl-pager-btn"
                 >
                   下一页
                 </button>
+                <form className="cl-pager-jump" onSubmit={handleJumpSubmit}>
+                  <span className="cl-pager-jump-lbl">跳至</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={jumpPage}
+                    onChange={(e) => setJumpPage(e.target.value.replace(/\D/g, ''))}
+                    placeholder={String(safePage)}
+                    disabled={totalPages <= 1}
+                    aria-label="跳转页码"
+                    className="cl-btn-subtle cl-pager-jump-input cl-num"
+                  />
+                  <span className="cl-pager-jump-lbl">页</span>
+                  <button
+                    type="submit"
+                    disabled={totalPages <= 1 || !jumpPage.trim()}
+                    className="cl-btn-spring cl-btn-subtle cl-pager-btn cl-pager-jump-btn"
+                  >
+                    跳转
+                  </button>
+                </form>
               </div>
             </div>
           )}

@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { createServer } from 'vite';
 
 import {
   BS_GROUPS,
@@ -11,6 +14,7 @@ import {
   OVERVIEW_SPEC,
   SHEET_TABS,
   buildAtlasAlignedFinReport,
+  buildPaginationItems,
   computeChainOverviewStats,
   extractStockCodes,
   filterAndSortCompanies,
@@ -22,6 +26,7 @@ import {
   getDeltaMeta,
   getIndustryAvgDiffMeta,
   mapHostIndustryToChain,
+  parseTargetPage,
 } from '../src/features/finreport/finreportModel.js';
 import { NAV_GROUPS, tabDisabledOf } from '../src/features/app/navGroups.js';
 
@@ -273,6 +278,110 @@ test('extractStockCodes handles dual A+H codes and exchange suffixes', () => {
   assert.deepEqual(extractStockCodes(''), []);
 });
 
+test('港股代码保留前导零，只有明确的 HK 后缀才补足短码', () => {
+  assert.deepEqual(extractStockCodes('0666.hk / 00666 / 300757.SZ'), ['00666', '300757']);
+  assert.deepEqual(extractStockCodes('666 00666.SH 000001.HK id:666'), []);
+});
+
+test('完整港股代码只匹配证券代码，避免命中信用代码或六位代码中的相同数字', () => {
+  const rows = [
+    { id: '00666', stockCode: '00666' },
+    { id: '300409', stockCode: '300409', creditCode: '914400000666000001' },
+    { id: '006661', stockCode: '006661' },
+  ];
+  for (const query of ['00666', '0666.HK']) {
+    assert.deepEqual(
+      filterAtlasFinCompanies(rows, { query }).map((r) => r.id),
+      ['00666'],
+    );
+  }
+});
+
+test('一户财报只统计一次，营收为零保留，空值剔除', () => {
+  const rows = [
+    { companyId: 5, reportId: '00666', kpi: { rev25: 30 } },
+    { companyId: 5, reportId: 'id:5', kpi: { rev25: 30 } },
+    { companyId: 6, reportId: '000001', kpi: { rev25: 0 } },
+    { companyId: 7, reportId: '600000', kpi: { rev25: null } },
+  ];
+  const avg = computeChainOverviewStats(rows, 'avg');
+  assert.equal(avg.rev.v25, 15);
+  assert.equal(avg.rev.validSampleCount, 2);
+  assert.equal(computeChainOverviewStats(rows, 'med').rev.v25, 15);
+  assert.equal(computeChainOverviewStats(rows, 'sum').rev.v25, 30);
+});
+
+test('比率均值与三表一致，按有值户数决定是否剔除极端值', () => {
+  const rows = [6, 0.5, null, null, null, null].map((dr25) => ({ kpi: { dr25 } }));
+  const small = computeChainOverviewStats(rows).dr;
+  assert.equal(small.v25, 3.25);
+  assert.equal(small.validSampleCount, 2);
+  const large = computeChainOverviewStats([...rows, ...Array(4).fill(rows[1])]).dr;
+  assert.equal(large.v25, 0.5);
+  assert.equal(large.excludedCount, 1);
+});
+
+test('核实的北交所换码保留财报主键，按名录新码也可查询同一户', () => {
+  const company = {
+    name: '北京凯德石英股份有限公司',
+    creditCode: 'A',
+    stockCode: '920179',
+    tags: ['上市企业'],
+    industry: '算力产业',
+    chain: '算力设备与网络',
+  };
+  const aligned = buildAtlasAlignedFinReport({
+    atlas: { companies: [company] },
+    selectedIndustry: '算力产业',
+    finreportCompanies: [
+      { id: '835179', stockCodeAliases: ['920179'], full: company.name, creditCode: 'A' },
+    ],
+  });
+  assert.equal(aligned.companies[0].identityConflict, false);
+  for (const query of ['920179', '835179']) {
+    const rows = filterAtlasFinCompanies(aligned.companies, { query });
+    assert.equal(rows[0].reportId, '835179');
+  }
+});
+
+test('名单错码时按信用代码和全称核对，重复代码不能占用其他企业财报', () => {
+  const company = (name, creditCode, stockCode) => ({
+    name,
+    creditCode,
+    stockCode,
+    tags: ['上市企业'],
+    industry: '算力产业',
+    chain: '算力设备与网络',
+  });
+  const atlas = {
+    companies: [
+      company('威腾电气集团股份有限公司', 'A', '688226'),
+      company('深圳市英威腾电气股份有限公司', 'B', '688226'),
+      company('其他企业', 'C', '688226'),
+      company('港股企业', 'D', '0666.HK'),
+    ],
+  };
+  const aligned = buildAtlasAlignedFinReport({
+    atlas,
+    selectedIndustry: '算力产业',
+    finreportCompanies: [
+      { id: '688226', companyId: 1, full: atlas.companies[0].name, creditCode: 'A' },
+      { id: '002334', companyId: 2, full: atlas.companies[1].name, creditCode: 'B' },
+      { id: '00666', companyId: 3, full: atlas.companies[3].name, creditCode: 'D' },
+    ],
+  });
+  const [first, second, other, hk] = aligned.companies;
+  assert.equal(first.reportId, '688226');
+  assert.equal(second.reportId, '002334');
+  assert.equal(second.stockCode, '002334');
+  assert.equal(second.identityConflict, true);
+  assert.equal(other.hasFinReport, false);
+  assert.equal(hk.companyId, 3);
+  assert.equal(aligned.coveredTotal, 3);
+  assert.equal(aligned.companyById.get('688226'), first);
+  assert.equal(new Set(aligned.companies.map((c) => c.id)).size, 4);
+});
+
 test('buildAtlasAlignedFinReport aligns 3-tier skeleton, filters listed companies, and attaches finreports as supplementary data', () => {
   const atlas = {
     atlasPalette: [
@@ -429,4 +538,81 @@ test('buildAtlasAlignedFinReport aligns 3-tier skeleton, filters listed companie
     missingOnly.map((c) => c.id),
     ['688999'],
   );
+});
+
+test('buildPaginationItems builds compact fixed-width page list with ellipses', () => {
+  assert.deepEqual(buildPaginationItems(1, 1), [1]);
+  assert.deepEqual(buildPaginationItems(3, 7), [1, 2, 3, 4, 5, 6, 7]);
+  assert.deepEqual(buildPaginationItems(1, 13), [1, 2, 3, 4, 5, 'ellipsis-right', 13]);
+  assert.deepEqual(buildPaginationItems(4, 13), [1, 2, 3, 4, 5, 'ellipsis-right', 13]);
+  assert.deepEqual(buildPaginationItems(7, 13), [
+    1,
+    'ellipsis-left',
+    6,
+    7,
+    8,
+    'ellipsis-right',
+    13,
+  ]);
+  assert.deepEqual(buildPaginationItems(10, 13), [1, 'ellipsis-left', 9, 10, 11, 12, 13]);
+  assert.deepEqual(buildPaginationItems(13, 13), [1, 'ellipsis-left', 9, 10, 11, 12, 13]);
+});
+
+test('parseTargetPage validates and clamps jump page numbers safely', () => {
+  assert.equal(parseTargetPage('8', 13), 8);
+  assert.equal(parseTargetPage(' 1 ', 13), 1);
+  assert.equal(parseTargetPage('0', 13), 1);
+  assert.equal(parseTargetPage('99', 13), 13);
+  assert.equal(parseTargetPage('', 13), null);
+  assert.equal(parseTargetPage('abc', 13), null);
+  assert.equal(parseTargetPage('-2', 13), null);
+});
+
+test('营业收入构成按真实明细展示，勾稽异常可见', async (t) => {
+  const vite = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false, watch: null },
+    optimizeDeps: { noDiscovery: true },
+    esbuild: { jsx: 'automatic' },
+  });
+  t.after(() => vite.close());
+  const { SheetRev } = await vite.ssrLoadModule('/src/features/finreport/FinReportTables.jsx');
+  const row = (productSeq, revenue, share) => ({
+    l: '其他',
+    productSeq,
+    r: [null, null, null, revenue, null],
+    rs: [null, null, null, share, null],
+  });
+  const render = (company) =>
+    renderToStaticMarkup(createElement(SheetRev, { company }))
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/\s+/g, ' ');
+  await t.test('低于千分之一的项目也计入图表总额', () => {
+    const text = render({
+      revProd: [row(1, 481.07, 0.9993), { ...row(1, 0.33, 0.0007), l: '甲' }],
+    });
+    assert.match(text, /481\.4 亿元/);
+    assert.doesNotMatch(text, /勾稽异常/);
+  });
+  await t.test('两行同名产品可区分，半年报只匹配对应的一行', () => {
+    const text = render({
+      revProd: [row(1, 76.61, 0.9957), row(2, 0.33, 0.0043)],
+      halfYear: {
+        periodCode: '2026H1',
+        revProd: [{ productName: '其他', productSeq: 2, revenue: 3, revenueShare: 1 }],
+      },
+    });
+    assert.match(text, /3\.0 亿元/);
+    assert.match(text, /其他（1）/);
+    assert.match(text, /其他（2）/);
+  });
+  await t.test('少计金额及所属期明确标记，不能作为正常合计', () => {
+    const text = render({
+      revProd: [row(1, 404.79, 0.8409)],
+      reconciliation: { productDiffs: [{ period: '2025', code: 'is_rev_sum', diff: 76.610121 }] },
+    });
+    assert.match(text, /勾稽异常/);
+    assert.match(text, /2025年.*营业收入.*76\.61 亿元/);
+    assert.match(text, /合计.*待核/);
+  });
 });
