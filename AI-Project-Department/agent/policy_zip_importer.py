@@ -144,6 +144,7 @@ class PolicyZipImportManager:
         zip_size: int,
         zip_sha: str,
         policy_store: Any,
+        on_done: Any = None,
     ) -> dict[str, Any]:
         if self.has_active():
             raise RuntimeError("已有政策导入任务正在进行，请等待完成")
@@ -174,7 +175,7 @@ class PolicyZipImportManager:
             self._prune_locked()
         threading.Thread(
             target=self._run_worker,
-            args=(job_id, tmp_path, policy_store),
+            args=(job_id, tmp_path, policy_store, on_done),
             daemon=True,
         ).start()
         return self.get_job(job_id)  # type: ignore[return-value]
@@ -193,7 +194,9 @@ class PolicyZipImportManager:
             if job:
                 job.update(fields)
 
-    def _run_worker(self, job_id: str, tmp_path: Path, policy_store: Any) -> None:
+    def _run_worker(
+        self, job_id: str, tmp_path: Path, policy_store: Any, on_done: Any = None
+    ) -> None:
         try:
             with zipfile.ZipFile(tmp_path, "r") as zf:
                 entries = zf.infolist()
@@ -277,6 +280,11 @@ class PolicyZipImportManager:
                 skipped=skipped, skippedFiles=skipped_files, errors=errors,
                 currentFile="", result=res, finishedAt=utc_now(),
             )
+            if callable(on_done):
+                try:
+                    on_done()
+                except Exception:  # noqa: BLE001 —— 记录失败不影响导入结果
+                    pass
         except PolicyZipImportError as exc:
             self._update(job_id, status="error", phase="error", error=str(exc), currentFile="", finishedAt=utc_now())
         except Exception as exc:  # noqa: BLE001

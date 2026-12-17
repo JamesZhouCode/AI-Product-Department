@@ -52,8 +52,8 @@ function templateUploads() {
   return [{ name: '储能_企业信息表.xlsx', buffer }];
 }
 
-test('管理员默认口令为 112358', () => {
-  assert.equal(ADMIN_PASSWORD, '112358');
+test('管理员默认口令已更新', () => {
+  assert.equal(ADMIN_PASSWORD, '6,H^Z93vUb(UCa$@37');
 });
 
 test('真实表头口径：主要环节 / 全部环节 / 上市 / 分层 / 省 正确解析', () => {

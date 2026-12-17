@@ -6,6 +6,59 @@ import { industryGroupFor } from '../../chainPalette';
 import { ADMIN_PASSWORD } from './atlasDataSource';
 
 const DEFAULT_TIMEOUT_MS = 60000;
+// 数据包原包 30 MB 级、解析结果原始 JSON 可达 155 MB：内网/远程访问上传耗时可能
+// 远超默认 60 秒，给足 30 分钟；同时通过 XHR 上报上传进度（避免界面看似卡死）。
+const UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
+
+/** 带上传进度的 XHR 请求（fetch 无法获取上传进度）。 */
+function uploadWithProgress(
+  path,
+  { method, body, headers = {}, timeout = UPLOAD_TIMEOUT_MS, onProgress },
+) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, path);
+    xhr.timeout = timeout;
+    Object.entries(headers).forEach(([key, value]) => xhr.setRequestHeader(key, value));
+    xhr.upload.onprogress = (event) => {
+      if (!event.lengthComputable || !onProgress) return;
+      onProgress(event.total ? event.loaded / event.total : 0);
+    };
+    xhr.onload = () => {
+      let payload;
+      try {
+        payload = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        payload = null;
+      }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(payload);
+      else reject(new Error(payload?.error || `HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error('网络错误：上传中断或后端不可达'));
+    xhr.ontimeout = () =>
+      reject(new Error(`上传超时（${Math.round(timeout / 1000)} 秒），请检查网络或后端服务后重试`));
+    xhr.onabort = () => reject(new Error('上传已取消'));
+    xhr.send(body);
+  });
+}
+
+/** 解析结果 JSON 文本；浏览器支持 CompressionStream 时 gzip 压缩（155 MB → 约 15 MB）。 */
+async function encodePayload(payload) {
+  const text = JSON.stringify(payload);
+  const rawHeaders = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (typeof CompressionStream === 'undefined') return { body: text, headers: rawHeaders };
+  try {
+    const stream = new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'));
+    const compressed = await new Response(stream).arrayBuffer();
+    if (!compressed.byteLength) return { body: text, headers: rawHeaders };
+    return {
+      body: compressed,
+      headers: { ...rawHeaders, 'Content-Encoding': 'gzip' },
+    };
+  } catch {
+    return { body: text, headers: rawHeaders };
+  }
+}
 
 /** 产业组 id：后端按 storage / compute 这类 id 落库，不能直接传中文产业链名。 */
 const groupKey = (industryId) => (industryId ? industryGroupFor(industryId) : '');
@@ -32,6 +85,12 @@ async function request(path, options = {}, timeout = DEFAULT_TIMEOUT_MS) {
 }
 
 const authHeaders = () => ({ 'X-Atlas-Token': ADMIN_PASSWORD });
+
+/** 管理员上传时间记录（产业图谱数据 / 财报分析数据 / 政策库 / 行业报告）。 */
+export async function fetchUploadHistory() {
+  const payload = await request('/api/upload-history', {}, 15000);
+  return Array.isArray(payload?.items) ? payload.items : [];
+}
 
 /** 后端数据服务是否可用（健康检查，10s 超时；后端统计首次可能稍慢）。 */
 export async function atlasBackendAvailable() {
@@ -123,35 +182,32 @@ export async function fetchAtlasFileContent(fileId) {
  * 表名校验在前端解析前完成，这里只负责把校验通过的包落库；服务端会在
  * 单事务里清掉旧包再写入新包，因此「导入新压缩包 = 完全覆盖旧内容」。
  */
-export async function uploadAtlasZip(industryId, { name, buffer, tableCount = 0 }) {
+export async function uploadAtlasZip(industryId, { name, buffer, tableCount = 0, onProgress }) {
   const params = new URLSearchParams({
     industry: groupKey(industryId),
     name,
     kind: tableCount ? `产业图谱数据包（${tableCount} 张表）` : '产业图谱数据包',
     tables: String(tableCount || 0),
   });
-  return request(
-    `/api/atlas/zip?${params.toString()}`,
-    {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream', ...authHeaders() },
-      body: buffer,
-    },
-    300000,
-  );
+  return uploadWithProgress(`/api/atlas/zip?${params.toString()}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/octet-stream', ...authHeaders() },
+    body: buffer,
+    timeout: UPLOAD_TIMEOUT_MS,
+    onProgress,
+  });
 }
 
 /** 写入数据包的解析结果（整包覆盖该文件行）。 */
-export async function uploadAtlasPayload(fileId, payload) {
-  return request(
-    `/api/atlas/file/${fileId}/data`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json; charset=utf-8', ...authHeaders() },
-      body: JSON.stringify(payload),
-    },
-    300000,
-  );
+export async function uploadAtlasPayload(fileId, payload, { onProgress } = {}) {
+  const { body, headers } = await encodePayload(payload);
+  return uploadWithProgress(`/api/atlas/file/${fileId}/data`, {
+    method: 'POST',
+    headers: { ...headers, ...authHeaders() },
+    body,
+    timeout: UPLOAD_TIMEOUT_MS,
+    onProgress,
+  });
 }
 
 /** 永久删除后端单个文件（不回收站，不可恢复）。 */

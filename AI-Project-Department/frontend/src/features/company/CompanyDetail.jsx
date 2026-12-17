@@ -365,14 +365,6 @@ export default function CompanyDetail({
   );
   // 企业资质：来自企业信息表 7 个「（是/否）」列，与手工标签分开展示（不可离线编辑）。
   const qualificationTags = companyQualificationTags(entity);
-  // evidence 兼容：分片数据里可能是数组、字符串或对象，统一转成数组展示
-  const evidenceList = Array.isArray(entity.evidence)
-    ? entity.evidence
-    : typeof entity.evidence === 'string' && entity.evidence.trim()
-      ? [entity.evidence]
-      : entity.evidence && typeof entity.evidence === 'object'
-        ? Object.values(entity.evidence).filter((v) => typeof v === 'string' && v.trim())
-        : [];
   // 供销关系（链上 + 链外）统一在下方 CompanySupplyRelations 里合并、排序、折叠展示。
   return (
     <div className="detail-content">
@@ -483,18 +475,6 @@ export default function CompanyDetail({
         onSelectRelation={onSelectRelation}
       />
       <CompanyRelationsPanel entity={entity} />
-      <div className="detail-section">
-        <div className="section-title">
-          <span>数据证据</span>
-          <em>{evidenceList.length} 项</em>
-        </div>
-        <div className="evidence-list">
-          {evidenceList.slice(0, 5).map((item, index) => (
-            <span key={`${item}-${index}`}>{item}</span>
-          ))}
-          {!evidenceList.length && <span className="muted">待补来源</span>}
-        </div>
-      </div>
     </div>
   );
 }

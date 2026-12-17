@@ -9,7 +9,7 @@ import {
 import { buildMarketingState } from '../marketing/marketingModel.js';
 
 // 管理员入口默认口令。仅用于前端本地演示，不提供真实鉴权能力。
-export const ADMIN_PASSWORD = '112358';
+export const ADMIN_PASSWORD = '6,H^Z93vUb(UCa$@37';
 
 const STORAGE_PREFIX = 'baihe-admin-atlas:';
 const STORAGE_VERSION = 3;
@@ -405,7 +405,10 @@ export function readAtlasOverride(industryId) {
 /**
  * 写入管理员上传的数据源。保存后由 App 层递增版本号触发全站重读。
  */
-export function saveAtlasOverride(industryId, { fileName, data, uploadedAt, cleared = false }) {
+export function saveAtlasOverride(
+  industryId,
+  { fileName, data, uploadedAt, cleared = false, localOnly = false },
+) {
   const store = storage();
   if (!store || !industryId) return null;
   const key = storageKey(industryId);
@@ -417,6 +420,9 @@ export function saveAtlasOverride(industryId, { fileName, data, uploadedAt, clea
     // cleared：上传文件被全部删除后的「空数据源」状态，
     // 与「从未上传」（无存档）区分开，避免前端回落到内置静态分片。
     cleared: Boolean(cleared),
+    // localOnly：解析结果只在当前浏览器，未写入后端（后端上传失败/超时）。
+    // 前台页面只认后端数据源，需在管理面板明确提示，不能当成导入成功。
+    localOnly: Boolean(localOnly),
     data: packData(data, { relationLimit, bidLimit }),
   });
   // 配额兜底：关系表 / 招投标事件过大时按上限逐级下调重试，优先保证企业数据能落盘

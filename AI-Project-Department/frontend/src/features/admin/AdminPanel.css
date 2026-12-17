@@ -155,6 +155,15 @@
   background: #1769e0;
 }
 
+.admin-source-state.is-local-only {
+  border-color: #f1c27d;
+  background: #fff8ec;
+}
+
+.admin-source-state.is-local-only .admin-state-dot {
+  background: #d97706;
+}
+
 .admin-source-state b {
   display: block;
   color: #1f2f48;
@@ -683,4 +692,177 @@
 
 .admin-job-problems li + li {
   margin-top: 2px;
+}
+
+/* 底部「本地存储」可点击入口 + 上传记录二级弹窗 */
+.admin-hint-link {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  cursor: inherit;
+  text-decoration: none;
+}
+
+.admin-hint-link:hover {
+  color: inherit;
+}
+
+.admin-sub-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 240;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(16, 32, 54, 0.36);
+  backdrop-filter: blur(2px);
+}
+
+.admin-sub-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(520px, 100%);
+  max-height: min(640px, 86vh);
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #dfe6f0;
+  border-radius: 14px;
+  box-shadow: 0 24px 60px rgba(20, 43, 76, 0.26);
+  animation: adminPanelIn 0.16s ease;
+}
+
+.admin-sub-panel.is-compact {
+  width: min(380px, 100%);
+}
+
+.admin-sub-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px 14px;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.admin-sub-head h3 {
+  margin: 0;
+  color: #16243a;
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.admin-sub-head small {
+  display: block;
+  margin-top: 4px;
+  color: #8a97aa;
+  font-size: 11px;
+}
+
+.upload-history-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px 20px;
+}
+
+.upload-history-auth-form label {
+  color: #35445c;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.upload-history-auth-form input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #d7e0ec;
+  border-radius: 9px;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+.upload-history-auth-form input:focus {
+  border-color: #1769e0;
+  box-shadow: 0 0 0 3px rgba(23, 105, 224, 0.12);
+}
+
+.upload-history-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.upload-history-actions .admin-ghost,
+.upload-history-actions .admin-primary {
+  flex: 0 0 auto;
+  min-width: 76px;
+  margin-top: 0;
+  padding: 9px 16px;
+}
+
+.upload-history-body {
+  padding: 16px 20px 20px;
+  overflow: auto;
+}
+
+.upload-history-empty {
+  margin: 0;
+  padding: 24px 0;
+  color: #8a97aa;
+  font-size: 12px;
+  text-align: center;
+}
+
+.upload-history-table-wrap {
+  border: 1px solid #eef2f7;
+  border-radius: 10px;
+  overflow: auto;
+  max-height: 420px;
+}
+
+.upload-history-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.upload-history-table th,
+.upload-history-table td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid #eef2f7;
+}
+
+.upload-history-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f7f9fc;
+  color: #64748b;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.upload-history-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.upload-history-table td:first-child {
+  color: #16243a;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.upload-history-table td:last-child {
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }

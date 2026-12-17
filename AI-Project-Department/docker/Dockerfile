@@ -7,6 +7,7 @@ ENV TZ=Asia/Shanghai \
     ATLAS_DB=/data/atlas.db \
     FINREPORT_DB=/data/finreport.db \
     POLICY_DB=/data/policy.db \
+    REPORT_DB=/data/report.db \
     AGENT_HOST=0.0.0.0 \
     AGENT_PORT=8080
 

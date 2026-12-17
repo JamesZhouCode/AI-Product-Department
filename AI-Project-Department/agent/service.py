@@ -73,12 +73,22 @@ from policy_zip_importer import (  # noqa: E402
     MAX_ZIP_UPLOAD_BYTES as POLICY_MAX_ZIP_UPLOAD_BYTES,
 )
 from report_store import ReportStore  # noqa: E402
+from upload_history import (  # noqa: E402
+    KIND_ATLAS,
+    KIND_FINREPORT,
+    KIND_POLICY,
+    KIND_REPORT,
+    UploadHistoryStore,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
 FINREPORT_DB_PATH = os.environ.get("FINREPORT_DB") or str(BASE_DIR / "data" / "finreport.db")
 POLICY_DB_PATH = os.environ.get("POLICY_DB") or str(BASE_DIR / "data" / "policy.db")
 REPORT_DB_PATH = os.environ.get("REPORT_DB") or str(BASE_DIR / "data" / "report.db")
+UPLOAD_HISTORY_DB_PATH = (
+    os.environ.get("UPLOAD_HISTORY_DB") or str(Path(DB_PATH).with_name("upload_history.db"))
+)
 HOST = os.environ.get("AGENT_HOST") or "127.0.0.1"
 PORT = int(os.environ.get("AGENT_PORT") or "8787")
 MAX_BODY = 512 * 1024 * 1024
@@ -189,8 +199,18 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     policy_store: PolicyStore | None = None  # 由 serve() 注入
     policy_importer: PolicyZipImportManager = PolicyZipImportManager()
     report_store: ReportStore | None = None  # 由 serve() 注入
+    upload_history: UploadHistoryStore | None = None  # 由 serve() 注入
 
     # ---- 基础工具 ---------------------------------------------------------
+
+    def _record_upload(self, kind: str):
+        """登记一次成功上传（类型 + 时间）；记录失败不影响上传结果。"""
+        if self.upload_history is None:
+            return
+        try:
+            self.upload_history.record(kind)
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
 
     def end_headers(self):
         # 所有响应（JSON、下载、静态资源、304/404/500、预检）统一允许跨域，
@@ -298,6 +318,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/health":
                 return self._handle_health()
+            if path == "/api/upload-history":
+                return self._handle_upload_history()
             # ---- 政策库（独立 policy.db） ----
             if path == "/api/policies":
                 return self._handle_policy_list(params)
@@ -447,6 +469,11 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             traceback.print_exc()
             return self._send_json(500, {"error": str(failure)})
 
+    def _handle_upload_history(self):
+        """管理员上传时间记录（类型 + 时间两列，最新在前）。"""
+        items = self.upload_history.list_all() if self.upload_history is not None else []
+        return self._send_json(200, {"items": items})
+
     # ---- 处理器 -----------------------------------------------------------
 
     def _handle_health(self):
@@ -513,6 +540,13 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._check_token():
             return None
         body = self._read_body()
+        # 解析结果可达上百 MB（储能 155 MB）：前端支持的浏览器会 gzip 压缩后上传
+        # （Content-Encoding: gzip），这里按 gzip 魔数透明解压，未压缩的旧请求照常处理。
+        if body[:2] == b"\x1f\x8b":
+            try:
+                body = gzip.decompress(body)
+            except OSError as failure:
+                return self._send_json(400, {"error": f"payload gzip 解压失败：{failure}"})
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as failure:
@@ -696,6 +730,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not members:
             return self._send_json(400, {"error": "压缩包里没有任何 Excel 表（.xlsx / .xls）"})
         replaced = self.store.replace_group(industry, name, kind, body, payload=None)
+        self._record_upload(KIND_ATLAS)
         return self._send_json(
             200,
             {
@@ -887,6 +922,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 zip_size=zip_size,
                 zip_sha=zip_sha,
                 policy_store=self.policy_store,
+                on_done=lambda: self._record_upload(KIND_POLICY),
             )
             return self._send_json(202, job)
         except RuntimeError as exc:
@@ -1027,6 +1063,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             parsed=parsed,
             pdf_bytes=pdf_bytes,
         )
+        self._record_upload(KIND_REPORT)
         return self._send_json(
             200,
             {
@@ -1204,6 +1241,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 finreport_store=self.finreport_store,
                 atlas_db_path=atlas_db_path,
                 atlas_store=self.store,
+                on_done=lambda: self._record_upload(KIND_FINREPORT),
             )
             return self._send_json(202, job)
         except ValueError as exc:
@@ -1445,6 +1483,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             review_token=self.headers.get("X-Finreport-Review", ""),
             allow_product_removals=self.headers.get("X-Finreport-Allow-Product-Removals") == "1",
         )
+        self._record_upload(KIND_FINREPORT)
         return self._send_json(
             200,
             {
@@ -1498,10 +1537,12 @@ def serve():
     cleanup_stale_temp_zips(fr_store)
     policy_store = PolicyStore(POLICY_DB_PATH)
     report_store = ReportStore(REPORT_DB_PATH)
+    upload_history = UploadHistoryStore(UPLOAD_HISTORY_DB_PATH)
     AtlasServiceHandler.store = store
     AtlasServiceHandler.finreport_store = fr_store
     AtlasServiceHandler.policy_store = policy_store
     AtlasServiceHandler.report_store = report_store
+    AtlasServiceHandler.upload_history = upload_history
     server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
     server.daemon_threads = True
     # 后台预热序列化缓存：首个用户打开产业链页面时直接命中字节缓存（毫秒级），
@@ -1513,6 +1554,7 @@ def serve():
         f"  finreport db : {FINREPORT_DB_PATH}\n"
         f"  policy db    : {POLICY_DB_PATH}\n"
         f"  report db    : {REPORT_DB_PATH}\n"
+        f"  history db   : {UPLOAD_HISTORY_DB_PATH}\n"
         f"{_runtime_banner()}"
     )
     try:
@@ -1524,6 +1566,7 @@ def serve():
         fr_store.close()
         policy_store.close()
         report_store.close()
+        upload_history.close()
         store.close()
 
 

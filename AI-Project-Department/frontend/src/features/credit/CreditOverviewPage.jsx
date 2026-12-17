@@ -423,7 +423,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th className="num">七维得分</th>
                   <th className="credit-center-col">科技型企业“1+N”综合评级</th>
                   <th className="num credit-center-col">科技型企业“1+N”综合评分</th>
-                  <th className="num credit-center-col">主动授信</th>
+                  <th className="num credit-center-col">普惠主动授信</th>
                   <th>参考分层</th>
                 </tr>
               </thead>

@@ -333,6 +333,7 @@ class FinReportZipImportManager:
     def _commit(self, job_id, args):
         chain = args["chain_code"]
         store = args.pop("store")
+        on_done = args.pop("on_done", None)
         try:
             result = store.replace_chain_workbooks(**args)
             outcome = dict(status="done", phase="done", succeeded=result["companyCount"],
@@ -341,7 +342,7 @@ class FinReportZipImportManager:
             timer = threading.Timer(REVIEW_SECONDS, self._expire, args=(job_id,))
             timer.daemon = True
             with self._lock:
-                self._pending[job_id] = (dict(args, store=store), timer)
+                self._pending[job_id] = (dict(args, store=store, on_done=on_done), timer)
                 self._active_by_chain.pop(chain, None)
                 self._jobs[job_id].update(status="review", phase="review", review=pending.review,
                                           currentFile="待复核，尚未写入")
@@ -352,6 +353,11 @@ class FinReportZipImportManager:
         with self._lock:
             self._jobs[job_id].update(outcome)
             self._active_by_chain.pop(chain, None)
+        if outcome.get("status") == "done" and callable(on_done):
+            try:
+                on_done()
+            except Exception:  # noqa: BLE001 —— 记录失败不影响导入结果
+                pass
 
     def start_zip_replace_from_file(
         self,
@@ -364,6 +370,7 @@ class FinReportZipImportManager:
         finreport_store: FinReportStore,
         atlas_db_path: Path | None = None,
         atlas_store: Any = None,
+        on_done: Any = None,
     ) -> dict[str, Any]:
         """从已流式落盘的临时 ZIP 文件启动后台整链批量替换（接管并保证最终清理 tmp_path）。"""
         tmp_file = Path(tmp_path)
@@ -432,6 +439,7 @@ class FinReportZipImportManager:
                 "finreport_store": finreport_store,
                 "atlas_db_path": atlas_db_path,
                 "atlas_store": atlas_store,
+                "on_done": on_done,
             },
             daemon=True,
         )
@@ -447,6 +455,7 @@ class FinReportZipImportManager:
         finreport_store: FinReportStore,
         atlas_db_path: Path | None = None,
         atlas_store: Any = None,
+        on_done: Any = None,
     ) -> dict[str, Any]:
         chain_code = normalize_chain_code(chain_raw)
         if chain_code not in CHAIN_SPECS_BY_CODE:
@@ -477,6 +486,7 @@ class FinReportZipImportManager:
             finreport_store=finreport_store,
             atlas_db_path=atlas_db_path,
             atlas_store=atlas_store,
+            on_done=on_done,
         )
 
     def _snapshot_locked(self, job_id: str) -> dict[str, Any]:
@@ -519,6 +529,7 @@ class FinReportZipImportManager:
         finreport_store: FinReportStore,
         atlas_db_path: Path | None,
         atlas_store: Any = None,
+        on_done: Any = None,
     ) -> None:
         spec = CHAIN_SPECS_BY_CODE[chain_code]
         try:
@@ -674,6 +685,7 @@ class FinReportZipImportManager:
                 chain_meta={**spec, **{key: (catalog or {}).get(key) for key in ("pool_total", "listed_target", "levels")}},
                 zip_file_name=zip_name, zip_file_size=zip_size, zip_file_sha256=zip_sha,
                 skipped_count=skipped, failed_count=failed, operator="admin_zip_replace",
+                on_done=on_done,
             ))
         except Exception as exc:  # noqa: BLE001
             self._update(

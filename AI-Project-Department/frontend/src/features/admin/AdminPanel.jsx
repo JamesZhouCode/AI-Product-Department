@@ -38,6 +38,7 @@ import {
 import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
 import AdminFinReportTab from './AdminFinReportTab';
 import AdminIndustryReportTab from './AdminIndustryReportTab';
+import UploadHistoryModal, { UploadHistoryAuthModal } from './UploadHistoryModal';
 import PolicyAdminPanel from '../policyNew/PolicyAdminPanel';
 
 // 顶层产业名 → 政策赛道（与政策页口径一致）。
@@ -204,6 +205,10 @@ export default function AdminPanel({
   const [archiveError, setArchiveError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [syncing, setSyncing] = useState('');
+  // 仅本浏览器：后端上传失败/超时后只写了 localStorage，前台页面不会展示。
+  const [localOnly, setLocalOnly] = useState(false);
+  // 底部「本地存储」入口：closed → auth（输入查看密码）→ open（上传记录弹窗）。
+  const [historyStage, setHistoryStage] = useState('closed');
   const fileRef = useRef(null);
 
   // 进度只增不减：异步阶段乱序回来时不会出现数字倒退。
@@ -260,6 +265,7 @@ export default function AdminPanel({
     setJob(null);
     setConfirmDelete(false);
     setSyncing('');
+    setLocalOnly(false);
   }, [industry]);
 
   // 详情长文本存在 IndexedDB：读取存档后补回企业简介 / 主营业务 / 实控人 / 高管。
@@ -370,6 +376,7 @@ export default function AdminPanel({
     setMessage('');
     setArchiveError('');
     setConfirmDelete(false);
+    setLocalOnly(false);
     setJob({
       status: 'running',
       percent: 0,
@@ -431,23 +438,49 @@ export default function AdminPanel({
       let backendNote = '';
       if (await atlasBackendAvailable()) {
         try {
-          applyStage({ percent: 91, stage: '正在上传数据包并覆盖旧数据…' });
+          applyStage({ percent: 91, stage: '正在上传数据包并覆盖旧数据… 0%' });
+          let lastZipPercent = -1;
           const uploaded = await uploadAtlasZip(industry, {
             name: file.name,
             buffer: raw,
             tableCount: check.tableCount,
+            onProgress: (ratio) => {
+              const percent = Math.min(100, Math.round(ratio * 100));
+              if (percent === lastZipPercent) return;
+              lastZipPercent = percent;
+              // 进度只更新文案，百分比在 91→94 之间微步推进（不抢跑后续阶段）。
+              applyStage({
+                percent: 91 + (percent / 100) * 3,
+                stage: `正在上传数据包并覆盖旧数据… ${percent}%`,
+              });
+            },
           });
-          applyStage({ percent: 94, stage: '正在写入解析结果…' });
-          await uploadAtlasPayload(uploaded.fileId, {
-            data: mergedEnriched,
-            details: buildCompanyDetailMap(mergedEnriched.companies || []),
-          });
+          applyStage({ percent: 94, stage: '正在压缩并写入解析结果… 0%' });
+          let lastPayloadPercent = -1;
+          await uploadAtlasPayload(
+            uploaded.fileId,
+            {
+              data: mergedEnriched,
+              details: buildCompanyDetailMap(mergedEnriched.companies || []),
+            },
+            {
+              onProgress: (ratio) => {
+                const percent = Math.min(100, Math.round(ratio * 100));
+                if (percent === lastPayloadPercent) return;
+                lastPayloadPercent = percent;
+                applyStage({
+                  percent: 94 + (percent / 100) * 4,
+                  stage: `正在写入解析结果… ${percent}%`,
+                });
+              },
+            },
+          );
           backendSaved = true;
         } catch (failure) {
-          backendNote = `后端落库失败（${failure?.message || failure}），本次仅保存到本浏览器。`;
+          backendNote = `后端落库失败（${failure?.message || failure}）。`;
         }
       } else {
-        backendNote = '后端数据服务未连接，本次仅保存到本浏览器。';
+        backendNote = '后端数据服务未连接。';
       }
       applyStage({ percent: P_UPLOAD_END });
 
@@ -477,8 +510,10 @@ export default function AdminPanel({
         fileName: finalFileName,
         data: finalData,
         uploadedAt: finalUploadedAt,
+        localOnly: !backendSaved,
       });
       setStatus({ ...saved, data: finalData });
+      setLocalOnly(!backendSaved);
 
       // 原件归档到 IndexedDB（后端不可用时的离线回退）：一个包只存一份，旧的先清掉。
       let archiveNote = '';
@@ -513,20 +548,27 @@ export default function AdminPanel({
         bond: (mergedView.bondEvents || []).length,
         marketing: (mergedView.marketingRecords || []).length,
       };
-      const backendLine = backendSaved
-        ? '已整包替换后端数据（旧数据包已永久删除），其他浏览器访问同一数据源。'
-        : backendNote;
       const emptyLine = summary.companies ? '' : '数据包里没有企业信息表数据，地图暂无企业点位。';
-      applyStage({ status: 'done', percent: 100, stage: '导入完成' });
-      setMessage(
-        `导入成功：${ATLAS_ZIP_TABLE_COUNT} 张表已校验并解析，本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
-          summary.capital ? ` / ${summary.capital} 条资本市场波动` : ''
-        }${summary.projects ? ` / ${summary.projects} 个重大项目` : ''}${
-          summary.bidding ? ` / ${summary.bidding} 条招投标` : ''
-        }${summary.bond ? ` / ${summary.bond} 条债券发行` : ''}${
-          summary.marketing ? ` / ${summary.marketing} 家营销状态` : ''
-        }。${backendLine}${emptyLine}${archiveNote}`,
-      );
+      if (backendSaved) {
+        const backendLine = '已整包替换后端数据（旧数据包已永久删除），其他浏览器访问同一数据源。';
+        applyStage({ status: 'done', percent: 100, stage: '导入完成' });
+        setMessage(
+          `导入成功：${ATLAS_ZIP_TABLE_COUNT} 张表已校验并解析，本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
+            summary.capital ? ` / ${summary.capital} 条资本市场波动` : ''
+          }${summary.projects ? ` / ${summary.projects} 个重大项目` : ''}${
+            summary.bidding ? ` / ${summary.bidding} 条招投标` : ''
+          }${summary.bond ? ` / ${summary.bond} 条债券发行` : ''}${
+            summary.marketing ? ` / ${summary.marketing} 家营销状态` : ''
+          }。${backendLine}${emptyLine}${archiveNote}`,
+        );
+      } else {
+        // 后端没写成：解析结果只落到了本浏览器 localStorage，而前台页面只读后端数据源。
+        // 不能再显示「导入成功」把用户带到空白页面 —— 明确报错并保留本地副本供重试。
+        applyStage({ status: 'error', percent: 100, stage: '未写入后端（仅本浏览器）' });
+        setError(
+          `${backendNote} 本次解析结果仅保存在当前浏览器，前台页面不会展示这批数据（其他浏览器也看不到）。请确认后端服务与网络正常、上传不超时后重新导入。`,
+        );
+      }
       onDataSourceChange?.();
     } catch (failure) {
       const problems = failure?.zipProblems || [];
@@ -735,14 +777,21 @@ export default function AdminPanel({
           <AdminIndustryReportTab industry={industry} />
         ) : (
           <div className="admin-body">
-            <div className={`admin-source-state ${status ? 'is-custom' : ''}`}>
+            <div
+              className={`admin-source-state ${status ? 'is-custom' : ''} ${
+                localOnly || status?.localOnly ? 'is-local-only' : ''
+              }`}
+              data-testid="admin-source-state"
+            >
               <span className="admin-state-dot" />
               <div>
                 <b>
                   {status
-                    ? sourceEmpty
-                      ? '当前使用：上传数据（企业为空）'
-                      : '当前使用：管理员上传数据包'
+                    ? localOnly || status.localOnly
+                      ? '当前使用：仅本浏览器缓存（未写入后端）'
+                      : sourceEmpty
+                        ? '当前使用：上传数据（企业为空）'
+                        : '当前使用：管理员上传数据包'
                     : '当前使用：系统内置数据'}
                 </b>
                 <small>
@@ -752,12 +801,22 @@ export default function AdminPanel({
                           ? ` / 地图展示 ${statusRelationCount} 条关系（落库为全量关系）`
                           : ''
                       } · 上传于 ${formatTime(status.uploadedAt)}${
-                        sourceEmpty ? ' · 前台无可展示的企业数据' : ''
+                        localOnly || status.localOnly
+                          ? ' · 未写入后端，前台页面不会展示'
+                          : sourceEmpty
+                            ? ' · 前台无可展示的企业数据'
+                            : ''
                       }`
                     : '上传数据包后将整包替换当前产业链的产业图谱数据'}
                 </small>
               </div>
             </div>
+            {(localOnly || status?.localOnly) && (
+              <p className="admin-error" role="alert" data-testid="admin-local-only">
+                该数据包只保存在当前浏览器，尚未写入后端：前台产业图谱 /
+                地图不会显示这批数据，其他浏览器也看不到。请确认后端服务已启动、网络稳定后重新导入。
+              </p>
+            )}
 
             <div className="admin-upload-zone">
               <input
@@ -949,13 +1008,30 @@ export default function AdminPanel({
               资本波动类型 / 受理日期）、项目信息表（项目类型 / 项目名称 / 项目开始时间）、
               招投标信息表（角色类型 / 项目名称 / 中标金额）、债券信息表（债券名称 / 发行人 /
               受理日期）、产业链骨架表（行业 / 序号 / 一级环节 / 二级环节，决定环节展示顺序）、
-              科技型企业评级 / 普惠授信额度与展会信息（随包校验与归档）；科技型企业资质
-              （高新技术 / 科技型中小 / 专精特新等）从企业信息表的“标识”列读取。后端数据服务连接时数据包原件与解析结果
-              落库（整包覆盖），未连接时退回浏览器本地存储。
+              科技型企业评级 / 普惠授信额度与展会信息（随包校验与归档）；科技型企业资质 （高新技术 /
+              科技型中小 /
+              专精特新等）从企业信息表的“标识”列读取。后端数据服务连接时数据包原件与解析结果
+              落库（整包覆盖），未连接时退回浏览器
+              <button
+                type="button"
+                className="admin-hint-link"
+                data-testid="upload-history-entry"
+                onClick={() => setHistoryStage('auth')}
+              >
+                本地存储
+              </button>
+              。
             </p>
           </div>
         )}
       </section>
+      {historyStage === 'auth' && (
+        <UploadHistoryAuthModal
+          onCancel={() => setHistoryStage('closed')}
+          onVerified={() => setHistoryStage('open')}
+        />
+      )}
+      {historyStage === 'open' && <UploadHistoryModal onClose={() => setHistoryStage('closed')} />}
     </div>
   );
 }

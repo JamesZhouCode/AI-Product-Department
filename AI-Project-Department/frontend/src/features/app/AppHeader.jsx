@@ -32,11 +32,11 @@ export default function AppHeader({
       <header className="topbar">
         <div className="brand-area">
           <div className="brand-block">
-            <div className="brand-mark" aria-label="百核千链（智能体）" role="img">
+            <div className="brand-mark" aria-label="百核千链（智能体版）" role="img">
               <img src={brandLogo} alt="" />
             </div>
             <div className="brand-copy">
-              <div className="brand-title">百核千链（智能体）</div>
+              <div className="brand-title">百核千链（智能体版）</div>
               <div className="brand-subtitle">
                 <span>当前版本{PLATFORM_VERSION}</span>
                 <span>数据更新日期{DATA_UPDATED_AT}</span>

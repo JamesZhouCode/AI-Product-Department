@@ -13,6 +13,7 @@ from pathlib import Path
 
 import service as service_module
 from atlas_store import AtlasStore
+from upload_history import UploadHistoryStore
 
 
 def make_payload(company_id, name="甲公司"):
@@ -33,7 +34,9 @@ class AtlasServiceTest(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         db_path = Path(cls.tmp.name) / "atlas.db"
         cls.store = AtlasStore(db_path)
+        cls.upload_history = UploadHistoryStore(Path(cls.tmp.name) / "upload_history.db")
         service_module.AtlasServiceHandler.store = cls.store
+        service_module.AtlasServiceHandler.upload_history = cls.upload_history
         # 用临时端口起真实服务，端到端验证。
         cls.server = service_module.ThreadingHTTPServer(("127.0.0.1", 0), service_module.AtlasServiceHandler)
         cls.server.daemon_threads = True
@@ -45,6 +48,8 @@ class AtlasServiceTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        cls.upload_history.close()
+        service_module.AtlasServiceHandler.upload_history = None
         cls.store.close()
         cls.tmp.cleanup()
 
@@ -234,6 +239,18 @@ class AtlasServiceTest(unittest.TestCase):
         self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["cp-9"])
         _, files = self.json_request("GET", "/api/atlas/files?industry=compute")
         self.assertEqual([f["fileName"] for f in files["files"]], ["算力_建链.zip"])
+        _, history = self.json_request("GET", "/api/upload-history")
+        self.assertTrue(
+            any(item["type"] == "产业图谱数据" and item["uploadedAt"] for item in history["items"])
+        )
+
+    def test_upload_history_lists_recorded_types(self):
+        self.upload_history.record("政策库", "2026-12-17T04:00:00+00:00")
+        status, payload = self.json_request("GET", "/api/upload-history")
+        self.assertEqual(status, 200)
+        latest = payload["items"][0]
+        self.assertEqual(latest["type"], "政策库")
+        self.assertEqual(latest["uploadedAt"], "2026-12-17T04:00:00+00:00")
 
     def test_zip_replace_rejects_non_zip(self):
         status, payload = self.json_request(
@@ -294,6 +311,32 @@ class AtlasServiceTest(unittest.TestCase):
             {"Content-Type": "application/json"},
         )
         self.assertEqual(status, 400)
+
+    def test_payload_gzip_upload_is_decompressed(self):
+        # 大解析结果前端会 gzip 压缩上传（Content-Encoding: gzip），服务端按魔数透明解压。
+        import gzip
+
+        status, uploaded = self.json_request(
+            "PUT",
+            "/api/atlas/file?industry=integrated-circuit&name=gzip-payload.xlsx&kind=test",
+            None,
+            {"Content-Type": "application/octet-stream"},
+        )
+        self.assertEqual(status, 200)
+        raw = json.dumps(make_payload("cp-gz", "压缩企业"), ensure_ascii=False).encode("utf-8")
+        status, payload = self.request(
+            "POST",
+            f"/api/atlas/file/{uploaded['fileId']}/data",
+            gzip.compress(raw),
+            {"Content-Type": "application/json; charset=utf-8", "Content-Encoding": "gzip"},
+        )
+        self.assertEqual(status, 200)
+        body = json.loads(payload.decode("utf-8"))
+        self.assertTrue(body["saved"])
+        status, merged = self.json_request("GET", "/api/atlas/data?industry=integrated-circuit")
+        self.assertEqual(status, 200)
+        names = [item["name"] for item in merged["data"]["companies"]]
+        self.assertIn("压缩企业", names)
 
 
 if __name__ == "__main__":

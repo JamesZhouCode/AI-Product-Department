@@ -22,12 +22,12 @@ function formatDateTime(value) {
 export default function MarketingPanel({ profile }) {
   if (!profile) return null;
 
-  const status = MARKETING_STATUSES[profile.status] || MARKETING_STATUSES.none;
-  // 未营销是底态、中收不进详情卡，两者都不展示标记（徽章 + 标题后缀都去掉），
-  // 避免与「全是未达成」的阶段清单重复。
-  const showStatus = status.key !== 'none' && status.key !== 'fee';
+  // 未营销是底态、中收不进详情卡，两者都不展示标记，避免与「全是未达成」的阶段清单重复。
   const events = profile.events || [];
-  const stages = MARKETING_STATUS_ORDER.filter((key) => key !== 'none' && key !== 'fee');
+  // 已营销只是「有过营销动作」的泛化状态，详情卡不再单独列一行，只保留开户 / 存款 / 贷款 / 重点产品结算。
+  const stages = MARKETING_STATUS_ORDER.filter(
+    (key) => key !== 'none' && key !== 'fee' && key !== 'marketing',
+  );
   const levels = profile.levels || {};
   const reachedStatuses = Array.isArray(profile.statuses) ? profile.statuses : [];
   // 阶段对应的级别（存款 / 贷款 / 中收才有级别，其他阶段不展示级别）。
@@ -41,32 +41,11 @@ export default function MarketingPanel({ profile }) {
     .map((line) => line.trim())
     .filter(Boolean);
 
-  const titleMeta = [
-    showStatus ? status.label : '',
-    profile.fromTable ? '企业营销信息表' : '',
-    profile.paused ? '已暂停' : '',
-    profile.lost ? '已流失' : '',
-    events.length ? `${events.length} 条` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
   return (
     <section className="marketing-panel detail-section" aria-label="营销状态">
       <div className="section-title">
         <span>营销状态</span>
-        {titleMeta && <em>{titleMeta}</em>}
       </div>
-      {showStatus && (
-        <div
-          className="marketing-status-badge"
-          style={{ '--marketing-color': status.color }}
-          data-status={profile.status}
-        >
-          <i aria-hidden="true" />
-          {status.label}
-        </div>
-      )}
       {profile.fromTable && (
         <ul className="marketing-stage-list" data-testid="company-marketing-stages">
           {stages.map((key) => {
