@@ -13,10 +13,17 @@
   /* 不带 fill：淡出时要让 .is-done 的 opacity 覆盖动画值。 */
   animation: data-loading-fade 160ms ease;
 }
+/* 到 100% 时不要立刻变透明 —— 用户得先看清「100%」和完成状态。
+   淡出由父组件在停留 finishMs 后卸载整个遮罩完成。 */
 .data-loading.is-done {
-  opacity: 0;
   pointer-events: none;
-  transition: opacity 200ms ease 120ms;
+}
+.data-loading.is-done .data-loading-fill::after {
+  animation: none;
+}
+.data-loading.is-done .data-loading-bubble {
+  background: #12a150;
+  box-shadow: 0 4px 10px rgba(18, 161, 80, 0.3);
 }
 @keyframes data-loading-fade {
   from {
@@ -74,6 +81,7 @@
   border-radius: 999px;
   background: #e7e9f2;
 }
+/* 显示值由 JS 逐帧补间，这里不能再给 width 加 transition（两套动画叠在一起会拖尾）。 */
 .data-loading-fill {
   position: absolute;
   top: 0;
@@ -84,7 +92,6 @@
   border-radius: 999px;
   background: linear-gradient(90deg, #7d6ff2, #6c5ce7 62%, #5b4bdb);
   box-shadow: 0 2px 8px rgba(108, 92, 231, 0.3);
-  transition: width 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 /* 填充里跑一道微光，长请求时也能看出还在动。 */
 .data-loading-fill::after {
@@ -120,7 +127,6 @@
   white-space: nowrap;
   box-shadow: 0 4px 10px rgba(108, 92, 231, 0.32);
   transform: translateX(-50%);
-  transition: left 200ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

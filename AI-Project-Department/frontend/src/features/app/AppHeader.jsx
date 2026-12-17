@@ -22,6 +22,11 @@ export default function AppHeader({
   ecoCount = 0,
 }) {
   const [adminOpen, setAdminOpen] = useState(false);
+  // 与浏览器 Alt+← 等价：回退会话历史一步。内网部署时 demo 嵌在宿主页面里，
+  // 菜单切换的历史记录由宿主页维护，回退即返回上一个菜单。
+  const handleBack = () => {
+    window.history.back();
+  };
   return (
     <>
       <header className="topbar">
@@ -77,6 +82,26 @@ export default function AppHeader({
               />
             </svg>
             <span>管理</span>
+          </button>
+          <button
+            type="button"
+            className="back-entry"
+            data-testid="app-back"
+            aria-label="返回上一页"
+            title="返回上一页（Alt+←）"
+            onClick={handleBack}
+          >
+            <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+              <path
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                d="M19 12H5m0 0 6-6m-6 6 6 6"
+              />
+            </svg>
+            <span>返回</span>
           </button>
         </div>
       </header>

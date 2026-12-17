@@ -2,7 +2,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as XLSX from 'xlsx';
-import { buildMarketingState } from '../src/features/marketing/marketingModel.js';
+import {
+  buildMarketingState,
+  marketingProfileFromState,
+} from '../src/features/marketing/marketingModel.js';
 import {
   ADMIN_PASSWORD,
   applyCompanyDetails,
@@ -85,6 +88,58 @@ test('企业详情字段按真实表头解析，且不进入 localStorage 存档
   const restored = readAtlasOverride('储能产业');
   assert.equal(restored.data.companies[0].companyProfile, undefined);
   assert.equal(restored.data.companies[0].executives, undefined);
+});
+
+test('企业信息表的「关键技术」挂到企业对象，并按详情归档口径往返', () => {
+  installMockStorage();
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '一级环节',
+        '二级环节',
+        '省',
+        '市',
+        '上市标识',
+        '关键技术',
+        '主要业务',
+      ],
+      [
+        '示例算力有限公司',
+        '91310000MA1K35Q29K',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '交换机/光传输',
+        '交换机研发与销售',
+      ],
+    ]),
+    '企业信息表',
+  );
+  const buffer = workbookToArrayBuffer(workbook);
+  const { data } = parseAtlasUploads([{ name: '算力_企业信息表.xlsx', buffer }], '算力产业');
+  const company = data.companies[0];
+  assert.equal(company.keyTechnology, '交换机/光传输');
+  assert.equal(company.mainBusiness, '交换机研发与销售');
+
+  // 与公司简介 / 主营业务同口径：不进 localStorage 存档，靠详情归档补回。
+  saveAtlasOverride('算力产业', { fileName: '算力_企业信息表.xlsx', data });
+  assert.equal(readAtlasOverride('算力产业').data.companies[0].keyTechnology, undefined);
+  const merged = applyCompanyDetails(data, {
+    [company.id]: { keyTechnology: '交换机/光传输' },
+  });
+  assert.equal(merged.companies[0].keyTechnology, '交换机/光传输');
+
+  // 回导出 Excel 时保留该列，导出件仍可再次上传。
+  const exported = buildDataSourceWorkbook(data, '算力产业');
+  const sheet = exported.Sheets[exported.SheetNames[0]];
+  const headers = XLSX.utils.sheet_to_json(sheet, { header: 1 })[0];
+  assert.ok(headers.includes('关键技术'));
 });
 
 test('Excel 经纬度解析为地图点位，并随存档保留', () => {
@@ -789,6 +844,61 @@ test('多文件合并：企业去重 + 关系只保留两端在链（与整批�
   assert.equal(merged.summary.relationCount, 1);
 });
 
+test('落库口径：keepAllRelations 保留链外对端的关系（后端按需展开）', () => {
+  const companyBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '一级环节', '二级环节', '省', '市'],
+      ['甲公司', '电芯', '电芯', '江苏省', '苏州市'],
+      ['乙公司', '电芯', '电芯', '广东省', '深圳市'],
+    ]),
+    '企业信息',
+  );
+  const relationBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    relationBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '客户名称'],
+      ['甲公司', '乙公司'],
+      ['甲公司', '链外公司'],
+    ]),
+    '客户',
+  );
+  const companyPart = parseAtlasUploads(
+    [
+      {
+        name: '企业信息表.xlsx',
+        buffer: XLSX.write(companyBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const relationPart = parseAtlasUploads(
+    [
+      {
+        name: '关系表.xlsx',
+        buffer: XLSX.write(relationBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '储能产业',
+    { allowEmptyCompanies: true },
+  );
+  const parts = [companyPart, relationPart];
+  const labels = ['企业信息表.xlsx', '关系表.xlsx'];
+
+  const display = mergeAtlasPayloads(parts, '储能产业', labels);
+  assert.equal(display.data.relations.length, 1, '展示口径只留两端在链');
+
+  const stored = mergeAtlasPayloads(parts, '储能产业', labels, { keepAllRelations: true });
+  assert.equal(stored.data.relations.length, 2, '落库口径保留链外对端，供选中企业时展开');
+  assert.ok(
+    stored.data.relations.some((relation) => relation.to === '链外公司'),
+    '链外对端不应在落库时被裁掉',
+  );
+});
+
 test('本地缓存裁剪：只存两端在链的供销关系，避免大表撑爆 localStorage', () => {
   installMockStorage();
   const data = {
@@ -1475,6 +1585,104 @@ test('企业营销信息表：补上「有重点产品结算」列后自动解�
   assert.equal(states[2].status, 'fee');
 });
 
+test('企业营销信息表：「营销日志」挂到企业对象，占位符按空、随本地缓存保留', () => {
+  installMockStorage();
+  const companyBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyBook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '一级环节', '二级环节', '省', '市', '上市标识', '关键技术'],
+      [
+        '甲公司',
+        '91310000AAAA1111X',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '',
+      ],
+      [
+        '乙公司',
+        '91310000BBBB2222Y',
+        '算力设备与网络',
+        '交换机与网络设备',
+        '上海市',
+        '上海市',
+        '否',
+        '',
+      ],
+    ]),
+    '企业信息表',
+  );
+  const marketingBook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    marketingBook,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '营销中',
+        '已开户',
+        '有存款',
+        '有贷款',
+        '重点结算产品类型',
+        '营销日志',
+      ],
+      // Excel 单元格内换行 → 详情卡按多行展示
+      [
+        '甲公司',
+        '91310000AAAA1111X',
+        '是',
+        '是',
+        '是',
+        '是',
+        '云跨行',
+        '2022年7月首次拜访\n2022年10月开户',
+      ],
+      // 「无」是占位符，按空处理，避免详情卡出现一行「无」
+      ['乙公司', '91310000BBBB2222Y', '是', '否', '否', '否', '无', '无'],
+    ]),
+    '营销信息',
+  );
+  const companyPart = parseAtlasUploads(
+    [
+      {
+        name: '企业信息表.xlsx',
+        buffer: XLSX.write(companyBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  const marketingPart = parseAtlasUploads(
+    [
+      {
+        name: '企业营销信息表.xlsx',
+        buffer: XLSX.write(marketingBook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+    { allowEmptyCompanies: true },
+  );
+  const merged = mergeAtlasPayloads([companyPart, marketingPart], '算力产业', [
+    '企业信息表.xlsx',
+    '企业营销信息表.xlsx',
+  ]);
+  const byName = new Map(merged.companies.map((company) => [company.name, company]));
+  assert.equal(byName.get('甲公司').marketing.log, '2022年7月首次拜访\n2022年10月开户');
+  assert.equal(byName.get('乙公司').marketing.log, '');
+  // 详情卡直接读 profile.log（一段原文，不再拆成事件）
+  assert.equal(
+    marketingProfileFromState(byName.get('甲公司').marketing).log,
+    '2022年7月首次拜访\n2022年10月开户',
+  );
+  // 营销状态随企业对象进本地缓存（m 字段），刷新后日志仍在
+  saveAtlasOverride('算力产业', { fileName: '算力_营销信息表.xlsx', data: merged.data });
+  const restored = readAtlasOverride('算力产业');
+  assert.equal(restored.data.companies[0].marketing.log, '2022年7月首次拜访\n2022年10月开户');
+});
+
 test('企业资质列：7 个「（是/否）」列解析为 company.qualifications', () => {
   const { data, summary } = parseAtlasUploads(templateUploads(), '储能产业');
   const [first, second] = data.companies;
@@ -1548,6 +1756,53 @@ test('企业资质列：表头多括号 / 是（有效期）写法都能识别',
     srdiSme: true,
   });
   assert.deepEqual(byName.get('乙企业').qualifications, { manufacturingChampion: true });
+});
+
+test('企业资质列：基础信息表新版「…标识」列也能解析为 company.qualifications', () => {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    book,
+    XLSX.utils.aoa_to_sheet([
+      [
+        '企业名称',
+        '统一社会信用代码',
+        '一级环节',
+        '二级环节',
+        '高新技术企业标识',
+        '科技型中小企业标识',
+        '专精特新小巨人企业标识',
+        '专精特新中小企业标识',
+        '国家技术创新示范企业标识',
+        '国家级制造业单项冠军企业标识',
+        '创新型中小企业标识',
+        '是否企业标识',
+      ],
+      [
+        '甲企业',
+        '91310000AAAA1111X',
+        '应用与运营',
+        '电网侧储能',
+        '是',
+        '否',
+        '是',
+        '否',
+        '否',
+        '否',
+        '是',
+        '否',
+      ],
+    ]),
+    '企业信息',
+  );
+  const { data } = parseAtlasUploads(
+    [{ name: '企业信息表.xlsx', buffer: XLSX.write(book, { bookType: 'xlsx', type: 'array' }) }],
+    '储能产业',
+  );
+  assert.deepEqual(data.companies[0].qualifications, {
+    highTech: true,
+    littleGiant: true,
+    innovativeSme: true,
+  });
 });
 
 test('企业资质列：全部为否时不写 qualifications 字段（控制落库体积）', () => {
@@ -1840,4 +2095,73 @@ test('招投标事件与企业信息表合并：按信用代码挂到企业并�
   );
   assert.equal(merged.data.counts.biddingCompanyCount, 2);
   assert.equal(merged.summary.biddingCount, 3);
+});
+
+test('普惠授信额度 / 科技型企业评级两张表按企业挂载，缺失的企业不臆造数据', () => {
+  const companyWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    companyWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '一级环节', '二级环节', '省', '市', '分层'],
+      ['甲公司', '911100000000000001', '上游', '上游材料', '北京市', '北京', '头部'],
+      ['乙公司', '911100000000000002', '中游', '中游部件', '广东省', '深圳', '腰部'],
+      ['丙公司', '911100000000000003', '下游', '下游整机', '江苏省', '南京', '长尾'],
+    ]),
+    '企业信息表',
+  );
+  const limitWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    limitWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '普惠主动授信（万）'],
+      ['甲公司', '911100000000000001', '5,000'],
+      ['乙公司', '911100000000000002', '—'],
+    ]),
+    '普惠授信额度',
+  );
+  const ratingWorkbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    ratingWorkbook,
+    XLSX.utils.aoa_to_sheet([
+      ['企业名称', '统一社会信用代码', '科技型企业“1+N”综合评级', '科技型企业“1+N”综合评分'],
+      ['甲公司', '911100000000000001', 'A', '98'],
+      ['乙公司', '911100000000000002', 'B', '76.5'],
+    ]),
+    '科技型企业评级',
+  );
+
+  const { data, inclusiveLimits, techRatings } = parseAtlasUploads(
+    [
+      { name: '企业信息表.xlsx', buffer: workbookToArrayBuffer(companyWorkbook) },
+      {
+        name: '普惠授信额度.xlsx',
+        buffer: XLSX.write(limitWorkbook, { bookType: 'xlsx', type: 'array' }),
+      },
+      {
+        name: '科技型企业评级.xlsx',
+        buffer: XLSX.write(ratingWorkbook, { bookType: 'xlsx', type: 'array' }),
+      },
+    ],
+    '算力产业',
+  );
+
+  // 两张表各自的记录：额度表里占位符「—」不算有效额度，直接丢弃。
+  assert.equal(inclusiveLimits.length, 1);
+  assert.equal(inclusiveLimits[0].limitWan, 5000);
+  assert.equal(techRatings.length, 2);
+
+  const byName = Object.fromEntries(data.companies.map((item) => [item.name, item]));
+  assert.equal(byName['甲公司'].inclusiveLimit, 5000);
+  assert.equal(byName['甲公司'].techRating, 'A');
+  assert.equal(byName['甲公司'].techRatingScore, 98);
+  assert.equal(byName['乙公司'].inclusiveLimit, undefined, '表里额度是「—」→ 不挂字段');
+  assert.equal(byName['乙公司'].techRating, 'B');
+  assert.equal(byName['乙公司'].techRatingScore, 76.5);
+  assert.equal(byName['丙公司'].inclusiveLimit, undefined);
+  assert.equal(byName['丙公司'].techRating, undefined);
+
+  // 两张表都没有被误判成企业信息表（企业仍是 3 家，不是 5 家）。
+  assert.equal(data.companies.length, 3);
+  assert.equal(data.counts.inclusiveLimitCompanyCount, 1);
+  assert.equal(data.counts.techRatingCompanyCount, 2);
 });

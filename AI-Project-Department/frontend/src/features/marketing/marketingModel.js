@@ -72,6 +72,9 @@ export function buildMarketingState(record = {}) {
     loanLevel: String(record.loanLevel || ''),
     feeLevel: String(record.feeLevel || ''),
     settlementLevel: String(record.settlementLevel || ''),
+    // 营销日志：表里的自由文本（「2022年7月拜访、10月开户…」），详情卡原样展示，
+    // 不再拆成结构化事件 —— 表里没有独立的营销时间 / 方式 / 结果列。
+    log: String(record.log || '').trim(),
     source: '企业营销信息表',
   };
 }
@@ -91,6 +94,8 @@ export function marketingProfileFromState(state) {
     paused: false,
     lost: false,
     fromTable: true,
+    // 营销日志（企业营销信息表的自由文本），详情卡「营销状态」区块直接展示。
+    log: String(state?.log || '').trim(),
     levels: {
       deposit: state?.depositLevel || '',
       loan: state?.loanLevel || '',
@@ -159,6 +164,7 @@ export function marketingProfileFor(events = []) {
       products: [],
       paused: false,
       lost: false,
+      log: '',
     };
   }
   const sorted = [...events].sort(byEventTimeAsc);
@@ -190,6 +196,7 @@ export function marketingProfileFor(events = []) {
     products: uniq(sorted.map((event) => event.marketingProduct)),
     paused: flagOf('pause'),
     lost: flagOf('lost'),
+    log: '',
   };
 }
 

@@ -117,6 +117,10 @@ function packData(data, options = {}) {
       ...(company.marketing ? { m: company.marketing } : {}),
       // 企业资质（7 个「（是/否）」列的为「是」项，如 { highTech: true }）。
       ...(company.qualifications ? { q: company.qualifications } : {}),
+      // 普惠主动授信（万元）与科技型企业“1+N”评级 / 评分（两张独立小表挂上来的）。
+      ...(company.inclusiveLimit != null ? { il: company.inclusiveLimit } : {}),
+      ...(company.techRating ? { tr: company.techRating } : {}),
+      ...(company.techRatingScore != null ? { ts: company.techRatingScore } : {}),
     })),
     relations,
     // 资本市场波动事件（几十条级别）随本地缓存一起存，离线也能筛选与展示详情。
@@ -164,9 +168,7 @@ function packData(data, options = {}) {
     // 债券发行事件（几千条级别）：债券表是全市场口径，本地缓存只留链内企业的记录
     // （未命中的发行人挂不到任何企业上，存下来只会白占配额），再按企业截断。
     bondEvents: packBidEvents(
-      (data?.bondEvents || []).filter((event) =>
-        inChain.has(String(event?.name || '').trim()),
-      ),
+      (data?.bondEvents || []).filter((event) => inChain.has(String(event?.name || '').trim())),
       bidLimit,
     ).map((event) => ({
       n: event.name,
@@ -276,6 +278,10 @@ function unpackData(packed) {
       ...(company.m ? { marketing: company.m } : {}),
       // 企业资质（高新技术 / 专精特新等）直接还原。
       ...(company.q ? { qualifications: company.q } : {}),
+      // 主动授信与科技型企业评级（离线兜底时分层分类仍能显示这两列）。
+      ...(company.il != null ? { inclusiveLimit: company.il } : {}),
+      ...(company.tr ? { techRating: company.tr } : {}),
+      ...(company.ts != null ? { techRatingScore: company.ts } : {}),
       mapDisplay: true,
       source: '管理员上传 Excel',
     };
@@ -450,7 +456,9 @@ export function clearAtlasOverride(industryId) {
 
 const normalizeCell = (value) =>
   String(value ?? '')
-    .replace(/[（）()\s·.。、“”‘’：:_\n\r]/g, '')
+    // 英文 / 中文引号一并剔除：「科技型企业“1+N”综合评级」在导出的表里
+    // 常见中文引号，也有用英文双引号写的版本，只有归一后才能对上同一列。
+    .replace(/[（）()\s·.。、“”‘’"'：:_\n\r]/g, '')
     .toLowerCase();
 
 // 字段口径参照《储能__企业信息表_20261127》真实表头。
@@ -533,6 +541,9 @@ const COLUMN_ALIASES = {
     'profile',
   ],
   mainBusiness: ['主要业务', '主营业务', '主营描述', 'mainbusiness', 'business'],
+  // 关键技术：企业信息表里是「技术方向」类的短字段（如「交换机/光传输」「AI服务器/服务器」），
+  // 与主营业务分开陈列，便于营销时先看技术标签再读主营描述。
+  keyTechnology: ['关键技术', '核心技术', '技术方向', '主营技术', 'keytechnology', 'keytech'],
   actualController: ['实际控制人', '实控人', '控制人', 'controller'],
   executives: ['高管任职/主要人员', '高管任职', '主要人员', '高管情况', '高管', 'executives'],
   // 分层分类的七维分数与总分：以业务上传表为唯一口径，页面不再重算。
@@ -678,6 +689,55 @@ const MARKETING_ALIASES = {
     '结算产品类型',
   ],
   settlementLevel: ['重点产品结算级别', '重点产品结算等级', '结算级别', '结算等级', '结算产品级别'],
+  // 营销日志：表里唯一的自由文本列（如「2022 年 7 月拜访，10 月开户，2023 年贷款」），
+  // 详情卡「营销状态」区块原样展示，不做结构化拆分。
+  log: ['营销日志', '营销记录', '营销过程', '营销过程记录', '营销情况', '营销日志/记录'],
+};
+
+// 普惠授信额度表（企业名称 / 统一社会信用代码 / 普惠主动授信（万））：
+// 分层分类客户清单的「主动授信」唯一来源，不再按分层基准 × 七维得分自评估；
+// 表里没有的企业留空（页面显示「—」），不推断额度。
+const INCLUSIVE_ALIASES = {
+  name: ['企业名称', '工商全称', '公司名称', '客户名称', '企业'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  limit: [
+    '普惠主动授信（万）',
+    '普惠主动授信(万)',
+    '普惠主动授信',
+    '普惠授信额度（万）',
+    '普惠授信额度',
+    '主动授信额度（万）',
+    '主动授信（万）',
+    '授信额度（万）',
+    '授信额度',
+  ],
+};
+
+// 科技型企业评级表（企业名称 / 科技型企业“1+N”综合评级 / 科技型企业“1+N”综合评分）：
+// 分层分类客户清单的「综合评级」「综合评分」两列直接取这张表，不做二次换算。
+const TECH_RATING_ALIASES = {
+  name: ['企业名称', '工商全称', '公司名称', '客户名称', '企业'],
+  creditCode: ['统一社会信用代码', '信用代码', '统一社会信用代码证'],
+  rating: [
+    '科技型企业“1+N”综合评级',
+    '科技型企业"1+N"综合评级',
+    '科技型企业1+N综合评级',
+    '“1+N”综合评级',
+    '1+N综合评级',
+    '科技型企业综合评级',
+    '科技型企业评级',
+    '综合评级',
+  ],
+  score: [
+    '科技型企业“1+N”综合评分',
+    '科技型企业"1+N"综合评分',
+    '科技型企业1+N综合评分',
+    '“1+N”综合评分',
+    '1+N综合评分',
+    '科技型企业综合评分',
+    '科技型企业评分',
+    '综合评分',
+  ],
 };
 
 // 产业链骨架表（行业 / 序号 / 一级环节 / 二级环节）：只有环节清单，没有企业。
@@ -718,6 +778,9 @@ const MARKETING_TRUE_VALUES = new Set([
 export const COMPANY_DETAIL_FIELDS = [
   'companyProfile',
   'mainBusiness',
+  // 关键技术是短字段，但与企业简介 / 主营业务同属详情卡展示内容，走同一份归档口径，
+  // 避免只保存在 localStorage 的企业对象里、刷新后被裁掉。
+  'keyTechnology',
   'actualController',
   'executives',
   // 地图点位与地址一并归档，便于早期上传数据从原件补回坐标。
@@ -1224,6 +1287,142 @@ function normalizeEventDate(value) {
   return date.toISOString().slice(0, 10);
 }
 
+/** 表头是否属于「普惠授信额度表」：企业名称 + 授信额度列，且没有环节列。
+ *  企业信息表带「一级环节 / 二级环节」，不会被误判；项目表用的是「申请授信」。 */
+function isInclusiveLimitSheet(header) {
+  if (pickColumn(header, INCLUSIVE_ALIASES.name) === undefined) return false;
+  if (pickColumn(header, INCLUSIVE_ALIASES.limit) === undefined) return false;
+  return pickColumn(header, COLUMN_ALIASES.chain) === undefined;
+}
+
+/** 表头是否属于「科技型企业评级表」：企业名称 + 评级 / 评分列，且没有环节列。 */
+function isTechRatingSheet(header) {
+  if (pickColumn(header, TECH_RATING_ALIASES.name) === undefined) return false;
+  const hasRating = pickColumn(header, TECH_RATING_ALIASES.rating) !== undefined;
+  const hasScore = pickColumn(header, TECH_RATING_ALIASES.score) !== undefined;
+  return (hasRating || hasScore) && pickColumn(header, COLUMN_ALIASES.chain) === undefined;
+}
+
+/** 普惠授信额度（单位：万元）。表里写成「5,000」「5000 万」「—」都要吃下；
+ *  空值、占位符、非数字一律视为「表里没有这家企业的额度」，返回 null。 */
+export function parseLimitWan(value) {
+  const text = String(value ?? '')
+    .replace(/[,，\s]/g, '')
+    .replace(/(万元|万|元)$/g, '');
+  if (!text || !/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const amount = Number(text);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+function parseInclusiveLimitRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, INCLUSIVE_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), INCLUSIVE_ALIASES);
+  const records = [];
+  const indexByKey = new Map();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const limitWan = parseLimitWan(cellValue(row, columns.limit));
+    if (limitWan == null) return;
+    const record = {
+      id: `limit-${sheetName || 'inclusive'}-${records.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      limitWan,
+    };
+    // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
+    const key = techCreditKey(record);
+    if (indexByKey.has(key)) {
+      records[indexByKey.get(key)] = { ...record, id: records[indexByKey.get(key)].id };
+      return;
+    }
+    indexByKey.set(key, records.length);
+    records.push(record);
+  });
+  return records;
+}
+
+function parseTechRatingRows(rows, sheetName = '') {
+  const headerIndex = findHeaderRow(rows, TECH_RATING_ALIASES);
+  if (headerIndex < 0) return [];
+  const columns = columnsFor(list(rows[headerIndex]), TECH_RATING_ALIASES);
+  const records = [];
+  const indexByKey = new Map();
+  rows.slice(headerIndex + 1).forEach((row) => {
+    const name = cellValue(row, columns.name);
+    if (!name) return;
+    const rating = cellValue(row, columns.rating);
+    const scoreText = String(cellValue(row, columns.score) || '').replace(/[,，\s分]/g, '');
+    const score = /^-?\d+(?:\.\d+)?$/.test(scoreText) ? Number(scoreText) : null;
+    if (!rating && score == null) return;
+    const record = {
+      id: `rating-${sheetName || 'tech'}-${records.length + 1}`,
+      name,
+      creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
+      rating,
+      score,
+    };
+    const key = techCreditKey(record);
+    if (indexByKey.has(key)) {
+      records[indexByKey.get(key)] = { ...record, id: records[indexByKey.get(key)].id };
+      return;
+    }
+    indexByKey.set(key, records.length);
+    records.push(record);
+  });
+  return records;
+}
+
+/** 评级 / 额度记录的去重键：信用代码优先，没有代码时退到工商全称（归一化后）。 */
+function techCreditKey(record) {
+  const code = String(record?.creditCode || '').trim();
+  if (code) return `c:${code}`;
+  return `n:${normalizeCell(record?.name)}`;
+}
+
+/**
+ * 把「普惠授信额度」「科技型企业评级」两张表挂到企业对象上：
+ * 主动授信（inclusiveLimit，单位万元）、科技型企业“1+N”综合评级（techRating）
+ * 与综合评分（techRatingScore）。表里没有的企业不加字段，页面显示「—」。
+ */
+export function attachTechCredit(companies, { inclusiveLimits = [], techRatings = [] } = {}) {
+  if (!Array.isArray(companies) || !companies.length) return companies;
+  const index = (records) => {
+    const byCode = new Map();
+    const byName = new Map();
+    (Array.isArray(records) ? records : []).forEach((record) => {
+      const code = String(record?.creditCode || '').trim();
+      if (code) byCode.set(code, record);
+      const name = normalizeCell(record?.name);
+      if (name) byName.set(name, record);
+    });
+    return { byCode, byName };
+  };
+  const limits = index(inclusiveLimits);
+  const ratings = index(techRatings);
+  const lookup = (bucket, company) => {
+    const code = String(company?.creditCode || '').trim();
+    const name = normalizeCell(company?.name);
+    return (code && bucket.byCode.get(code)) || (name && bucket.byName.get(name)) || null;
+  };
+  return companies.map((company) => {
+    const limit = lookup(limits, company);
+    const rating = lookup(ratings, company);
+    if (!limit && !rating) return company;
+    return {
+      ...company,
+      ...(limit ? { inclusiveLimit: limit.limitWan } : {}),
+      ...(rating
+        ? {
+            ...(rating.rating ? { techRating: rating.rating } : {}),
+            ...(rating.score == null ? {} : { techRatingScore: rating.score }),
+          }
+        : {}),
+    };
+  });
+}
+
 /** 表头是否属于「企业营销信息表」：企业全称 + 至少两个营销状态列。
  *  企业信息表没有「已营销 / 已开户 / 已存款 / 已贷款 / 存在中收 / 有重点产品结算」这些列，
  *  不会误判。 */
@@ -1543,6 +1742,17 @@ function normalizeMarketingLevel(value) {
   return text.slice(0, 12);
 }
 
+/** 营销日志：表里唯一的长文本列，保留换行（一行一条日志），去掉占位符。 */
+function normalizeMarketingLog(value) {
+  const text = String(value ?? '')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!text) return '';
+  // 「无 / 暂无 / - / / 」这类占位写法按空处理，避免详情卡出现一行「无」。
+  if (/^(无|暂无|没有|空|[-—/／\\]+|n\/a)$/i.test(text)) return '';
+  return text.slice(0, 2000);
+}
+
 function parseMarketingRows(rows, sheetName = '') {
   const headerIndex = findHeaderRow(rows, MARKETING_ALIASES);
   if (headerIndex < 0) return [];
@@ -1567,6 +1777,7 @@ function parseMarketingRows(rows, sheetName = '') {
       feeLevel: normalizeMarketingLevel(cellValue(row, columns.feeLevel)),
       settlement: isSettlementYes(cellValue(row, columns.settlement)),
       settlementLevel: normalizeMarketingLevel(cellValue(row, columns.settlementLevel)),
+      log: normalizeMarketingLog(cellValue(row, columns.log)),
     };
     // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
     const key = marketingRecordKey(record);
@@ -1994,6 +2205,8 @@ function buildPayload(
   chainOrder = [],
   chainSectors = {},
   chainTertiary = {},
+  inclusiveLimits = [],
+  techRatings = [],
 ) {
   const groupMap = new Map();
   companies.forEach((company) => {
@@ -2082,9 +2295,15 @@ function buildPayload(
   // 事件挂到企业对象上，前端地图筛选与详情卡直接读 company.capitalEvents / projectEvents /
   // biddingEvents / bondEvents；营销状态同样挂到 company.marketing，
   // 作为地图营销标签条与详情卡的唯一数据源。
+  // 主动授信与科技型企业评级来自两张独立小表，按「信用代码 → 工商全称」挂到企业上，
+  // 表里没有的企业不加字段（分层分类页面显示「—」，不再按分层基准自评估）。
+  const companiesWithCredit = attachTechCredit(companies, { inclusiveLimits, techRatings });
   const companiesWithEvents = attachMarketingStates(
     attachBondEvents(
-      attachBidEvents(attachProjectEvents(attachCapitalEvents(companies, events), projects), bids),
+      attachBidEvents(
+        attachProjectEvents(attachCapitalEvents(companiesWithCredit, events), projects),
+        bids,
+      ),
       bonds,
     ),
     marketing,
@@ -2118,6 +2337,14 @@ function buildPayload(
         bondCompanyCount: companiesWithEvents.filter(
           (company) => (company.bondEvents || []).length > 0,
         ).length,
+        techRatingCount: techRatings.length,
+        techRatingCompanyCount: companiesWithEvents.filter(
+          (company) => company.techRating || company.techRatingScore != null,
+        ).length,
+        inclusiveLimitCount: inclusiveLimits.length,
+        inclusiveLimitCompanyCount: companiesWithEvents.filter(
+          (company) => company.inclusiveLimit != null,
+        ).length,
         qualificationCounts,
         qualifiedCompanyCount,
       },
@@ -2141,6 +2368,10 @@ function buildPayload(
       // 债券发行事件（几千条级别，按发行人挂到企业在 companies[].bondEvents 上）。
       bondEvents: bonds,
       marketingRecords: marketing,
+      // 普惠授信额度 / 科技型企业评级原始记录：企业对象上已挂好，
+      // 这里保留一份供合并、后台统计与审计对照。
+      inclusiveLimits,
+      techRatings,
       atlasPalette: atlasPaletteFor(levelGroups),
       warnings: [`数据源由管理员上传 Excel 覆盖：${names || '未命名文件'}`],
     },
@@ -2155,6 +2386,8 @@ function buildPayload(
       biddingCount: bids.length,
       bondCount: bonds.length,
       marketingCount: marketing.length,
+      inclusiveLimitCount: inclusiveLimits.length,
+      techRatingCount: techRatings.length,
       qualificationCounts,
       qualifiedCompanyCount,
     },
@@ -2187,6 +2420,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     const bondSheets = [];
     const marketingSheets = [];
     const skeletonSheets = [];
+    const techRatingSheets = [];
+    const inclusiveLimitSheets = [];
     workbook.SheetNames.forEach((sheetName) => {
       const sheet = workbook.Sheets[sheetName];
       if (!sheet) return;
@@ -2206,9 +2441,21 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
         ...BOND_ALIASES,
         ...MARKETING_ALIASES,
         ...SKELETON_ALIASES,
+        ...INCLUSIVE_ALIASES,
+        ...TECH_RATING_ALIASES,
       });
       if (headerIndex < 0) return;
       const header = list(probe[headerIndex]);
+      // 科技型企业评级 / 普惠授信额度：两张表都只有「企业名称 + 一两个业务列」，
+      // 必须先拦下 —— 否则「科技型企业评级」会被后面的「企业信息表」按名字吞掉。
+      if (isTechRatingSheet(header)) {
+        techRatingSheets.push(sheetName);
+        return;
+      }
+      if (isInclusiveLimitSheet(header)) {
+        inclusiveLimitSheets.push(sheetName);
+        return;
+      }
       // 企业营销信息表最优先：它只有「企业名称 + 营销状态列」，没有环节 / 分层，
       // 不先拦下会直接落到「不认识的表」里被静默跳过（表现为解析出 0 家企业）。
       if (isMarketingSheet(header)) {
@@ -2275,6 +2522,8 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
       bondSheets,
       marketingSheets,
       skeletonSheets,
+      techRatingSheets,
+      inclusiveLimitSheets,
     };
   });
 
@@ -2357,6 +2606,10 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     if (plan.bondSheets.length) parts.push(`债券信息表 ${plan.bondSheets.length} 张`);
     if (plan.marketingSheets.length) parts.push(`企业营销信息表 ${plan.marketingSheets.length} 张`);
     if (plan.skeletonSheets.length) parts.push(`产业链骨架 ${plan.skeletonSheets.length} 张`);
+    if (plan.techRatingSheets.length)
+      parts.push(`科技型企业评级 ${plan.techRatingSheets.length} 张`);
+    if (plan.inclusiveLimitSheets.length)
+      parts.push(`普惠授信额度 ${plan.inclusiveLimitSheets.length} 张`);
     recognized.push(`${files[index]?.name || ''}${parts.length ? `（${parts.join(' + ')}）` : ''}`);
   });
 
@@ -2371,7 +2624,29 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
   const seenBond = new Set();
   const marketingRecords = [];
   const seenMarketing = new Set();
+  const inclusiveLimits = [];
+  const seenLimits = new Set();
+  const techRatings = [];
+  const seenRatings = new Set();
   plans.forEach((plan) => {
+    plan.inclusiveLimitSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseInclusiveLimitRows(rows, sheetName).forEach((record) => {
+        const key = techCreditKey(record);
+        if (!key || seenLimits.has(key)) return;
+        seenLimits.add(key);
+        inclusiveLimits.push(record);
+      });
+    });
+    plan.techRatingSheets.forEach((sheetName) => {
+      const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
+      parseTechRatingRows(rows, sheetName).forEach((record) => {
+        const key = techCreditKey(record);
+        if (!key || seenRatings.has(key)) return;
+        seenRatings.add(key);
+        techRatings.push(record);
+      });
+    });
     plan.capitalSheets.forEach((sheetName) => {
       const rows = sheetToRows(plan.workbook.Sheets[sheetName]);
       parseCapitalRows(rows, sheetName).forEach((event) => {
@@ -2432,12 +2707,16 @@ export function parseAtlasUploads(files, industryLabel = '集成电路', options
     chainOrder,
     chainSectors,
     chainTertiary,
+    inclusiveLimits,
+    techRatings,
   );
   return {
     ...result,
     chainOrder,
     chainSectors,
     chainTertiary,
+    inclusiveLimits,
+    techRatings,
     companies,
     relations,
     capitalEvents,
@@ -2461,7 +2740,11 @@ function sheetToRows(sheet) {
  * —— 供销关系要求两端在链，股东 / 对外投资只要求锚点在链。
  * 若合并结果里没有任何企业（只上传了关系表），关系先全部保留，等企业表补齐。
  */
-export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
+export function mergeAtlasPayloads(parts, industryLabel, recognized = [], options = {}) {
+  // keepAllRelations：落库时保留全部关系（含对端不在链的供销关系），
+  // 后端按展示口径裁剪、链外对端由 /api/atlas/offchain-relations 按需取。
+  // 本地缓存必须裁剪（localStorage 5MB 装不下十万条关系）。
+  const keepAllRelations = Boolean(options.keepAllRelations);
   const companies = [];
   const companyNames = new Set();
   const relations = [];
@@ -2476,6 +2759,28 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
   const seenBond = new Set();
   const marketingRecords = [];
   const seenMarketing = new Set();
+  const inclusiveLimits = [];
+  const seenLimits = new Set();
+  const techRatings = [];
+  const seenRatings = new Set();
+
+  (parts || []).forEach((part) => {
+    (part?.inclusiveLimits || part?.data?.inclusiveLimits || []).forEach((record) => {
+      const key = techCreditKey(record);
+      if (!key || seenLimits.has(key)) return;
+      seenLimits.add(key);
+      inclusiveLimits.push(record);
+    });
+  });
+
+  (parts || []).forEach((part) => {
+    (part?.techRatings || part?.data?.techRatings || []).forEach((record) => {
+      const key = techCreditKey(record);
+      if (!key || seenRatings.has(key)) return;
+      seenRatings.add(key);
+      techRatings.push(record);
+    });
+  });
 
   (parts || []).forEach((part) => {
     (part?.biddingEvents || part?.data?.biddingEvents || []).forEach((event) => {
@@ -2537,7 +2842,7 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
       const from = String(relation?.from || '').trim();
       const to = String(relation?.to || '').trim();
       if (!from || !to || from === to) return;
-      if (!relationOnly) {
+      if (!relationOnly && !keepAllRelations) {
         const type = String(relation?.relationType || '');
         const inChain =
           type === '股东'
@@ -2610,12 +2915,16 @@ export function mergeAtlasPayloads(parts, industryLabel, recognized = []) {
     chainOrder,
     chainSectors,
     chainTertiary,
+    inclusiveLimits,
+    techRatings,
   );
   return {
     ...result,
     chainOrder,
     chainSectors,
     chainTertiary,
+    inclusiveLimits,
+    techRatings,
     companies: result.data.companies,
     relations,
     capitalEvents,
@@ -2774,6 +3083,7 @@ export function buildDataSourceWorkbook(data, industryLabel = '产业') {
     '境内/境外': company.domestic || '',
     '公司概况/公司简介': company.companyProfile || '',
     主要业务: company.mainBusiness || '',
+    关键技术: company.keyTechnology || '',
     实际控制人: company.actualController || '',
     '高管任职/主要人员': company.executives || '',
     经纬度:

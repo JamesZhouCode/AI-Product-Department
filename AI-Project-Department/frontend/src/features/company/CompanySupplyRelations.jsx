@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react';
-import { normalize } from '../../shared/text.js';
 import { buildSupplyRelationGroups, RELATION_PEER_LIMIT } from './companyRelationPeers.js';
 
 function ChainBadge({ onChain }) {
@@ -11,30 +10,15 @@ function ChainBadge({ onChain }) {
   );
 }
 
-// 关系行主体：企业名 + 链上 / 非链上标识 + 一行摘要（条数、层级、定位状态、来源）。
+// 关系行主体：企业名 + 链上 / 非链上标识。
 // 方向（客户 / 供应商）由所在分组标题交代，行内不再重复。
-function RelationBody({ peer, mappedNames }) {
-  const located = mappedNames?.has(normalize(peer.peer));
-  const meta = [
-    `${peer.relations.length} 条关系`,
-    ...(peer.onChain
-      ? [
-          peer.depths.length ? `第 ${peer.depths.join('/')} 层` : '',
-          located ? '地图已定位' : '位置待补',
-          peer.sources.join('、'),
-        ]
-      : ['链外企业 · 无坐标']),
-  ]
-    .filter(Boolean)
-    .join(' · ');
-
+function RelationBody({ peer }) {
   return (
     <span className="relation-body">
       <b>
         {peer.peer}
         <ChainBadge onChain={peer.onChain} />
       </b>
-      <small>{meta}</small>
     </span>
   );
 }
@@ -50,7 +34,6 @@ export default function CompanySupplyRelations({
   entityName,
   relations = [],
   offChainRelations = [],
-  mappedNames,
   onSelectRelation,
 }) {
   // 每组各自记忆展开状态：客户展开后不影响供应商那一组。
@@ -71,10 +54,6 @@ export default function CompanySupplyRelations({
     >
       <div className="section-title">
         <span>供销关系</span>
-        <em>
-          链上 {summary.onChainCount} 家 · 链外 {summary.offChainCount} 家 ·{' '}
-          {summary.totalRelations} 条
-        </em>
       </div>
       {summary.peerCount ? (
         <div className="relation-groups">
@@ -87,7 +66,7 @@ export default function CompanySupplyRelations({
                   <b>{group.title}</b>
                   <span>{group.hint}</span>
                   <em>
-                    {group.peers.length} 家 · {group.totalRelations} 条
+                    链上 {group.onChainCount} 家 · 链外 {group.offChainCount} 家
                   </em>
                 </div>
                 {group.peers.length ? (
@@ -112,7 +91,7 @@ export default function CompanySupplyRelations({
                             aria-label={ariaLabel}
                             data-on-chain="true"
                           >
-                            <RelationBody peer={peer} mappedNames={mappedNames} />
+                            <RelationBody peer={peer} />
                             <span className="arrow" aria-hidden="true">
                               ↗
                             </span>
@@ -124,7 +103,7 @@ export default function CompanySupplyRelations({
                             title={`${metaText} · 不在链上企业清单内，无法打开信息卡`}
                             data-on-chain="false"
                           >
-                            <RelationBody peer={peer} mappedNames={mappedNames} />
+                            <RelationBody peer={peer} />
                           </div>
                         );
                       })}
@@ -148,14 +127,16 @@ export default function CompanySupplyRelations({
                     )}
                   </>
                 ) : (
-                  <div className="muted">暂无{group.title}关系</div>
+                  // 企业关系表里不少企业只披露了一个方向（有客户无供应商、或有经销商无客户），
+                  // 这时不是「没有关系」，而是该方向的数据还在补充，因此不写「暂无」。
+                  <div className="muted">数据搜集中</div>
                 )}
               </section>
             );
           })}
         </div>
       ) : (
-        <div className="muted">暂无供销关系</div>
+        <div className="muted">数据搜集中</div>
       )}
     </section>
   );

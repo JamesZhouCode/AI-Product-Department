@@ -1,16 +1,16 @@
-"""管理员上传 Excel 的后端落库存储层（SQLite，纯标准库）。
+"""产业图谱数据包的后端落库存储层（SQLite，纯标准库）。
 
-覆盖口径（按文件）：
-- (industry_group, file_name) 唯一，同名文件再次上传时整包替换
-  （原件 + 解析数据级联删除重建），不同名文件互不影响；
+覆盖口径（按数据包）：
+- 一个产业组只保留一个已导入的数据包：新包上传时先原子清掉旧包再写入，
+  不做「多文件叠加」——避免新旧两套表混在一起；
+- (industry_group, file_name) 仍保持唯一，兼容早期按单张 Excel 落库的历史数据；
 - 合并读取按 uploaded_at 升序逐文件叠加：企业按 id、关系按
   from|to|type|来源表|日期、详情按 company_id，后上传者覆盖先上传者；
-- 删除单个文件后，该文件的贡献在整个合并结果中立即消失；删除时整行归档
-  到 atlas_deleted_files（回收站），可原样恢复，保留 30 天后自动清理；
-- 删除到该产业组一份文件不剩时写入「已清空」标记：此后合并读取返回
-  空数据（企业/关系均为空），而不是 None（None 表示从未上传、前端回落到
-  内置静态分片）。「恢复默认数据」走 delete_group，会连标记一起清掉。
-- Excel 原件以 BLOB 存库，可随时取回重新解析。
+- 删除是永久的：删除数据包即清空该产业组全部上传数据，没有回收站；
+- 删除后写入「已清空」标记：此后合并读取返回空数据（企业/关系均为空），
+  而不是 None（None 表示从未上传、前端回落到内置静态分片）。「恢复默认数据」
+  走 delete_group(cleared=False)，会连标记一起清掉。
+- 数据包（ZIP）原件以 BLOB 存库，可随时取回重新解析。
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import hashlib
 import json
 import sqlite3
 import threading
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -44,28 +44,10 @@ CREATE TABLE IF NOT EXISTS atlas_group_state (
   cleared_at TEXT NOT NULL DEFAULT '',
   cleared_files INTEGER NOT NULL DEFAULT 0
 );
--- 回收站：删除单个文件时整行归档到这里，支持恢复；超过保留天数的由 purge_expired 清掉。
-CREATE TABLE IF NOT EXISTS atlas_deleted_files (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  source_id INTEGER NOT NULL DEFAULT 0,
-  industry_group TEXT NOT NULL,
-  file_name TEXT NOT NULL,
-  file_kind TEXT NOT NULL DEFAULT '',
-  file_size INTEGER NOT NULL DEFAULT 0,
-  content_sha256 TEXT NOT NULL DEFAULT '',
-  uploaded_at TEXT NOT NULL,
-  deleted_at TEXT NOT NULL,
-  company_count INTEGER NOT NULL DEFAULT 0,
-  record_count INTEGER NOT NULL DEFAULT 0,
-  content BLOB,
-  payload_json TEXT NOT NULL DEFAULT '{}'
-);
-CREATE INDEX IF NOT EXISTS ix_atlas_deleted_group
-  ON atlas_deleted_files(industry_group, deleted_at DESC);
 """
 
-# 回收站保留天数：超过后启动时自动清理（0 表示永久保留）。
-TRASH_RETENTION_DAYS = 30
+# 早期版本的回收站表：功能已整体移除，启动时把遗留表删掉（数据按新口径不再保留）。
+LEGACY_TRASH_TABLE = "atlas_deleted_files"
 
 # 合并后返回给前端的 payload 版本号：与 readAtlasOverride 的 STORAGE_VERSION 对齐。
 MERGED_VERSION = 3
@@ -205,10 +187,9 @@ def payload_summary(payload_json) -> dict:
 
 
 def payload_counts(payload_json) -> tuple:
-    """从解析数据里取规模：(企业数, 记录总数)。
+    """从解析数据里取规模：(企业数, 记录总数)。记录总数 = 企业 + 关系 + 各类事件。
 
-    记录总数 = 企业 + 关系 + 各类事件，用于回收站列表给出「删掉的是多大一份」。
-    解析失败一律返回 (0, 0)，不让回收站因为一条脏数据整体报错。
+    解析失败一律返回 (0, 0)，不让一条脏数据把统计整体带崩。
     """
     try:
         payload = json.loads(payload_json or "{}")
@@ -439,6 +420,9 @@ def marketing_state_from_record(record: dict) -> dict:
         "loanLevel": str(record.get("loanLevel") or ""),
         "feeLevel": str(record.get("feeLevel") or ""),
         "settlementLevel": str(record.get("settlementLevel") or ""),
+        # 营销日志：企业营销信息表的自由文本，详情卡「营销状态」区块原样展示；
+        # 旧表没有该列时为空串。
+        "log": str(record.get("log") or "").strip(),
         "source": "企业营销信息表",
     }
 
@@ -553,14 +537,12 @@ class AtlasStore:
         # 分组统计缓存：/api/health 每次都要报企业数，若每次 json.loads 全部
         # payload（关系表几十 MB）要 2s 以上，前端 1.5s 健康探测会误判「未连接」。
         self._stats_cache = None
+        # 数据修订号：任何写入 / 删除后递增。HTTP 层把它拼进 ETag，
+        # 保证「只改了 payload、元数据没变」的上传也能让浏览器缓存失效。
+        self._revision = 0
         self._migrate_group_keys()
         self._migrate_file_summary()
-        self._migrate_deleted_columns()
-        # 回收站保留期清理：过期记录在启动时一次性清掉，避免无限膨胀。
-        try:
-            self.purge_expired()
-        except Exception:  # noqa: BLE001 —— 清理失败不应阻断服务启动
-            pass
+        self._drop_legacy_trash()
 
     def _migrate_group_keys(self) -> None:
         """把历史上按中文标签落库的分组键收敛到组 id（一次写入即自愈）。"""
@@ -594,19 +576,6 @@ class AtlasStore:
                 self._conn.execute(
                     "DELETE FROM atlas_group_state WHERE industry_group=?", (old,)
                 )
-            # 回收站同样收敛分组键，否则恢复时找不到记录。
-            trash = self._conn.execute(
-                "SELECT DISTINCT industry_group FROM atlas_deleted_files"
-            ).fetchall()
-            for row in trash:
-                old = row["industry_group"]
-                new = normalize_group(old)
-                if new == old:
-                    continue
-                self._conn.execute(
-                    "UPDATE atlas_deleted_files SET industry_group=? WHERE industry_group=?",
-                    (new, old),
-                )
             self._conn.commit()
 
     def _migrate_file_summary(self) -> None:
@@ -635,36 +604,26 @@ class AtlasStore:
                 )
             self._conn.commit()
 
-    def _migrate_deleted_columns(self) -> None:
-        """给旧库的回收站补上规模两列，并回填历史记录的数值。"""
+    def _drop_legacy_trash(self) -> None:
+        """删除早期版本遗留的回收站表。
+
+        回收站功能已整体移除（删除即永久删除），旧库里的这张表只会占空间，
+        启动时直接丢掉；里面的记录按新口径不再保留、也不可恢复。
+        """
         with self._lock:
-            cols = {
-                row["name"]
-                for row in self._conn.execute(
-                    "PRAGMA table_info(atlas_deleted_files)"
-                ).fetchall()
-            }
-            added = False
-            for name in ("company_count", "record_count"):
-                if name not in cols:
-                    self._conn.execute(
-                        f"ALTER TABLE atlas_deleted_files ADD COLUMN {name}"
-                        " INTEGER NOT NULL DEFAULT 0"
-                    )
-                    added = True
-            if added:
-                rows = self._conn.execute(
-                    "SELECT id, payload_json FROM atlas_deleted_files"
-                    " WHERE company_count=0 AND record_count=0"
-                ).fetchall()
-                for row in rows:
-                    companies, records = payload_counts(row["payload_json"])
-                    self._conn.execute(
-                        "UPDATE atlas_deleted_files SET company_count=?, record_count=?"
-                        " WHERE id=?",
-                        (companies, records, row["id"]),
-                    )
-            self._conn.commit()
+            try:
+                exists = self._conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                    (LEGACY_TRASH_TABLE,),
+                ).fetchone()
+                if not exists:
+                    return
+                self._conn.execute("DROP TABLE IF EXISTS atlas_deleted_files")
+                self._conn.commit()
+                print(f"[atlas_store] 已移除遗留回收站表 {LEGACY_TRASH_TABLE}（删除改为永久删除）")
+            except Exception as failure:  # noqa: BLE001 —— 清理失败不应阻断服务启动
+                print(f"[atlas_store] 移除遗留回收站表失败：{failure}")
+
 
     def close(self) -> None:
         with self._lock:
@@ -714,9 +673,7 @@ class AtlasStore:
                     "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
                 )
                 self._conn.commit()
-                self._merged_cache.clear()
-                self._offchain_cache.clear()
-                self._stats_cache = None
+                self._invalidate()
                 return file_id
             except Exception:
                 self._conn.rollback()
@@ -735,9 +692,7 @@ class AtlasStore:
                 ),
             )
             self._conn.commit()
-            self._merged_cache.clear()
-            self._offchain_cache.clear()
-            self._stats_cache = None
+            self._invalidate()
             return cur.rowcount > 0
 
     def file_group(self, file_id):
@@ -749,46 +704,22 @@ class AtlasStore:
         return row["industry_group"] if row else None
 
     def delete_file(self, file_id):
-        """删除单个文件：整行归档到回收站后再删除。返回归档信息或 None。
+        """永久删除单个文件（不回收站、不可恢复）。返回删除信息或 None。
 
-        该文件的贡献（企业/关系/详情）会随合并读取一起消失；若删完后
-        该产业组一份不剩，写入「已清空」标记，让前端拿到空数据而不是
-        回落到内置静态分片。
-
-        归档在同一个事务里完成，误删可通过 restore_file 原样恢复。
+        该文件的贡献（企业/关系/详情）随合并读取一起消失；若删完后该产业组
+        一份不剩，写入「已清空」标记，让前端拿到空数据而不是回落内置分片。
         """
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM atlas_files WHERE id=?", (int(file_id),)
+                "SELECT file_name, industry_group FROM atlas_files WHERE id=?",
+                (int(file_id),),
             ).fetchone()
             if not row:
                 return None
             group = row["industry_group"]
-            company_count, record_count = payload_counts(row["payload_json"])
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
-                cur.execute(
-                    "INSERT INTO atlas_deleted_files(source_id, industry_group, file_name,"
-                    " file_kind, file_size, content_sha256, uploaded_at, deleted_at,"
-                    " company_count, record_count, content, payload_json)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        row["id"],
-                        group,
-                        row["file_name"],
-                        row["file_kind"] or "",
-                        row["file_size"] or 0,
-                        row["content_sha256"] or "",
-                        row["uploaded_at"],
-                        utc_now(),
-                        company_count,
-                        record_count,
-                        row["content"],
-                        row["payload_json"] or "{}",
-                    ),
-                )
-                trash_id = cur.lastrowid
                 cur.execute("DELETE FROM atlas_files WHERE id=?", (int(file_id),))
                 remaining = cur.execute(
                     "SELECT COUNT(*) FROM atlas_files WHERE industry_group=?", (group,)
@@ -805,198 +736,102 @@ class AtlasStore:
                 raise
             self._invalidate()
             return {
-                "trashId": trash_id,
                 "fileName": row["file_name"],
                 "industryGroup": group,
                 "remaining": remaining,
             }
 
-    # ---- 回收站 ----------------------------------------------------------
-
-    def list_deleted(self, industry_group):
-        """回收站列表（不含原件与解析数据本体，只给元信息）。"""
-        group = normalize_group(industry_group)
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id, source_id, industry_group, file_name, file_kind, file_size,"
-                " uploaded_at, deleted_at, company_count, record_count,"
-                " length(payload_json) AS payload_size"
-                " FROM atlas_deleted_files WHERE industry_group=?"
-                " ORDER BY deleted_at DESC, id DESC",
-                (group,),
-            ).fetchall()
-        return [
-            {
-                "id": row["id"],
-                "sourceId": row["source_id"],
-                "industryGroup": row["industry_group"],
-                "fileName": row["file_name"],
-                "kind": row["file_kind"],
-                "size": row["file_size"],
-                "uploadedAt": row["uploaded_at"],
-                "deletedAt": row["deleted_at"],
-                "companyCount": row["company_count"],
-                "recordCount": row["record_count"],
-                "payloadSize": row["payload_size"],
-            }
-            for row in rows
-        ]
-
-    def restore_file(self, trash_id):
-        """从回收站恢复一个文件。
-
-        返回 {"fileId", "fileName", "overwrote", "industryGroup"}；未命中返回 None。
-        同名文件已存在时把它也归档进回收站（等价于一次覆盖上传），避免
-        UNIQUE(industry_group, file_name) 冲突导致恢复失败。
-        """
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM atlas_deleted_files WHERE id=?", (int(trash_id),)
-            ).fetchone()
-            if not row:
-                return None
-            group = normalize_group(row["industry_group"])
-            cur = self._conn.cursor()
-            try:
-                cur.execute("BEGIN IMMEDIATE")
-                clash = cur.execute(
-                    "SELECT * FROM atlas_files WHERE industry_group=? AND file_name=?",
-                    (group, row["file_name"]),
-                ).fetchone()
-                if clash:
-                    cur.execute(
-                        "INSERT INTO atlas_deleted_files(source_id, industry_group, file_name,"
-                        " file_kind, file_size, content_sha256, uploaded_at, deleted_at,"
-                        " content, payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            clash["id"],
-                            group,
-                            clash["file_name"],
-                            clash["file_kind"] or "",
-                            clash["file_size"] or 0,
-                            clash["content_sha256"] or "",
-                            clash["uploaded_at"],
-                            utc_now(),
-                            clash["content"],
-                            clash["payload_json"] or "{}",
-                        ),
-                    )
-                    cur.execute("DELETE FROM atlas_files WHERE id=?", (clash["id"],))
-                cur.execute(
-                    "INSERT INTO atlas_files(industry_group, file_name, file_kind, file_size,"
-                    " content_sha256, uploaded_at, content, payload_json, summary_json)"
-                    " VALUES(?,?,?,?,?,?,?,?,?)",
-                    (
-                        group,
-                        row["file_name"],
-                        row["file_kind"] or "",
-                        row["file_size"] or 0,
-                        row["content_sha256"] or "",
-                        row["uploaded_at"],
-                        row["content"],
-                        row["payload_json"] or "{}",
-                        # 回收站只存了总量，恢复时按原件重算一次完整计数。
-                        json.dumps(payload_summary(row["payload_json"]), ensure_ascii=False),
-                    ),
-                )
-                file_id = cur.lastrowid
-                cur.execute("DELETE FROM atlas_deleted_files WHERE id=?", (int(trash_id),))
-                # 有文件回来 → 取消「已清空」标记。
-                cur.execute("DELETE FROM atlas_group_state WHERE industry_group=?", (group,))
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-            self._invalidate()
-            return {
-                "fileId": file_id,
-                "fileName": row["file_name"],
-                "industryGroup": group,
-                "overwrote": bool(clash),
-            }
-
-    def purge_deleted(self, trash_id):
-        """从回收站彻底删除一条记录。返回是否命中。"""
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM atlas_deleted_files WHERE id=?", (int(trash_id),)
-            )
-            self._conn.commit()
-            return cur.rowcount > 0
-
-    def purge_all_deleted(self, industry_group):
-        """清空某产业组的回收站。返回删除条数。"""
-        group = normalize_group(industry_group)
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM atlas_deleted_files WHERE industry_group=?", (group,)
-            )
-            self._conn.commit()
-            return cur.rowcount
-
-    def purge_expired(self, days=TRASH_RETENTION_DAYS):
-        """清理超过保留期的回收站记录（启动时调用）。返回清理条数。"""
-        if not days or days <= 0:
-            return 0
-        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
-        with self._lock:
-            cur = self._conn.execute(
-                "DELETE FROM atlas_deleted_files WHERE deleted_at < ?", (cutoff,)
-            )
-            self._conn.commit()
-            return cur.rowcount
 
     def _invalidate(self):
-        """写入/删除后统一失效三处缓存。"""
+        """写入/删除后统一失效三处缓存，并递增数据修订号。"""
+        self._revision += 1
         self._merged_cache.clear()
         self._offchain_cache.clear()
         self._stats_cache = None
 
-    def delete_group(self, industry_group):
-        """清空整个产业组的上传数据（恢复默认数据源）。返回归档的文件数。
+    @property
+    def revision(self):
+        """数据修订号：进程内单调递增，供 HTTP ETag 使用。"""
+        return self._revision
 
-        每个文件都先归档进回收站再删除，误清空后可逐个恢复；
-        同时清掉「已清空」标记 —— 恢复默认后应回到内置静态分片，
-        而不是继续显示空数据。
+    def delete_group(self, industry_group, cleared=True):
+        """清空整个产业组的上传数据（永久删除，不回收站）。返回删除的文件数。
+
+        cleared=True（默认）：写入「已清空」标记 —— 删除数据包后前台就是「没有
+        数据」，不回落到内置静态分片；cleared=False 用于「恢复系统内置数据」，
+        连标记一起清掉，合并读取变回 None。
         """
         group = normalize_group(industry_group)
         with self._lock:
             rows = self._conn.execute(
-                "SELECT * FROM atlas_files WHERE industry_group=?", (group,)
+                "SELECT id FROM atlas_files WHERE industry_group=?", (group,)
             ).fetchall()
             cur = self._conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
-                for row in rows:
-                    cur.execute(
-                        "INSERT INTO atlas_deleted_files(source_id, industry_group, file_name,"
-                        " file_kind, file_size, content_sha256, uploaded_at, deleted_at,"
-                        " content, payload_json) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            row["id"],
-                            group,
-                            row["file_name"],
-                            row["file_kind"] or "",
-                            row["file_size"] or 0,
-                            row["content_sha256"] or "",
-                            row["uploaded_at"],
-                            utc_now(),
-                            row["content"],
-                            row["payload_json"] or "{}",
-                        ),
-                    )
                 cur.execute("DELETE FROM atlas_files WHERE industry_group=?", (group,))
-                cur.execute(
-                    "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
-                )
+                if cleared:
+                    cur.execute(
+                        "INSERT OR REPLACE INTO atlas_group_state"
+                        "(industry_group, cleared_at, cleared_files) VALUES(?,?,?)",
+                        (group, utc_now(), len(rows)),
+                    )
+                else:
+                    cur.execute(
+                        "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
             self._invalidate()
             return len(rows)
+
+    def replace_group(self, industry_group, file_name, file_kind, content, payload=None):
+        """用一个新数据包整包替换该产业组的全部上传数据（单事务，原子替换）。
+
+        导入新的 ZIP 时调用：旧包（含历史遗留的单表 Excel）连同原件与解析结果
+        一次性清空，随后写入新包。期间不会出现「新旧两套表混在一起」。
+        返回 {"fileId", "replaced"}（replaced 是被清掉的旧文件数）。
+        """
+        group = normalize_group(industry_group)
+        name = str(file_name or "").strip() or "未命名数据包"
+        blob = bytes(content or b"")
+        payload_json = json.dumps(payload or {}, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE")
+                replaced = cur.execute(
+                    "SELECT COUNT(*) FROM atlas_files WHERE industry_group=?", (group,)
+                ).fetchone()[0]
+                cur.execute("DELETE FROM atlas_files WHERE industry_group=?", (group,))
+                cur.execute(
+                    "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
+                )
+                cur.execute(
+                    "INSERT INTO atlas_files(industry_group, file_name, file_kind, file_size,"
+                    " content_sha256, uploaded_at, content, payload_json, summary_json)"
+                    " VALUES(?,?,?,?,?,?,?,?,?)",
+                    (
+                        group,
+                        name,
+                        str(file_kind or ""),
+                        len(blob),
+                        hashlib.sha256(blob).hexdigest(),
+                        utc_now(),
+                        sqlite3.Binary(blob),
+                        payload_json,
+                        json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False),
+                    ),
+                )
+                file_id = cur.lastrowid
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            self._invalidate()
+            return {"fileId": file_id, "replaced": replaced}
 
     def cleared_state(self, industry_group):
         """该产业组是否处于「已清空」状态（删光了上传文件）。"""
@@ -1066,9 +901,11 @@ class AtlasStore:
         前端首屏请求用这个模式 —— 关系表几十万行时整包可达上百 MB。
         """
         group = normalize_group(industry_group)
+        # 只查元数据：payload_json 合计可达数百 MB，缓存命中时也没必要为算指纹把
+        # 264 MB 的 blob 全读一遍（储能单次约 1~2 秒，占满首屏等待）。
         with self._lock:
             rows = self._conn.execute(
-                "SELECT id, file_name, file_kind, file_size, uploaded_at, payload_json"
+                "SELECT id, file_name, file_kind, file_size, uploaded_at"
                 " FROM atlas_files WHERE industry_group=? ORDER BY uploaded_at ASC, id ASC",
                 (group,),
             ).fetchall()
@@ -1123,16 +960,25 @@ class AtlasStore:
         company_meta = {}
         warnings: list = []
         file_summaries = []
-        # 缓存指纹：任一文件被覆盖/删除/改写 payload 都会变化。
+        # 缓存指纹：任一文件被覆盖 / 删除 / 回填都会变化。用元数据（id / 上传时间 /
+        # 原件大小）即可 —— 进程内的写入路径都会主动清缓存（upsert_file /
+        # write_payload / delete_file / restore），跨进程改库按约定重启服务。
         signature = tuple(
-            (row["id"], row["uploaded_at"], len(row["payload_json"] or "")) for row in rows
+            (row["id"], row["uploaded_at"], row["file_size"]) for row in rows
         )
         trim = bool(trim)
         cached = self._merged_cache.get((group, trim))
         if cached and cached[0] == signature:
             return cached[1]
+        # 缓存未命中才把解析结果读出来（这是唯一需要读大 blob 的地方）。
+        with self._lock:
+            payload_rows = self._conn.execute(
+                "SELECT id, payload_json FROM atlas_files WHERE industry_group=?",
+                (group,),
+            ).fetchall()
+        payload_by_id = {row["id"]: row["payload_json"] for row in payload_rows}
         for row in rows:
-            payload = json.loads(row["payload_json"] or "{}")
+            payload = json.loads(payload_by_id.get(row["id"]) or "{}")
             data = payload.get("data") or {}
             for company in data.get("companies") or []:
                 key = str(company.get("id") or company.get("name") or "")

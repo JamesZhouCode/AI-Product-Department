@@ -45,6 +45,7 @@ const LIST_FIELDS = [
   'aliases',
   'level1',
   'level2',
+  'level3',
   'classifications',
   'biddingEvents',
   'projectEvents',

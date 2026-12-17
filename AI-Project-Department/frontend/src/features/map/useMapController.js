@@ -403,6 +403,14 @@ export function useMapController({
     });
     map.addControl(new ZoomToolbarControl(), 'bottom-right');
     map.addControl(new AttributionToggleControl(), 'bottom-right');
+    // 仓库默认不带 OSM 街道底图（public/map/osm-china.pmtiles）。缺文件时
+    // pmtiles 协议会抛 "Wrong magic number"，按约定回退到 Natural Earth 兜底几何。
+    // 只吞这一特定错误，其他地图错误照常输出，避免掩盖真实问题。
+    map.on('error', (event) => {
+      const message = String(event?.error?.message || event?.error || '');
+      if (/PMTiles|magic number/i.test(message)) return;
+      console.error(event?.error || event);
+    });
     map.on('styleimagemissing', (event) => {
       if (
         [

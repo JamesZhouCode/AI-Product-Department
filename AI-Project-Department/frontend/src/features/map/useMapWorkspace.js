@@ -283,6 +283,9 @@ export function useMapWorkspace({
     },
     importNotice,
     isMapFullscreen: fullscreen.isMapFullscreen,
+    // 地图实例 style 加载完成（MapLibre load 事件）：首屏落在「地图拓客」时，
+    // 进度条要等它真能画点才算加载完，否则 100% 之后还要再空等几秒。
+    mapReady: mapController.mapReady,
     mapWorkspaceProps: {
       detailPanelProps: {
         ...companyActions.companyDetailPropsFor(

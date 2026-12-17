@@ -266,6 +266,21 @@ test('企业营销信息表记录 → buildMarketingState：多阶段并存，�
   assert.equal(state.source, '企业营销信息表');
 });
 
+test('营销日志：随 buildMarketingState / marketingProfileFromState 透传，缺列时为空串', () => {
+  const state = buildMarketingState({
+    marketed: true,
+    account: true,
+    log: '  2022年7月首次拜访，10月开户  ',
+  });
+  assert.equal(state.log, '2022年7月首次拜访，10月开户');
+  assert.equal(marketingProfileFromState(state).log, '2022年7月首次拜访，10月开户');
+  // 旧存档 / 没有该列：空串而不是 undefined，详情卡按「暂无日志」展示
+  const withoutLog = buildMarketingState({ marketed: true });
+  assert.equal(withoutLog.log, '');
+  assert.equal(marketingProfileFromState(withoutLog).log, '');
+  assert.equal(marketingProfileFor([]).log, '');
+});
+
 test('营销表里全部为否 → 未营销；marketingProfileFromState 带 levels 供详情卡展示', () => {
   const none = buildMarketingState({ marketed: false, account: false, deposit: false });
   assert.equal(none.status, 'none');

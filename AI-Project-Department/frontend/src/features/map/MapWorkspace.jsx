@@ -11,6 +11,7 @@ export default function MapWorkspace({
   filterRailProps,
   loading,
   mapStageProps,
+  onReloadData,
 }) {
   const selectedEntity = detailPanelProps.entity;
 
@@ -18,7 +19,12 @@ export default function MapWorkspace({
     <>
       <main className={`workspace ${active ? '' : 'page-hidden'}`}>
         <MapFilterRail {...filterRailProps} />
-        <MapStage {...mapStageProps} dataError={dataError} dataWarning={dataWarning} />
+        <MapStage
+          {...mapStageProps}
+          dataError={dataError}
+          dataWarning={dataWarning}
+          onRetryData={onReloadData}
+        />
         {selectedEntity && (
           <CompanyDetailRail
             entity={selectedEntity}

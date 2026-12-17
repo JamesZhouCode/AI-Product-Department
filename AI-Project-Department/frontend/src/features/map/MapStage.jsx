@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import { chainPaletteFor } from '../../chainPalette';
 import {
   MARKETING_STATUSES,
@@ -12,11 +13,7 @@ import './MapStage.css';
 
 // 图例不列的档位：「未营销」是底态不插旗；不插旗的档位（营销中）不进图例；
 // 「中收」照常插旗、照常进详情卡，只是不进图例。
-const MARKETING_LEGEND_HIDDEN = new Set([
-  'none',
-  'fee',
-  ...MARKETING_STATUS_WITHOUT_FLAG,
-]);
+const MARKETING_LEGEND_HIDDEN = new Set(['none', 'fee', ...MARKETING_STATUS_WITHOUT_FLAG]);
 
 // 图例行尾的显示开关：勾掉即隐藏该行对应的地图标记，图例本身淡出到 40% 提示已关闭。
 function LegendToggle({ label, checked, onChange }) {
@@ -66,6 +63,7 @@ export default function MapStage({
   activeTag,
   dataError,
   dataWarning,
+  onRetryData,
   onTagChange,
   tagFilterGroups = [],
   marketingEnabled,
@@ -94,6 +92,43 @@ export default function MapStage({
   // 图例跟随当前一级链，只展示这条链的二级链配色；营销插旗模式下改为营销旗图例。
   const chainPalette = chainPaletteFor(activeIndustry);
 
+  // 左下角图例是绝对定位的，左侧筛选栏（.left-rail）是另一条绝对定位的竖栏，两者互不知情。
+  // 界面缩放 / 窗口偏矮时图例会压住「统计概览」卡片，所以这里把图例实测高度写到
+  // .workspace 的 --map-legend-h 上，让左栏按这个值给自己留底部空间（见 MapWorkspace.css）。
+  const legendRef = useRef(null);
+  useEffect(() => {
+    const legend = legendRef.current;
+    if (!legend) return undefined;
+    const host = legend.closest('.workspace') || document.documentElement;
+    const rail = host.querySelector?.('.left-rail') || null;
+    // 左栏滚动条按设计隐藏了，内容超过可视高度时用底部渐隐提示「下面还有」，
+    // 滚到底就撤掉，免得一直糊着一层。
+    const syncRail = () => {
+      if (!rail) return;
+      const more = rail.scrollHeight - rail.scrollTop - rail.clientHeight > 4;
+      rail.classList.toggle('is-scroll-cut', more);
+    };
+    const sync = () => {
+      const { height } = legend.getBoundingClientRect();
+      // 地图所在页签隐藏时高度为 0，此时保留上一次的有效值，避免左栏瞬间撑到底。
+      if (height > 0) host.style.setProperty('--map-legend-h', `${Math.ceil(height)}px`);
+      // 改完 --map-legend-h 左栏高度要等一次样式计算才生效，放到下一帧再量。
+      requestAnimationFrame(syncRail);
+    };
+    sync();
+    const observer = new ResizeObserver(sync);
+    observer.observe(legend);
+    window.addEventListener('resize', sync);
+    rail?.addEventListener('scroll', syncRail, { passive: true });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', sync);
+      rail?.removeEventListener('scroll', syncRail);
+      rail?.classList.remove('is-scroll-cut');
+      host.style.removeProperty('--map-legend-h');
+    };
+  }, []);
+
   return (
     <section
       className={`map-stage ${selectedEntity ? 'has-selected-entity' : ''} ${
@@ -118,6 +153,11 @@ export default function MapStage({
         <div className="map-data-notice error" role="alert">
           <b>数据加载失败</b>
           <span>{dataError}</span>
+          {onRetryData && (
+            <button type="button" className="map-data-retry" onClick={onRetryData}>
+              重试
+            </button>
+          )}
         </div>
       )}
       <div className="map-stage-actions">
@@ -200,7 +240,7 @@ export default function MapStage({
         </div>
       )}
       <div className="map-bottom-left">
-        <div className="map-legend">
+        <div className="map-legend" ref={legendRef}>
           {marketingEnabled ? (
             marketingDataEnabled ? (
               <div

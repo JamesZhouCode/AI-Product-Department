@@ -7,12 +7,11 @@ import {
   buildTieringModel,
   detectVeto,
   evaluateCompany,
-  formatSuggestedLimit,
+  formatInclusiveLimit,
   matchHeadCustomer,
   parseFoundedYear,
   parseRegisteredCapital,
   profileFor,
-  suggestedLimitFor,
   summarizeTieringEntries,
   weightComparisonTable,
 } from '../src/features/credit/tieringModel.js';
@@ -213,13 +212,30 @@ test('表格填「—」的维度显示 null，总分列优先于七维求和', 
   assert.ok(blankEval.dims.every((dim) => dim.score === null));
 
   const noTotal = company({
-    tierScores: { position: 10, tech: 10, share: 10, scale: 10, customer: 10, linkValue: 10, purity: 10 },
+    tierScores: {
+      position: 10,
+      tech: 10,
+      share: 10,
+      scale: 10,
+      customer: 10,
+      linkValue: 10,
+      purity: 10,
+    },
     scoreSource: '管理员上传 Excel',
   });
   assert.equal(evaluateCompany(noTotal, PROFILE).score, 70, '无总分列时按七维之和兜底');
 
   const withTotal = company({
-    tierScores: { position: 10, tech: 10, share: 10, scale: 10, customer: 10, linkValue: 10, purity: 10, total: 72 },
+    tierScores: {
+      position: 10,
+      tech: 10,
+      share: 10,
+      scale: 10,
+      customer: 10,
+      linkValue: 10,
+      purity: 10,
+      total: 72,
+    },
     scoreSource: '管理员上传 Excel',
   });
   assert.equal(evaluateCompany(withTotal, PROFILE).score, 72, '总分列优先');
@@ -232,49 +248,44 @@ test('没有分数列的历史数据仍回落到模型测算', () => {
   assert.ok(Number.isFinite(evaluation.score));
 });
 
-test('主动授信：分层基准 × 得分系数，禁入为 0，封顶 1 亿', () => {
-  // 头部 80 分 → 5,000 万 × 1.0；100 分 → ×1.2；60 分 → ×0.8
-  assert.deepEqual(
-    [suggestedLimitFor({ tier: 'head', score: 80 }).amount, suggestedLimitFor({ tier: 'head', score: 100 }).amount, suggestedLimitFor({ tier: 'head', score: 60 }).amount],
-    [5e7, 6e7, 4e7],
-  );
-  // 腰部 / 尾部分别 2,000 万 / 500 万基准
-  assert.equal(suggestedLimitFor({ tier: 'waist', score: 80 }).amount, 2e7);
-  assert.equal(suggestedLimitFor({ tier: 'tail', score: 80 }).amount, 5e6);
-  // 表内分数为「—」按 1.0；超出 60~100 钳制到 0.8~1.2
-  assert.equal(suggestedLimitFor({ tier: 'waist', score: null }).coef, 1);
-  assert.equal(suggestedLimitFor({ tier: 'waist', score: 130 }).coef, 1.2);
-  // 禁入（一票否决）直接 0，不建议新增授信
-  const vetoed = suggestedLimitFor({ tier: 'tail', score: 90, vetoFlag: true });
-  assert.equal(vetoed.amount, 0);
-  assert.equal(vetoed.veto, true);
-  // 封顶 1 亿：基准再高也不会超过
-  assert.ok(suggestedLimitFor({ tier: 'head', score: 100 }).amount <= 1e8);
-});
+test('主动授信改为取《普惠授信额度》表：表里有值就照抄，没有则留空', () => {
+  const withLimit = evaluateCompany(company({ inclusiveLimit: 5100 }), PROFILE);
+  assert.equal(withLimit.inclusiveLimit, 5100, '额度直接取表内值（万元）');
+  assert.equal(formatInclusiveLimit(withLimit.inclusiveLimit), '5,100 万元');
 
-test('额度展示：万 / 亿两级，禁入显示 0 万元', () => {
-  assert.equal(formatSuggestedLimit({ amount: 5e7 }), '5,000 万元');
-  assert.equal(formatSuggestedLimit({ amount: 6e6 }), '600 万元');
-  assert.equal(formatSuggestedLimit({ amount: 1e8 }), '1 亿元');
-  assert.equal(formatSuggestedLimit({ amount: 0 }), '0 万元');
-});
+  // 表里没有这家企业：留空（页面显示「—」），不再按分层基准测算。
+  const withoutLimit = evaluateCompany(company(), PROFILE);
+  assert.equal(withoutLimit.inclusiveLimit, null);
+  assert.equal(withoutLimit.suggestedLimit, undefined, '自评估额度已下线，不再产出 suggestedLimit');
+  assert.equal(formatInclusiveLimit(withoutLimit.inclusiveLimit), '—');
 
-test('评估结果自带主动授信，且与档位、得分一致', () => {
-  const head = evaluateCompany(
+  // 一票否决的企业同样照抄表内额度，页面不做归零处理。
+  const vetoed = evaluateCompany(
     company({
-      tier: 'leader',
-      tierScores: { total: 90, position: 15, tech: 15, share: 12, scale: 13, purity: 12, customer: 12, linkValue: 11 },
-      scoreSource: '管理员上传 Excel',
+      inclusiveLimit: 800,
+      companyProfile: '该企业成立于2005年，注册资本约20亿元，目前已吊销。',
     }),
     PROFILE,
   );
-  assert.equal(head.tier, 'head');
-  assert.equal(head.suggestedLimit.base, 5e7);
-  assert.equal(head.suggestedLimit.coef, 1.1, '90 分 → 系数 1.1');
-  assert.equal(head.suggestedLimit.amount, 5.5e7);
-
-  const vetoCompany = company({ companyProfile: '该企业成立于2005年，注册资本约20亿元，目前已吊销。' });
-  const vetoed = evaluateCompany(vetoCompany, PROFILE);
   assert.equal(vetoed.vetoFlag, true);
-  assert.equal(vetoed.suggestedLimit.amount, 0);
+  assert.equal(vetoed.inclusiveLimit, 800);
+});
+
+test('科技型企业“1+N”综合评级 / 综合评分直接取表内值', () => {
+  const rated = evaluateCompany(company({ techRating: 'A', techRatingScore: 98 }), PROFILE);
+  assert.equal(rated.techRating, 'A');
+  assert.equal(rated.techRatingScore, 98);
+
+  const missing = evaluateCompany(company(), PROFILE);
+  assert.equal(missing.techRating, '');
+  assert.equal(missing.techRatingScore, null);
+});
+
+test('额度展示：万元整数加千分位，缺失显示「—」', () => {
+  assert.equal(formatInclusiveLimit(5000), '5,000 万元');
+  assert.equal(formatInclusiveLimit('600'), '600 万元');
+  assert.equal(formatInclusiveLimit(0), '0 万元');
+  assert.equal(formatInclusiveLimit(null), '—');
+  assert.equal(formatInclusiveLimit(undefined), '—');
+  assert.equal(formatInclusiveLimit('—'), '—');
 });

@@ -1,0 +1,108 @@
+/* 政策管理面板 · 右侧抽屉。沿用政策页深蓝墨字配色，与详情抽屉同一层级。 */
+.pa-backdrop {
+  position: fixed; inset: 0; background: rgba(16,30,46,.42);
+  z-index: 60; display: flex; justify-content: flex-end;
+}
+.pa-panel {
+  width: min(560px, 96vw); height: 100%; overflow-y: auto;
+  background: #fff; padding: 22px 26px 48px;
+  box-shadow: -8px 0 30px rgba(0,0,0,.15);
+  color: #10283a; font-size: 13px; line-height: 1.6;
+}
+.pa-panel * { box-sizing: border-box; }
+.pa-panel button, .pa-panel input, .pa-panel select, .pa-panel textarea { font: inherit; }
+
+/* 嵌入「管理员数据中心」页签时的容器 */
+.pa-embed { color: #10283a; font-size: 13px; line-height: 1.6; }
+.pa-embed * { box-sizing: border-box; }
+.pa-embed button, .pa-embed input, .pa-embed select, .pa-embed textarea { font: inherit; }
+
+.pa-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.pa-head h2 { margin: 0; font-size: 19px; letter-spacing: -.03em; }
+.pa-close {
+  border: 0; background: none; cursor: pointer; font-size: 26px;
+  line-height: 1; color: #6f8494; padding: 0 4px;
+}
+.pa-close:hover { color: #1d62d8; }
+
+.pa-hint { color: #6f8494; margin: 0 0 14px; font-size: 12px; }
+.pa-error { color: #b42318; margin: 8px 0; font-size: 12px; }
+.pa-message {
+  background: #eef4fb; border: 1px solid #cfe0f5; color: #144a9c;
+  border-radius: 6px; padding: 8px 12px; margin: 0 0 14px; font-size: 12px;
+}
+
+.pa-auth label { display: block; margin-bottom: 14px; color: #10283a; font-weight: 600; }
+.pa-auth input {
+  display: block; width: 100%; margin-top: 6px; padding: 8px 10px;
+  border: 1px solid #d9e4eb; border-radius: 6px; background: #fff;
+}
+
+.pa-tabs { display: flex; gap: 6px; border-bottom: 1px solid #d9e4eb; margin-bottom: 16px; }
+.pa-tabs button {
+  border: 0; background: none; cursor: pointer; padding: 8px 12px;
+  color: #6f8494; border-bottom: 2px solid transparent;
+}
+.pa-tabs button.is-active { color: #1d62d8; border-bottom-color: #1d62d8; font-weight: 600; }
+.pa-tabs button.pa-tab-danger { color: #b42318; }
+.pa-tabs button.pa-tab-danger.is-active { border-bottom-color: #b42318; }
+
+.pa-clear { padding-top: 4px; }
+.pa-clear-warn {
+  background: #fef3f2; border: 1px solid #f0c8c4; border-radius: 8px;
+  padding: 14px 16px; margin-bottom: 16px; color: #7a271a;
+}
+.pa-clear-warn strong { display: block; font-size: 14px; margin-bottom: 6px; }
+.pa-clear-warn p { margin: 0; font-size: 12px; line-height: 1.7; }
+.pa-danger-btn {
+  border: 0; cursor: pointer; background: #b42318; color: #fff;
+  padding: 10px 20px; border-radius: 6px; font-weight: 600;
+}
+.pa-danger-btn:hover { background: #912018; }
+.pa-danger-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.pa-form .pa-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; margin-bottom: 16px; }
+.pa-grid label { display: flex; flex-direction: column; color: #10283a; font-weight: 600; font-size: 12px; }
+.pa-grid .pa-full { grid-column: 1 / -1; }
+.pa-tip { font-weight: 400; color: #93a6b3; font-size: 11px; margin-left: 6px; }
+.pa-grid input, .pa-grid select, .pa-grid textarea, .pa-batch textarea {
+  margin-top: 4px; padding: 7px 9px; border: 1px solid #d9e4eb;
+  border-radius: 6px; background: #fff; color: #10283a; resize: vertical;
+}
+.pa-grid input:focus, .pa-grid select:focus, .pa-grid textarea:focus, .pa-batch textarea:focus {
+  outline: none; border-color: #1d62d8;
+}
+.pa-file input { padding: 6px 0; border: 0; }
+
+.pa-primary {
+  border: 0; cursor: pointer; background: #1d62d8; color: #fff;
+  padding: 9px 18px; border-radius: 6px; font-weight: 600;
+}
+.pa-primary:hover { background: #1754b8; }
+.pa-primary:disabled { opacity: .55; cursor: not-allowed; }
+
+.pa-batch textarea { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.pa-batch-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
+.pa-batch-actions input { font-size: 12px; }
+
+.pa-list ul { list-style: none; padding: 0; margin: 0; }
+.pa-list li {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 0; border-bottom: 1px solid #eef2f5;
+}
+.pa-list-id { flex: 0 0 62px; color: #93a6b3; font-size: 11px; font-family: ui-monospace, monospace; }
+.pa-list-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pa-list li button {
+  flex: 0 0 auto; border: 1px solid #f0c8c4; background: #fff; color: #b42318;
+  cursor: pointer; border-radius: 5px; padding: 3px 10px; font-size: 12px;
+}
+.pa-list li button:hover { background: #fef3f2; }
+.pa-list li button:disabled { opacity: .5; cursor: not-allowed; }
+
+/* 政策管理入口按钮 */
+.pn-admin-trigger {
+  border: 1px solid #1d62d8; background: #fff; color: #1d62d8;
+  cursor: pointer; border-radius: 6px; padding: 6px 14px; font-weight: 600;
+  font-size: 12px;
+}
+.pn-admin-trigger:hover { background: #1d62d8; color: #fff; }

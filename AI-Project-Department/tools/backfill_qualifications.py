@@ -26,6 +26,9 @@ import openpyxl
 
 ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = ROOT / "agent" / "data" / "atlas.db"
+sys.path.insert(0, str(ROOT / "agent"))
+
+from compat import safe_unlink  # noqa: E402
 
 # 与前端 shared/qualifications.js 的 aliases 一一对应（按顺序优先）。
 QUALIFICATION_COLUMNS = {
@@ -160,7 +163,7 @@ def read_excel_qualifications(content: bytes):
                 by_name.setdefault(name, quals)
     finally:
         workbook.close()
-        path.unlink(missing_ok=True)
+        safe_unlink(path)
     return by_code, by_name, column_keys
 
 

@@ -55,6 +55,8 @@ function MarketingLogPanel({ entityName, records = [], onDelete }) {
 const PROFILE_ROWS = [
   { key: 'companyProfile', label: '公司简介' },
   { key: 'mainBusiness', label: '主营业务' },
+  // 关键技术紧跟在主营业务后面：先看做什么生意，再看靠什么技术做。
+  { key: 'keyTechnology', label: '关键技术' },
   { key: 'actualController', label: '实控人' },
   { key: 'executives', label: '高管任职情况' },
 ];
@@ -345,7 +347,6 @@ export default function CompanyDetail({
   relationList = [],
   offChainRelations = [],
   shareholders = [],
-  mappedNames,
   marketingEnabled,
   marketingProfile,
   marketingRecords,
@@ -479,7 +480,6 @@ export default function CompanyDetail({
         entityName={entity.name}
         relations={relationList}
         offChainRelations={offChainRelations}
-        mappedNames={mappedNames}
         onSelectRelation={onSelectRelation}
       />
       <CompanyRelationsPanel entity={entity} />

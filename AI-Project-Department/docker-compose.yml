@@ -1,6 +1,6 @@
 services:
   atlas:
-    image: atlas-chain:20261208
+    image: atlas-chain:20261215
     build:
       context: .
       dockerfile: docker/Dockerfile

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { publicPath } from '../../shared/publicPaths';
 import { normalize } from '../../shared/text';
 import { industryGroupFor } from '../../chainPalette';
@@ -16,12 +16,19 @@ import {
 import { usePersistedCompanyEdits } from './usePersistedCompanyEdits';
 import { normalizeDataSource } from './dataGuard';
 
+// 首屏数据请求：单包 30 MB 级、服务端首次序列化要几秒，超时给足；
+// 失败（超时 / 断网 / 5xx）自动重试两次，仍失败才交给错误提示 + 手动「重试」。
+const DATA_TIMEOUT_MS = 45000;
+const DATA_RETRY_DELAYS = [1200, 2600];
+
 export function useAppData(activeIndustry, dataSourceVersion = 0) {
   const [catalog, setCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [dataError, setDataError] = useState('');
   const [catalogWarning, setCatalogWarning] = useState('');
   const [shanghaiDistricts, setShanghaiDistricts] = useState([]);
+  // 手动重试：错误提示里的「重试」按钮递增这个计数，复用下面同一个 effect。
+  const [reloadToken, setReloadToken] = useState(0);
   const {
     bankRelationOverrides,
     companyTagOverrides,
@@ -85,42 +92,59 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
       return undefined;
     }
     let cancelled = false;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    setServerAtlas(null);
+    let controller = null;
     setServerGroup(group);
+    // 同一产业重试时保留上一轮数据（不要让一次抖动把整屏清空）；换产业才清空。
+    setServerAtlas((previous) => (previous && previous.industryId === group ? previous : null));
     setServerStatus('loading');
-    // trim=1：只取展示所需数据（关系裁剪到链内、详情走 IndexedDB）。
-    // 关系表几十万行时不裁剪整包可达上百 MB，首屏必然拉不完。
-    fetch(`/api/atlas/data?industry=${encodeURIComponent(group)}&trim=1`, {
-      signal: controller.signal,
-    })
-      .then((response) =>
-        response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`)),
-      )
-      .then((payload) => {
+    // 单包可达 30 MB，服务端首次序列化要几秒；一次抖动 / 慢请求不该让页面停在
+    // 「数据服务未连接」不动 —— 先自动重试两次，仍失败再报错（页面另有「重试」按钮）。
+    let attempt = 0;
+    const load = async () => {
+      for (;;) {
         if (cancelled) return;
-        // 只要后端返回了 data 对象就以它为准 —— 包括「删光上传文件后的空数据」，
-        // 否则会错误地回落到内置静态分片。data 为 null 才表示「从未上传」。
-        if (payload?.data && Array.isArray(payload.data.companies)) {
-          setServerAtlas(payload);
-          setServerStatus('ready');
+        controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), DATA_TIMEOUT_MS);
+        try {
+          // trim=1：只取展示所需数据（关系裁剪到链内、详情走 IndexedDB）。
+          // 关系表几十万行时不裁剪整包可达上百 MB，首屏必然拉不完。
+          const response = await fetch(
+            `/api/atlas/data?industry=${encodeURIComponent(group)}&trim=1`,
+            { signal: controller.signal },
+          );
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const payload = await response.json();
+          if (cancelled) return;
+          // 只要后端返回了 data 对象就以它为准 —— 包括「删光上传文件后的空数据」，
+          // 否则会错误地回落到内置静态分片。data 为 null 才表示「从未上传」。
+          if (payload?.data && Array.isArray(payload.data.companies)) {
+            setServerAtlas(payload);
+            setServerStatus('ready');
+          } else {
+            setServerAtlas(null);
+            setServerStatus('empty');
+          }
           return;
+        } catch {
+          if (cancelled) return;
+          const delay = DATA_RETRY_DELAYS[attempt];
+          if (delay === undefined) {
+            setServerStatus('error');
+            return;
+          }
+          attempt += 1;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        } finally {
+          clearTimeout(timer);
         }
-        setServerAtlas(null);
-        setServerStatus('empty');
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setServerAtlas(null);
-        setServerStatus('error');
-      });
+      }
+    };
+    load();
     return () => {
       cancelled = true;
-      clearTimeout(timer);
-      controller.abort();
+      controller?.abort();
     };
-  }, [activeEntry, dataSourceVersion]);
+  }, [activeEntry, dataSourceVersion, reloadToken]);
 
   const uploadOnly = Boolean(
     activeEntry && (isUploadOnlyIndustry(activeEntry.id) || isUploadOnlyIndustry(activeIndustry)),
@@ -145,22 +169,38 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
 
   // 管理员上传的公司简介 / 主营业务 / 实控人 / 高管任职文本量大，
   // 单独存 IndexedDB；读取后补回企业对象，供详情卡片展示。
+  // detailsSettled 供首屏进度条使用：详情是「可选增强」，读失败也算就绪，
+  // 否则一条 IndexedDB 异常会让进度条永远停在 99%。
   const [companyDetails, setCompanyDetails] = useState({});
+  // 初始为 false：宁可少算一档让进度慢慢涨，也不要先涨后跌（见下面 effect 的说明）。
+  const [detailsSettled, setDetailsSettled] = useState(false);
   useEffect(() => {
     let active = true;
     if (!atlasOverride || !activeEntry) {
       setCompanyDetails({});
+      // 数据还在路上时不能说「详情已就绪」——否则进度会先是 +16 再 −16 来回跳。
+      // 只有「确实没有详情可等」（产业不存在 / 从未上传 / 加载失败）才算结束。
+      setDetailsSettled(!activeEntry || serverStatus === 'empty' || serverStatus === 'error');
       return () => {
         active = false;
       };
     }
+    setDetailsSettled(false);
     ensureCompanyDetails(activeEntry.id)
-      .then((details) => active && setCompanyDetails(details || {}))
-      .catch(() => active && setCompanyDetails({}));
+      .then((details) => {
+        if (!active) return;
+        setCompanyDetails(details || {});
+        setDetailsSettled(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCompanyDetails({});
+        setDetailsSettled(true);
+      });
     return () => {
       active = false;
     };
-  }, [atlasOverride, activeEntry]);
+  }, [atlasOverride, activeEntry, serverStatus]);
 
   useEffect(() => {
     if (!catalog) return;
@@ -183,24 +223,40 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
     const label = activeEntry.label || activeIndustry;
     setLoading(false);
     // 「从未上传」不是加载失败，用提示条（dataWarning）表达；只有后端不可用才算错误。
+    // 已自动重试两次仍失败才走到这里，提示里给出「重试」入口（见 MapStage）。
     setDataError(
       serverStatus === 'error'
-        ? `数据服务未连接，${label}暂无可用数据；请在「数据管理」重新上传企业信息表，或启动数据服务。`
+        ? `${label}暂无可用数据：已自动重试 2 次仍失败，可点击「重试」重新拉取，或确认数据服务已启动。`
         : '',
     );
     return undefined;
   }, [activeEntry, activeIndustry, atlasOverride, catalog, serverSettled, serverStatus]);
 
+  // 行政区划 / 省界两个 geojson 只加载一次，进度条要等它们落地才算首屏就绪：
+  // 区界晚到会让地图先画一版没有边界的底图，视觉上像「加载不完整」。
+  // 用计数而非布尔：任一失败也计入（缺边界只是少一层描边，不该卡住进度）。
+  const [geoSettled, setGeoSettled] = useState(false);
+  const geoPendingRef = useRef(2);
+  const settleGeo = useCallback(() => {
+    geoPendingRef.current = Math.max(0, geoPendingRef.current - 1);
+    if (geoPendingRef.current === 0) setGeoSettled(true);
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     fetch(publicPath('data/shanghai-districts.geojson'), { signal: controller.signal })
       .then((response) => (response.ok ? response.json() : { features: [] }))
-      .then((payload) => setShanghaiDistricts(payload.features || []))
+      .then((payload) => {
+        setShanghaiDistricts(payload.features || []);
+        settleGeo();
+      })
       .catch((error) => {
-        if (error.name !== 'AbortError') setShanghaiDistricts([]);
+        if (error.name === 'AbortError') return;
+        setShanghaiDistricts([]);
+        settleGeo();
       });
     return () => controller.abort();
-  }, []);
+  }, [settleGeo]);
 
   // 34 个省级行政区边界（DataV 100000_full，properties.name 为惯用短名）：
   // 顶栏区域切换选中省份后用于地图高亮与视野聚焦。
@@ -209,12 +265,17 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
     const controller = new AbortController();
     fetch(publicPath('data/basemap/provinces.geojson'), { signal: controller.signal })
       .then((response) => (response.ok ? response.json() : { features: [] }))
-      .then((payload) => setProvinceRegions(payload.features || []))
+      .then((payload) => {
+        setProvinceRegions(payload.features || []);
+        settleGeo();
+      })
       .catch((error) => {
-        if (error.name !== 'AbortError') setProvinceRegions([]);
+        if (error.name === 'AbortError') return;
+        setProvinceRegions([]);
+        settleGeo();
       });
     return () => controller.abort();
-  }, []);
+  }, [settleGeo]);
 
   const sourceData = atlasOverride?.data || EMPTY_DATA;
   // 上传表是外部输入：字段缺失/类型错乱会让页面在渲染时抛错白屏。
@@ -295,24 +356,41 @@ export function useAppData(activeIndustry, dataSourceVersion = 0) {
   );
 
   const uploadOnlyLabel = activeEntry?.label || activeIndustry;
+  // 加载失败的文案只由 dataError 统一表达（带「重试」按钮），这里不再重复一条
+  // 「数据服务未连接」，否则同一次失败会并排弹两条提示。
   const dataWarning =
     catalogWarning ||
     (uploadOnly && serverSettled && serverStatus === 'empty'
       ? `${uploadOnlyLabel}暂无上传数据，请在「数据管理」上传企业信息表（可连同营销表、产业链骨架表一起上传）。`
-      : '') ||
-    (serverStatus === 'error' && serverSettled
-      ? `数据服务未连接，${uploadOnlyLabel}暂无可用数据；请在「数据管理」上传企业信息表，或启动数据服务。`
       : '');
+
+  const reloadData = useCallback(() => {
+    setReloadToken((token) => token + 1);
+  }, []);
+
+  // 首屏进度条的分阶段信号（App 侧按权重合成 0-100）：
+  //   catalogReady  —— 产业链目录已解析（决定有哪些一级链）
+  //   dataSettled   —— 企业数据包已有明确结论（有数据 / 从未上传 / 加载失败都算结束）
+  //   detailsSettled —— IndexedDB 里的简介、主营业务已合并回企业对象
+  //   geoSettled    —— 上海区界 + 省界两份 geojson 已落地
+  // 四个都为 true 才说明「首屏能看到的数字和形状都是最终值」。
+  const catalogReady = Boolean(catalog);
+  const dataSettled = catalogReady && (!activeEntry || serverSettled);
 
   return {
     bankRelationOverrides,
+    catalogReady,
     data: resolvedData,
     dataError,
+    dataSettled,
     dataWarning,
+    detailsSettled,
+    geoSettled,
     industryOptions,
     loading,
     marketingRecords,
     provinceRegions,
+    reloadData,
     setBankRelationOverrides,
     setMarketingRecords,
     shanghaiDistricts,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { startTransition, useEffect, useMemo, useState } from 'react';
 import { INDUSTRY_OPTIONS } from './chainPalette';
 import { IndustryFlowPage, IntegratedCircuitFishbonePage } from './insightPages';
 import AnalysisPage from './features/analysis/AnalysisPage';
@@ -6,6 +6,7 @@ import PolicyNewPage from './features/policyNew/PolicyNewPage';
 import CreditOverviewPage from './features/credit/CreditOverviewPage';
 import FinReportPage from './features/finreport/FinReportPage';
 import AppHeader from './features/app/AppHeader';
+import { bootStageLabel, bootTargetOf } from './features/app/bootProgress';
 import DataLoadingBar from './features/app/DataLoadingBar';
 import { useDataProgress } from './features/app/useDataProgress';
 import SideRail from './features/app/SideRail';
@@ -18,12 +19,14 @@ import { useMapWorkspace } from './features/map/useMapWorkspace';
 import { filterCompaniesByRegionScope } from './features/map/regionScopeFilter';
 import EcoPage from './features/eco/EcoPage';
 import useFollowedCompanies from './features/eco/useFollowedCompanies';
-import LandingHub from './features/landing/LandingHub';
 import './features/app/AppShell.css';
 
 function App() {
-  // 落地页（对公智能经营平台）→ 点击「产业驱动链」进入产业链工作台。
-  const [entered, setEntered] = useState(false);
+  // 工作台分两帧挂载：先让加载遮罩单独上屏，再挂工作台。
+  // 工作台首次渲染要处理 2000+ 企业 / 4 万条关系并初始化 MapLibre，实测主线程会
+  // 连续阻塞 1.4s；若遮罩与工作台同一批提交，用户先看到的是白屏、进度条要等几秒
+  // 才出现。拆开后遮罩先画出，再用 transition 让重渲染可被浏览器中断、动画不冻住。
+  const [workspaceMounted, setWorkspaceMounted] = useState(false);
   // 左侧导航：全景链图（现有全部功能）/ 工具箱（小工具聚合，当前全部开发中）。
   const [workspace, setWorkspace] = useState('atlas');
   // 打开页面默认落在「产业建链 · 产业图谱」。
@@ -42,20 +45,23 @@ function App() {
   const followed = useFollowedCompanies();
   const {
     bankRelationOverrides,
+    catalogReady,
     data,
     dataError,
+    dataSettled,
     dataWarning,
+    detailsSettled,
+    geoSettled,
     industryOptions,
     loading,
     marketingRecords,
     provinceRegions,
+    reloadData,
     setBankRelationOverrides,
     setMarketingRecords,
     shanghaiDistricts,
     updateCompanyTags,
   } = useAppData(activeIndustry, atlasDataVersion);
-  // 切产业加载遮罩：进度未满 100% 时锁住全部按钮（inert + 遮罩层吃点击）。
-  const loadProgress = useDataProgress(loading);
   const mapWorkspace = useMapWorkspace({
     activeTab,
     activeIndustry,
@@ -71,9 +77,58 @@ function App() {
     updateCompanyTags,
   });
 
+  // 进入工作台 / 换产业的首屏进度：按**真实阶段**合成目标值，全部就绪才到 100%。
+  // 去掉落地页后页面直接进入工作台，首屏数据从 0 开始加载，走完整 0→100，
+  // 让用户能确认「数据确实加载完了」，而不是进来就看见一屏空白或半截数据。
+  const bootKey = `${activeIndustry}|${atlasDataVersion}`;
+  const [paintedKey, setPaintedKey] = useState('');
+  // 「首屏画完」：数据 / 详情 / 区划都就绪后再等两帧，确认 DOM 已经提交
+  // （卡片、统计数字真的渲染出来了）。首屏落在「地图拓客」时还要等 MapLibre
+  // load 完成，否则 100% 之后还要再空等几秒才看到点位。
+  useEffect(() => {
+    if (!bootKey || !dataSettled || !detailsSettled || !geoSettled) return undefined;
+    if (activeTab === 'map' && !mapWorkspace.mapReady) return undefined;
+    let raf = 0;
+    let frame = 2;
+    const step = () => {
+      if (frame === 0) {
+        setPaintedKey(bootKey);
+        return;
+      }
+      frame -= 1;
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [bootKey, dataSettled, detailsSettled, geoSettled, activeTab, mapWorkspace.mapReady]);
+  const painted = Boolean(bootKey) && paintedKey === bootKey;
+
+  // 阶段权重：目录 6 / 企业数据包 50 / 企业详情 16 / 行政区划 8 / 首屏绘制 20。
+  // 合成规则与文案阈值放在 bootProgress.js（纯函数，有单测锁住，防止顺序走形）。
+  const bootTarget = bootTargetOf({
+    catalog: catalogReady,
+    data: dataSettled,
+    details: detailsSettled,
+    geo: geoSettled,
+    painted,
+  });
+  // 阶段文案直接由目标值推导，保证与百分比严格同向。
+  const bootStage = bootStageLabel(bootTarget);
+  // 还在等外部数据时才允许进度条慢速爬升（已就绪的阶段不再虚增）。
+  const booting = bootTarget < 100;
+  // 切产业加载遮罩：进度未满 100% 时锁住全部按钮（inert + 遮罩层吃点击）。
+  const loadProgress = useDataProgress(bootTarget, { resetKey: bootKey });
+
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, []);
+
+  // 遮罩先上屏一帧，再挂工作台（见 workspaceMounted 的注释）。
+  useEffect(() => {
+    if (workspaceMounted) return undefined;
+    const raf = requestAnimationFrame(() => startTransition(() => setWorkspaceMounted(true)));
+    return () => cancelAnimationFrame(raf);
+  }, [workspaceMounted]);
 
   // 顶栏区域筛选：严格按企业数据的「省」字段过滤（管理员上传 Excel 的省列），
   // 只用于产业图谱卡片；地图仍走自身的 visibleCompanies 口径。
@@ -119,8 +174,21 @@ function App() {
     if (tab) handleTabChange(tab);
   };
 
-  // 落地页：仅作 UI 演示，点击「产业驱动链」跳转百核千链工作台。
-  if (!entered) return <LandingHub onEnterIndustry={() => setEntered(true)} />;
+  // 加载遮罩单独抽出来：工作台还没挂载时也要能渲染（否则遮罩会被首屏渲染阻塞）。
+  const loadingBar = (
+    <DataLoadingBar
+      visible={loadProgress.visible}
+      target={loadProgress.target}
+      stage={bootStage}
+      industry={activeIndustry}
+      creeping={booting}
+      resetKey={bootKey}
+      onComplete={loadProgress.dismiss}
+    />
+  );
+
+  // 点击进入后的第一帧：只挂遮罩，工作台留到下一帧（transition 内）再挂。
+  if (!workspaceMounted) return <div className="app-frame">{loadingBar}</div>;
 
   return (
     <div className="app-frame">
@@ -156,6 +224,7 @@ function App() {
             dataError={dataError}
             dataWarning={dataWarning}
             loading={loading}
+            onReloadData={reloadData}
             {...mapWorkspace.mapWorkspaceProps}
           />
           {isAssistant && (
@@ -208,12 +277,9 @@ function App() {
           )}
         </ErrorBoundary>
       </div>
-      {/* 切产业 / 重新上传数据时的加载遮罩：居中进度条 + 百分比气泡，未满 100% 不放开交互。 */}
-      <DataLoadingBar
-        visible={loadProgress.visible}
-        progress={loadProgress.progress}
-        industry={activeIndustry}
-      />
+      {/* 进入工作台 / 换产业 / 重新上传数据时的加载遮罩：居中进度条 + 百分比气泡。
+          进度由真实阶段合成，未满 100% 不放开交互。 */}
+      {loadingBar}
     </div>
   );
 }

@@ -540,7 +540,7 @@ export default function CreditProfileDrawer({
                         <ChainCompanyButton key={item.id} item={item} onSelect={onSelectCompany} />
                       ))
                     ) : (
-                      <p className="credit-empty-hint">暂无已入库的上游关系</p>
+                      <p className="credit-empty-hint">数据搜集中</p>
                     )}
                   </div>
                   <div className="credit-chain-self">
@@ -558,7 +558,7 @@ export default function CreditProfileDrawer({
                         <ChainCompanyButton key={item.id} item={item} onSelect={onSelectCompany} />
                       ))
                     ) : (
-                      <p className="credit-empty-hint">暂无已入库的下游关系</p>
+                      <p className="credit-empty-hint">数据搜集中</p>
                     )}
                   </div>
                   <p className="muted">

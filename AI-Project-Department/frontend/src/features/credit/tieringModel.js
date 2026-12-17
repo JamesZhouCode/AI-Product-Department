@@ -461,39 +461,15 @@ export function tierFromLabel(tier) {
 
 const round1 = (value) => Math.round(value * 10) / 10;
 
-/* ---------------- 主动授信（参考值，不构成授信审批结论） ----------------
-   口径：按参考分层给基准额度，再按七维得分在 ±20% 内调节。
-     基准：头部 5,000 万 / 腰部 2,000 万 / 尾部 500 万；
-     系数：60 分 → 0.8、80 分 → 1.0、100 分 → 1.2，超出区间钳制；
-           表内分数为「—」时按 1.0（基准额度）；
-     封顶 1 亿，向下取整到 10 万；命中一票否决返回 0（禁入，不建议新增授信）。 */
-export const SUGGESTED_LIMIT_BASE = { head: 5e7, waist: 2e7, tail: 5e6 };
-export const SUGGESTED_LIMIT_CAP = 1e8;
-const SUGGESTED_LIMIT_STEP = 1e5;
-
-export function suggestedLimitFor({ tier, score, vetoFlag }) {
-  const baseTier = ['head', 'waist', 'tail'].includes(tier) ? tier : 'tail';
-  const base = SUGGESTED_LIMIT_BASE[baseTier];
-  if (vetoFlag) return { amount: 0, base, coef: 0, capped: false, veto: true };
-  const coef = score == null ? 1 : Math.min(1.2, Math.max(0.8, 0.8 + ((score - 60) / 40) * 0.4));
-  const raw = base * coef;
-  return {
-    amount: Math.min(
-      SUGGESTED_LIMIT_CAP,
-      Math.floor(raw / SUGGESTED_LIMIT_STEP) * SUGGESTED_LIMIT_STEP,
-    ),
-    base,
-    coef: Math.round(coef * 100) / 100,
-    capped: raw > SUGGESTED_LIMIT_CAP,
-    veto: false,
-  };
-}
-
-/** 额度展示：≥1 亿按亿、其余按万；禁入额度为 0。 */
-export function formatSuggestedLimit(limit) {
-  const amount = limit?.amount || 0;
-  if (amount >= 1e8) return `${round1(amount / 1e8)} 亿元`;
-  return `${Math.round(amount / 1e4).toLocaleString('zh-CN')} 万元`;
+/* ---------------- 主动授信（直接取上传的《普惠授信额度》表） ----------------
+   额度不再由本模块测算（原「分层基准 × 七维得分系数」自评估口径已下线）：
+   分层分类客户清单的「主动授信」取管理员上传的《普惠授信额度》表
+   （企业名称 / 统一社会信用代码 → 普惠主动授信（万）），表里没有的企业留空，
+   页面显示「—」，不再按分层档位推断额度。 */
+export function formatInclusiveLimit(wan) {
+  const amount = Number(wan);
+  if (wan == null || wan === '' || !Number.isFinite(amount)) return '—';
+  return `${amount.toLocaleString('zh-CN')} 万元`;
 }
 
 function valueTierFor(company, profile) {
@@ -799,8 +775,11 @@ export function evaluateCompany(company, profile = GENERIC_PROFILE, options = {}
     tierLabel: TIER_META[tier].label,
     // 徽标档位：命中一票否决显示「尾部（禁入）」，但计数仍归入尾部。
     badgeTier,
-    // 主动授信：按档位基准 + 七维得分调节，禁入为 0；参考值，不构成授信结论。
-    suggestedLimit: suggestedLimitFor({ tier, score: finalScore, vetoFlag: Boolean(veto) }),
+    // 主动授信（万元）与科技型企业“1+N”综合评级 / 评分：均为上传表格的原值，
+    // 表里没有就是 null / 空串，页面显示「—」，不做推断。
+    inclusiveLimit: company.inclusiveLimit ?? null,
+    techRating: company.techRating || '',
+    techRatingScore: company.techRatingScore ?? null,
     // label：档位取表内「分层」列；score：表内未标注，按校准阈值兜底。
     tierSource: labelTier ? 'label' : 'score',
     thresholds,
@@ -857,10 +836,7 @@ export function summarizeTieringEntries(entries) {
   (entries || []).forEach(({ company, evaluation }) => {
     tierCounts[evaluation.tier] += 1;
     if (evaluation.vetoFlag) vetoCount += 1;
-    if (
-      evaluation.score != null &&
-      (evaluation.scoreSource === 'table' || !evaluation.vetoFlag)
-    ) {
+    if (evaluation.score != null && (evaluation.scoreSource === 'table' || !evaluation.vetoFlag)) {
       evaluatedCount += 1;
     }
     const province = company.region?.province || '未知';

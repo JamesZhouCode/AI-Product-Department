@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agent"))
 
 from atlas_store import AtlasStore
+from compat import safe_unlink
 from finreport_atlas_sync import CHAIN_SOURCE_SPECS, catalog_stock_codes, normalize_company_name
 from finreport_store import FinReportStore, security_code, utc_now
 
@@ -113,7 +114,7 @@ def repair(db: Path, atlas: Path, *, output: Path | None = None):
                         raise ValueError("修复副本完整性检查未通过")
             return changes
         except BaseException:
-            output.unlink(missing_ok=True)
+            safe_unlink(output)
             raise
 
 

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { INDUSTRY_OPTIONS } from '../../chainPalette';
+import { INDUSTRY_OPTIONS, industryGroupFor } from '../../chainPalette';
 import { normalize } from '../../shared/text';
 import CompanyDetailRail from '../company/CompanyDetailRail';
+import { useOffChainRelations } from '../map/useOffChainRelations';
 import { buildIndustryAtlasModel } from '../insights/industryModel';
 import './atlas.css';
 
@@ -240,6 +241,11 @@ export default function IndustryAtlasPage({
         normalize(relation.from) === selectedName || normalize(relation.to) === selectedName,
     );
   }, [data.relations, selectedCompany]);
+  // 首屏 trim 包只带链内关系，链外客户 / 供应商按选中企业单独拉取，避免信息卡漏掉链外对端。
+  const offChain = useOffChainRelations({
+    industryId: industryGroupFor(selectedIndustry),
+    companyName: selectedCompany?.name || '',
+  });
 
   useEffect(() => {
     setCollapsedNodeIds(new Set());
@@ -387,7 +393,7 @@ export default function IndustryAtlasPage({
           <CompanyDetailRail
             entity={selectedCompany}
             detailProps={{
-              ...companyDetailPropsFor?.(selectedCompany, selectedCompanyRelations),
+              ...companyDetailPropsFor?.(selectedCompany, selectedCompanyRelations, offChain.relations),
               // 关注状态由 App 级 useFollowedCompanies 统一管理，与授信卡 / 生态经营版面互通。
               follow: followed
                 ? {

@@ -1,7 +1,7 @@
-// 地图拓客「统计概览」口径：企业总数 / 分层分布 / 重大营销线索（重大项目 + 招投标）/
+// 地图拓客「统计概览」口径：企业总数 / 分层分布 / 重大营销线索（六类来源家数之和）/
 // 资本市场（IPO + 并购重组 + 再融资）/ 营销阶段。
 // 这里锁住几个容易走形的地方：按 id 去重、分层只认 leader|core|tail、阶段多旗独立计数、
-// 线索两来源按企业取并集（同一家企业命中多项只算一条），营销契机不计入线索总数。
+// 线索六类来源直接相加（不去重，同一家企业命中多项分别计入），营销契机不计入线索总数。
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mapStatsSummary } from '../src/features/map/mapStats.js';
@@ -68,7 +68,7 @@ test('统计概览：空数据返回全 0，不抛错', () => {
   });
 });
 
-test('统计概览：重大营销线索 = 重大项目 ∪ 招投标 ∪ 发行债券 ∪ 三类资本事件，按企业去重', () => {
+test('统计概览：重大营销线索 = 六类来源家数之和（不去重，可与六个分项相加对上）', () => {
   const companies = [
     { id: 'a', projectEvents: [{ type: '国家级' }] },
     { id: 'b', capitalEvents: [{ type: '首发' }] }, // IPO
@@ -84,10 +84,17 @@ test('统计概览：重大营销线索 = 重大项目 ∪ 招投标 ∪ 发行�
   assert.equal(stats.opportunity, 2, 'b、c 有资本事件');
   assert.equal(stats.bid, 2, 'd、g 有招投标');
   assert.equal(stats.bond, 2, 'f、g 有债券发行记录（按企业计，不按债券只数）');
+  assert.equal(stats.ipo, 1, 'b 命中 IPO');
+  assert.equal(stats.refinance, 1, 'c 命中再融资');
   assert.equal(
     stats.leads,
-    6,
-    'a/b/c/d/f/g 各算一条线索；e 无事件；c、g 命中多项仍只算一条',
+    8,
+    '六类来源相加：项目 2 + 招投标 2 + 债券 2 + IPO 1 + 并购重组 0 + 再融资 1；c、g 命中多项分别计入',
+  );
+  assert.equal(
+    stats.leads,
+    stats.project + stats.bid + stats.bond + stats.ipo + stats.merger + stats.refinance,
+    '线索总数必须等于六个分项之和',
   );
   assert.equal(stats.total, 7);
 });
@@ -106,5 +113,9 @@ test('统计概览：资本市场 = IPO + 并购重组 + 再融资 三项家数�
   assert.equal(stats.refinance, 2, 'c、d 命中再融资');
   assert.equal(stats.capital, 5, '三项直接相加；d 两类都各计一次');
   assert.equal(stats.opportunity, 4, '命中任一资本事件的企业数（按企业去重）');
-  assert.equal(stats.leads, 4, '三类资本事件都计入重大营销线索，按企业去重（a/b/c/d）');
+  assert.equal(
+    stats.leads,
+    5,
+    '三类资本事件都计入线索，按来源家数相加（IPO 2 + 并购重组 1 + 再融资 2）',
+  );
 });

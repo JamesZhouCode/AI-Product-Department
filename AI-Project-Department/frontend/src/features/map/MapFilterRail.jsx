@@ -43,7 +43,7 @@ export default function MapFilterRail({
 }) {
   const loadingPlaceholder = '—';
   const listedCompanyCount = data.companies.filter(isListedCompany).length;
-  // 统计概览的四段：企业总数 + 分层分布、重大营销线索（标题右侧为六类来源并集）、
+  // 统计概览的四段：企业总数 + 分层分布、重大营销线索（标题右侧为六类来源家数之和）、
   // 资本市场三类（IPO / 并购重组 / 再融资，分开统计）、营销阶段。
   // 数字统一千分位；加载中先显示「—」，避免中途的 0 被当成本产业没有企业。
   const statValue = (value) =>
@@ -54,7 +54,7 @@ export default function MapFilterRail({
     ['tail', '尾部'],
   ];
   // 重大营销线索的下方分项：重大项目、招投标、发行债券三个来源，与资本市场三项一起
-  // 按企业去重构成标题右侧的并集总数（同一家企业命中多项只算一条线索）。
+  // 直接相加构成标题右侧的线索总数（不去重，六个分项之和即等于总数）。
   const leadStats = [
     ['project', '重大项目', '参与国家级 / 省级 / 分行上报项目的企业'],
     ['bid', '招投标', '招投标信息表中的招标方 / 中标方企业'],
@@ -160,7 +160,7 @@ export default function MapFilterRail({
               <span className="lead-label">重大营销线索</span>
               <b
                 className="lead-total"
-                title="重大项目 / 招投标 / 发行债券 / IPO / 并购重组 / 再融资 按企业去重取并集"
+                title="重大项目 / 招投标 / 发行债券 / IPO / 并购重组 / 再融资 六类来源家数相加（同一企业命中多项分别计入）"
               >
                 {statValue(stats.leads)}
               </b>

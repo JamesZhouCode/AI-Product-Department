@@ -87,7 +87,10 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
               <li>
                 第 1 层 · 档位映射：表内「分层」龙头 → 头部、骨干 → 腰部、长尾 → 尾部（逐户对齐）
               </li>
-              <li>第 2 层 · 维度打分：直接取上传表格的七维分与总分（满分合计 {totalWeight} 分），不重新测算</li>
+              <li>
+                第 2 层 · 维度打分：直接取上传表格的七维分与总分（满分合计 {totalWeight}{' '}
+                分），不重新测算
+              </li>
               <li>第 3 层 · 结果输出：档位 + 七维得分与判定依据 + 禁入标记，可逐条追溯</li>
             </ul>
             <p className="muted">
@@ -226,7 +229,9 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
                     <th>对齐口径</th>
                     <th>判定规则</th>
                     <th>输出含义</th>
-                    <th className="num">{stats?.filtered ? '当前筛选实际' : `${industryLabel}实际`}</th>
+                    <th className="num">
+                      {stats?.filtered ? '当前筛选实际' : `${industryLabel}实际`}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -360,6 +365,12 @@ export default function CreditRulesModal({ open, onClose, industryLabel, profile
               </li>
               <li>
                 分层结果随上传数据实时重算，不落库、不复用上一版结果，保证与地图拓客、产业图谱同源。
+              </li>
+              <li>
+                科技型企业“1+N”综合评级 /
+                综合评分取自上传的《科技型企业评级》表，主动授信取自上传的《
+                普惠授信额度》表（普惠主动授信，单位万元）：三列都按表内原值展示，页面不做测算；表里没有的
+                企业显示「—」，不再按分层基准与七维得分推断额度。
               </li>
             </ul>
           </section>
