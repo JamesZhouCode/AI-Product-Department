@@ -182,18 +182,20 @@ export default function FinReportPage({ selectedIndustry, atlas, finReportVersio
     });
   }, [aligned, rosterSort]);
 
-  // 与当前主页产业链同口径的已匹配财报企业代码清单，用于计算详情页三张基础表的逐行行业均值
-  const chainReportCodes = useMemo(
+  // 传递企业主键，证券代码只负责展示与按代码查找。全库切换到链外企业时取其所属链。
+  const chainCompanyIds = useMemo(
     () =>
-      alignedActiveEntry ? chainCoveredOrdered.map((item) => item.reportId).filter(Boolean) : null,
+      alignedActiveEntry
+        ? chainCoveredOrdered.map((item) => item.companyId).filter(Number.isSafeInteger)
+        : null,
     [alignedActiveEntry, chainCoveredOrdered],
   );
 
   const { averages: statementAverages } = useFinReportStatementAverages({
-    codes: chainReportCodes,
+    companyIds: chainCompanyIds,
     chain: activeChainKey,
     year: 2025,
-    enabled: view === 'company' && Boolean(hostChain),
+    enabled: view === 'company' && Boolean(hostChain && companyDetail && catalog),
     refreshVersion: finReportVersion,
   });
 
@@ -476,7 +478,7 @@ export default function FinReportPage({ selectedIndustry, atlas, finReportVersio
                                   {item.name}
                                 </span>
                                 <span className="cl-mono cl-rail-item-code">
-                                  {item.stockCode || item.id}
+                                  {item.stockCode || '—'}
                                 </span>
                               </div>
                               <div className="cl-rail-item-bot">
@@ -562,7 +564,9 @@ export default function FinReportPage({ selectedIndustry, atlas, finReportVersio
                   <div style={{ minWidth: 0 }}>
                     <div className="cl-entity-badges">
                       <h1 className="cl-display-title cl-entity-name">{companyDetail.name}</h1>
-                      <span className="cl-mono cl-inset-well cl-code-chip">{companyDetail.id}</span>
+                      <span className="cl-mono cl-inset-well cl-code-chip">
+                        {companyDetail.stockCode || '代码待核'}
+                      </span>
                       <span
                         className={`cl-entity-pill ${
                           CHAIN_PILL_CLS[activeChainKey] || 'cl-pill-neutral'

@@ -27,8 +27,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from finreport_review import ReportReview, composition_rows, list_versions, restore_version
+
 SCHEMA_PATH = Path(__file__).resolve().parent / "sql" / "finreport_schema.sql"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 # 分页与查询安全阈值（对齐《数据库开发标准》第五、九章）
 DEFAULT_PAGE_SIZE = 30
@@ -400,6 +402,42 @@ def normalize_chain_code(value: str) -> str:
     return CHAIN_ALIASES.get(cleaned, CHAIN_ALIASES.get(text, text))
 
 
+def security_code(raw: str) -> str:
+    """证券代码是文本。仅显式 .HK 可恢复省略的前导零，裸数字不补位。"""
+    value = str(raw or "").strip().upper()
+    code, _, market = value.partition(".")
+    if not re.fullmatch(r"[0-9]{1,6}", code) or value.endswith("."):
+        return ""
+    if market == "HK" and len(code) <= 5:
+        return code.zfill(5)
+    if not market and len(code) in (5, 6):
+        return code
+    if len(code) == 6 and market in ("SH", "SZ", "BJ"):
+        expected = {"SH": ("60", "68"), "SZ": ("00", "30"), "BJ": ("4", "8", "9")}
+        if code.startswith(expected[market]):
+            return code
+    return ""
+
+
+def _report_id(row: sqlite3.Row) -> str:
+    return row["stock_code"] or f"id:{row['company_id']}"
+
+
+def _report_board(row: sqlite3.Row) -> str:
+    code = row["stock_code"] or ""
+    if len(code) == 5:
+        return "港股"
+    return row["board"] or ("A股" if len(code) == 6 else "")
+
+
+def _internal_id(raw: str) -> int | None:
+    if re.fullmatch(r"id:[1-9][0-9]{0,18}", raw):
+        number = int(raw[3:])
+        if number <= 2**63 - 1:
+            return number
+    return None
+
+
 def parse_period_code(raw: str) -> tuple[str, int, str]:
     text = str(raw or "").strip()
     m = re.search(r"(20\d{2})", text)
@@ -536,6 +574,93 @@ def _schema_dict() -> dict[str, Any]:
         "dp_rows": DP_ROWS,
         "pa_secs": PA_SECS,
     }
+
+
+# 三条链报表中已核对的北交所换码，来源 https://www.bse.cn/service/code_mapping.html 。
+# 只认明确的对应关系，部分新代码连末三位也有变化，不能按号段推算。
+_ZIP_BSE_CODES = {
+    "430139": "920139", "873693": "920693", "835179": "920179", "831526": "920526",
+    "835368": "920368", "835438": "920438", "838971": "920971", "838402": "920402",
+}
+_BSE_ALIASES = {**_ZIP_BSE_CODES, **{new: old for old, new in _ZIP_BSE_CODES.items()}}
+
+
+def zip_stock_code(code: str | None) -> str:
+    """仅用于工作簿比较和建档，不改变已有企业的主代码。"""
+    return _ZIP_BSE_CODES.get(code, code) if code else ""
+
+
+def zip_company_name(name: str) -> str:
+    return re.sub(r"\s+", "", name).replace("(", "（").replace(")", "）")
+
+
+class _WorkbookCompanies:
+    """在当前写事务内核对单户或整包。任一标识指向其他企业，都不能用另一标识覆盖。"""
+
+    def __init__(self, conn):
+        self.by_key = {}
+        self.seen = set()
+        rows = conn.execute(
+            "SELECT company_id,full_name,short_name,stock_code,stock_symbol,credit_code,exchange,is_listed,board,region "
+            "FROM fr_company"
+        )
+        for row in rows:
+            for key in self._keys(row):
+                self.by_key.setdefault(key, []).append(row)
+
+    @staticmethod
+    def _keys(meta):
+        values = {
+            "名称": zip_company_name(meta["full_name"]),
+            "证券代码": zip_stock_code(meta["stock_code"]),
+            "信用代码": meta["credit_code"],
+        }
+        return {(kind, value) for kind, value in values.items() if value}
+
+    def resolve(self, item):
+        meta = dict(item["company_meta"])
+        for field in ("full_name", "stock_code", "credit_code"):
+            meta[field] = str(meta.get(field) or "").strip()
+        meta["full_name"] = meta["full_name"] or str(meta.get("short_name") or "").strip()
+        label = item.get("fileName") or meta["full_name"]
+        if meta["stock_code"]:
+            meta["stock_code"] = security_code(meta["stock_code"])
+            if not meta["stock_code"]:
+                raise ValueError(f"{label}：证券代码格式错误，请保留前导零并核对市场。")
+        keys = self._keys(meta)
+        if self.seen & keys:
+            raise ValueError(f"{label}：同一企业在导入包中对应多份财报，请先核实。")
+        self.seen.update(keys)
+        matches = {row["company_id"]: row for key in keys for row in self.by_key.get(key, ())}
+        if len(matches) > 1:
+            raise ValueError(f"{label}：企业名称、证券代码或信用代码指向多家企业，标识冲突。")
+
+        old = next(iter(matches.values()), None)
+        code = zip_stock_code(meta["stock_code"])
+        if old:
+            existing = dict(self._keys(old))
+            for kind, value in keys:
+                if kind in existing and existing[kind] != value:
+                    raise ValueError(f"{label}：与库内企业「{old['full_name']}」的{kind}冲突，请核对报表。")
+            # 财报上传只补空缺。已有代码的企业保留原上市状态（含退市企业）。
+            for field in ("full_name", "short_name", "credit_code", "board", "region"):
+                if old[field]:
+                    meta[field] = old[field]
+            meta["is_listed"] = bool(old["is_listed"] or (not old["stock_code"] and code))
+            code = old["stock_code"] or code
+            if old["stock_code"]:
+                meta["exchange"] = old["exchange"] or meta.get("exchange", "")
+                meta["stock_symbol"] = old["stock_symbol"] or meta.get("stock_symbol")
+        meta["stock_code"] = code or None
+        symbol = meta.get("stock_symbol")
+        if symbol and code:
+            _, sep, market = symbol.partition(".")
+            if zip_stock_code(security_code(symbol)) != zip_stock_code(code):
+                raise ValueError(f"{label}：证券代码与交易所代码冲突，请核对报表。")
+            meta["stock_symbol"] = code + sep + market
+        if len(code) == 5:
+            meta.update(exchange="港交所", board="港股", stock_symbol=code + ".HK")
+        return meta
 
 
 class FinReportStore:
@@ -677,6 +802,25 @@ class FinReportStore:
                 row_count,
             )
 
+    @staticmethod
+    def _migrate_revenue_rows(conn: sqlite3.Connection, ddl: str) -> None:
+        """SQLite 的表级 UNIQUE 需要重建表。沿用建库定义，在同一事务内保留旧行及主键。"""
+        table = "fr_revenue_composition"
+        if any(r[1] == "product_seq" for r in conn.execute(f"PRAGMA table_info({table})")):
+            return
+
+        def create(statement: str) -> None:
+            # executescript 会提前提交当前事务，这里只执行指定的单条 DDL。
+            start = ddl.index(statement)
+            conn.execute(ddl[start:ddl.index(";", start) + 1])
+
+        conn.execute(f"ALTER TABLE {table} RENAME TO fr_rev_before_v5")
+        create(f"CREATE TABLE IF NOT EXISTS {table} (")
+        cols = ",".join(r[1] for r in conn.execute(f"PRAGMA table_info({table})") if r[1] != "product_seq")
+        conn.execute(f"INSERT INTO {table} ({cols},product_seq) SELECT {cols},0 FROM fr_rev_before_v5")
+        conn.execute("DROP TABLE fr_rev_before_v5")
+        create("CREATE INDEX IF NOT EXISTS ix_fr_revcomp_company")
+
     def _init_and_migrate(self) -> None:
         ddl = SCHEMA_PATH.read_text(encoding="utf-8")
         with self._write_lock:
@@ -743,6 +887,17 @@ class FinReportStore:
                             conn.execute(
                                 "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
                                 (3, "对齐产业链主页一二级环节骨架（fr_chain_segment 扩展 + fr_chain_subsegment）", utc_now()),
+                            )
+                        if cur_ver < 4:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
+                                (4, "企业共享财报变更前版本及有条件回退", utc_now()),
+                            )
+                        if cur_ver < 5:
+                            self._migrate_revenue_rows(conn, ddl)
+                            conn.execute(
+                                "INSERT OR IGNORE INTO fr_schema_migrations(version, description, applied_at) VALUES(?,?,?)",
+                                (5, "营业收入构成保留同名明细序号", utc_now()),
                             )
                         conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                         conn.execute("COMMIT")
@@ -834,7 +989,8 @@ class FinReportStore:
                 (now,),
             )
 
-    def _refresh_fts_rows(self, conn: sqlite3.Connection, company_id: int | None = None) -> None:
+    @staticmethod
+    def _refresh_fts_rows(conn: sqlite3.Connection, company_id: int | None = None) -> None:
         if company_id is not None:
             cid = int(company_id)
             conn.execute("DELETE FROM fr_company_fts WHERE company_id = ?", (cid,))
@@ -1392,18 +1548,17 @@ class FinReportStore:
         *,
         dim_type: str = "product",
         batch_id: int | None = None,
+        append_periods: bool = False,
     ) -> None:
         now = utc_now()
-        conn.execute(
-            "DELETE FROM fr_revenue_composition WHERE company_id = ? AND dim_type = ?",
-            (int(company_id), dim_type),
-        )
+        if not append_periods:
+            conn.execute(
+                "DELETE FROM fr_revenue_composition WHERE company_id = ? AND dim_type = ?",
+                (int(company_id), dim_type),
+            )
         batch_params = []
-        for idx, item in enumerate(rows):
+        for idx, item in enumerate(composition_rows(rows)):
             p_code, fiscal_year, period_type = parse_period_code(item["period_code"])
-            name = str(item.get("product_name") or "").strip()
-            if not name:
-                continue
             batch_params.append(
                 (
                     int(company_id),
@@ -1411,14 +1566,15 @@ class FinReportStore:
                     fiscal_year,
                     period_type,
                     dim_type,
-                    name,
+                    item["product_name"],
+                    item["product_seq"],
                     to_float(item.get("revenue")),
                     to_float(item.get("revenue_share")),
                     to_float(item.get("cost")),
                     to_float(item.get("gross_profit")),
                     to_float(item.get("gross_margin")),
                     to_float(item.get("gross_profit_share")),
-                    int(item.get("display_order", idx)),
+                    int(item["display_order"]) if item.get("display_order") is not None else idx,
                     1 if item.get("is_unfilled") else 0,
                     str(item.get("caliber_flag") or ""),
                     batch_id,
@@ -1430,31 +1586,38 @@ class FinReportStore:
                 """
                 INSERT INTO fr_revenue_composition(
                   company_id, period_code, fiscal_year, period_type, dim_type,
-                  product_name, revenue, revenue_share, cost,
+                  product_name, product_seq, revenue, revenue_share, cost,
                   gross_profit, gross_margin, gross_profit_share,
                   display_order, is_unfilled, caliber_flag, batch_id, updated_at
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-                ON CONFLICT(company_id, period_code, dim_type, product_name) DO UPDATE SET
-                  revenue            = excluded.revenue,
-                  revenue_share      = excluded.revenue_share,
-                  cost               = excluded.cost,
-                  gross_profit       = excluded.gross_profit,
-                  gross_margin       = excluded.gross_margin,
-                  gross_profit_share = excluded.gross_profit_share,
-                  display_order      = excluded.display_order,
-                  is_unfilled        = excluded.is_unfilled,
-                  caliber_flag       = excluded.caliber_flag,
-                  batch_id           = excluded.batch_id,
-                  updated_at         = excluded.updated_at
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 batch_params,
             )
+
+    def supplement_revenue_periods(self, company_id, products, regions):
+        """无人值守补数仅允许添加该维度尚不存在的期次，避免绕过导入复核。"""
+        with self._write_tx() as conn:
+            counts = []
+            for dim, rows in (("product", products), ("region", regions)):
+                existing = {r[0] for r in conn.execute(
+                    "SELECT DISTINCT period_code FROM fr_revenue_composition WHERE company_id=? AND dim_type=?",
+                    (company_id, dim),
+                )}
+                missing = [r for r in rows if parse_period_code(r["period_code"])[0] not in existing]
+                if missing:
+                    self._replace_rev_comp_in_conn(conn, company_id, missing, dim_type=dim, append_periods=True)
+                counts.append(len(missing))
+            if any(counts):
+                self._compute_recon_in_conn(conn, company_id)
+        return tuple(counts)
 
     def replace_revenue_composition(
         self, company_id: int, rows: list[dict[str, Any]], *, dim_type: str = "product", batch_id: int | None = None
     ) -> None:
         with self._write_tx() as conn:
             self._replace_rev_comp_in_conn(conn, company_id, rows, dim_type=dim_type, batch_id=batch_id)
+            if dim_type == "product":
+                self._compute_recon_in_conn(conn, company_id, batch_id=batch_id)
         self._invalidate()
 
     def _compute_recon_in_conn(
@@ -1626,6 +1789,55 @@ class FinReportStore:
         self._invalidate()
         return res
 
+    @staticmethod
+    def _report_review(conn, source):
+        fields = {"bs": BS_ALL_COLS, "is": IS_ALL_COLS, "cf": CF_ALL_COLS}
+        labels = {row[-1]: row[0] for row in BS_DISPLAY_SPEC + IS_DISPLAY_SPEC + CF_DISPLAY_SPEC}
+        labels.update(parent_equity="归母净资产", current_portion_noncurrent_liab="一年内到期的非流动负债",
+                      bonds_payable="应付债券", depreciation="折旧", amortization="摊销")
+        return ReportReview(conn, source, fields, labels, to_float)
+
+    def _write_report(self, conn, cid, parsed, batch_id, extra_region_rows=None):
+        now = utc_now()
+        for sheet_type, note_text in (parsed.get("notes") or {}).items():
+            if note_text:
+                conn.execute(
+                    """
+                    INSERT INTO fr_statement_note(company_id, sheet_type, note_text, updated_at)
+                    VALUES(?,?,?,?)
+                    ON CONFLICT(company_id, sheet_type) DO UPDATE SET
+                      note_text = excluded.note_text, updated_at = excluded.updated_at
+                    """,
+                    (cid, sheet_type, note_text, now),
+                )
+
+        for (p_code, scope), vals in (parsed.get("bs") or {}).items():
+            self._upsert_statement_row_in_conn(
+                conn, "fr_balance_sheet", BS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+            )
+        for (p_code, scope), vals in (parsed.get("is") or {}).items():
+            self._upsert_statement_row_in_conn(
+                conn, "fr_income_statement", IS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+            )
+        for (p_code, scope), vals in (parsed.get("cf") or {}).items():
+            self._upsert_statement_row_in_conn(
+                conn, "fr_cash_flow", CF_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
+            )
+
+        if parsed.get("rev_prod_rows") is not None:
+            self._replace_rev_comp_in_conn(conn, cid, parsed["rev_prod_rows"], dim_type="product", batch_id=batch_id)
+        if extra_region_rows is not None:
+            self._replace_rev_comp_in_conn(conn, cid, extra_region_rows, dim_type="region", batch_id=batch_id)
+
+    def restore_report_version(self, batch_id: int) -> dict[str, Any]:
+        """仅恢复被此批更新过的已有报表，不改变本批新增企业或任何链归属。"""
+        with self._write_tx() as conn:
+            ids = restore_version(conn, batch_id, utc_now())
+            for cid in ids:
+                self._compute_recon_in_conn(conn, cid)
+                self._refresh_kpi_rows(conn, company_id=cid)
+        return {"batchId": batch_id, "restored": len(ids)}
+
     def save_parsed_workbook(
         self,
         parsed: dict[str, Any],
@@ -1638,15 +1850,29 @@ class FinReportStore:
         operator: str = "system",
         extra_region_rows: list[dict[str, Any]] | None = None,
         replace_memberships: bool = False,
+        review_token: str = "",
+        allow_product_removals: bool = False,
     ) -> dict[str, Any]:
         """单事务（BEGIN IMMEDIATE）落库整份五页基础分析表，同步刷新物化 KPI、FTS5 与 13 条勾稽。"""
         with self._write_tx() as conn:
+            if operator in ("http_upload", "workbook_update"):
+                company_meta = _WorkbookCompanies(conn).resolve({"company_meta": company_meta, "fileName": file_name})
             cid = self._upsert_company_in_conn(conn, **company_meta)
             if replace_memberships and chain_memberships:
                 conn.execute("DELETE FROM fr_company_chain WHERE company_id = ?", (cid,))
             for membership in chain_memberships:
+                chain = normalize_chain_code(membership["chain_code"])
+                if operator == "http_upload" and not conn.execute(
+                    "SELECT 1 FROM fr_chain WHERE chain_code=?", (chain,)
+                ).fetchone():
+                    self.upsert_chain(chain, name=f"{chain}产业链", short_name=chain, status="active")
                 self._upsert_company_chain_in_conn(conn, cid, **membership)
 
+            review = self._report_review(conn, [
+                "single", file_name, hashlib.sha256(raw_bytes or b"").hexdigest(), company_meta, chain_memberships,
+            ])
+            planned, region_rows = review.prepare(cid, parsed, extra_region_rows)
+            review.validate(review_token, allow_product_removals)
             batch_id = self._create_batch_in_conn(
                 conn,
                 file_name=file_name,
@@ -1662,37 +1888,8 @@ class FinReportStore:
                 },
             )
 
-            now = utc_now()
-            for sheet_type, note_text in (parsed.get("notes") or {}).items():
-                if note_text:
-                    conn.execute(
-                        """
-                        INSERT INTO fr_statement_note(company_id, sheet_type, note_text, updated_at)
-                        VALUES(?,?,?,?)
-                        ON CONFLICT(company_id, sheet_type) DO UPDATE SET
-                          note_text = excluded.note_text, updated_at = excluded.updated_at
-                        """,
-                        (cid, sheet_type, note_text, now),
-                    )
-
-            for (p_code, scope), vals in (parsed.get("bs") or {}).items():
-                self._upsert_statement_row_in_conn(
-                    conn, "fr_balance_sheet", BS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                )
-            for (p_code, scope), vals in (parsed.get("is") or {}).items():
-                self._upsert_statement_row_in_conn(
-                    conn, "fr_income_statement", IS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                )
-            for (p_code, scope), vals in (parsed.get("cf") or {}).items():
-                self._upsert_statement_row_in_conn(
-                    conn, "fr_cash_flow", CF_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                )
-
-            if parsed.get("rev_prod_rows") is not None:
-                self._replace_rev_comp_in_conn(conn, cid, parsed["rev_prod_rows"], dim_type="product", batch_id=batch_id)
-            if extra_region_rows is not None:
-                self._replace_rev_comp_in_conn(conn, cid, extra_region_rows, dim_type="region", batch_id=batch_id)
-
+            self._write_report(conn, cid, planned, batch_id, region_rows)
+            version_count = review.record(batch_id)
             checks = self._compute_recon_in_conn(conn, cid, batch_id=batch_id)
             self._refresh_kpi_rows(conn, company_id=cid)
             self._refresh_fts_rows(conn, company_id=cid)
@@ -1701,6 +1898,8 @@ class FinReportStore:
         return {
             "companyId": cid,
             "batchId": batch_id,
+            "versionCount": version_count,
+            "reviewCounts": review.counts,
             "checksTotal": len(checks),
             "checksPassed": sum(1 for c in checks if c["status"] in ("pass", "precision_match")),
         }
@@ -1767,8 +1966,13 @@ class FinReportStore:
         skipped_count: int = 0,
         failed_count: int = 0,
         operator: str = "admin_zip_replace",
+        review_token: str = "",
+        allow_product_removals: bool = False,
+        allow_company_removals: bool = False,
     ) -> dict[str, Any]:
-        """单事务整链批量替换：严格仅替换目标 chain_code 的财报归属与报表，不影响其他产业链。"""
+        """替换目标链名册，移除任何企业或变更共享报表都需复核后才可提交。"""
+        if failed_count:
+            raise ValueError("存在解析失败的工作簿，整包未写入。请修复后重新上传。")
         code = normalize_chain_code(chain_code)
         if not code:
             raise ValueError("chain_code 不能为空")
@@ -1810,6 +2014,9 @@ class FinReportStore:
                     ),
                 )
 
+                if meta.get("levels"):
+                    self.replace_chain_skeleton(code, meta["levels"])
+
             # 记录替换前属于本链的企业，用于替换后清理孤儿企业
             prev_rows = conn.execute(
                 "SELECT company_id FROM fr_company_chain WHERE chain_code = ?", (code,)
@@ -1834,7 +2041,7 @@ class FinReportStore:
                 store_blob=False,
                 file_size=int(zip_file_size or 0),
                 file_sha256=str(zip_file_sha256 or ""),
-                status="success" if failed_count == 0 else "partial",
+                status="success",
                 summary={
                     "chainCode": code,
                     "mode": "replace",
@@ -1846,10 +2053,12 @@ class FinReportStore:
                 operator=operator,
             )
 
-            now = utc_now()
+            review = self._report_review(conn, ["zip", code, zip_file_name, zip_file_sha256, sorted(prev_cids)])
+            plans = {}
+            companies = _WorkbookCompanies(conn)
             for item in items:
                 parsed = item["parsed"]
-                company_meta = item["company_meta"]
+                company_meta = companies.resolve(item)
                 membership = item.get("membership") or {}
 
                 cid = self._upsert_company_in_conn(conn, **company_meta)
@@ -1874,49 +2083,28 @@ class FinReportStore:
                     source_list=membership.get("source_list") or zip_file_name,
                 )
 
-                for sheet_type, note_text in (parsed.get("notes") or {}).items():
-                    if note_text:
-                        conn.execute(
-                            """
-                            INSERT INTO fr_statement_note(company_id, sheet_type, note_text, updated_at)
-                            VALUES(?,?,?,?)
-                            ON CONFLICT(company_id, sheet_type) DO UPDATE SET
-                              note_text = excluded.note_text, updated_at = excluded.updated_at
-                            """,
-                            (cid, sheet_type, note_text, now),
-                        )
+                plans[cid], _ = review.prepare(cid, parsed)
 
-                for (p_code, scope), vals in (parsed.get("bs") or {}).items():
-                    self._upsert_statement_row_in_conn(
-                        conn, "fr_balance_sheet", BS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                    )
-                for (p_code, scope), vals in (parsed.get("is") or {}).items():
-                    self._upsert_statement_row_in_conn(
-                        conn, "fr_income_statement", IS_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                    )
-                for (p_code, scope), vals in (parsed.get("cf") or {}).items():
-                    self._upsert_statement_row_in_conn(
-                        conn, "fr_cash_flow", CF_ALL_COLS, cid, p_code, scope, vals, batch_id=batch_id
-                    )
-                if parsed.get("rev_prod_rows") is not None:
-                    self._replace_rev_comp_in_conn(
-                        conn, cid, parsed["rev_prod_rows"], dim_type="product", batch_id=batch_id
-                    )
-
+            removed = prev_cids - set(written_cids)
+            review.validate(
+                review_token, allow_product_removals, chain_code=code, removed_ids=removed,
+                allow_company_removals=allow_company_removals,
+            )
+            for cid, plan in plans.items():
+                self._write_report(conn, cid, plan, batch_id)
                 checks = self._compute_recon_in_conn(conn, cid, batch_id=batch_id)
                 total_checks += len(checks)
                 passed_checks += sum(1 for c in checks if c["status"] in ("pass", "precision_match"))
 
             # 清理不再归属任何产业链的旧企业，并为保留的跨链企业修补主归属
-            removed_orphans, _ = self._cleanup_orphans_and_primaries_in_conn(
-                conn, prev_cids - set(written_cids)
-            )
+            removed_orphans, _ = self._cleanup_orphans_and_primaries_in_conn(conn, removed)
 
             # 刷新所有本次写入企业的物化 KPI 与 FTS5 索引
             for cid in sorted(set(written_cids)):
                 self._refresh_kpi_rows(conn, company_id=cid)
                 self._refresh_fts_rows(conn, company_id=cid)
 
+            version_count = review.record(batch_id)
             # 控制批次审计表体积：仅保留最近 MAX_RETAINED_BATCHES 条批次记录（外键 ON DELETE SET NULL）
             conn.execute(
                 """
@@ -1932,8 +2120,11 @@ class FinReportStore:
             "chainCode": code,
             "batchId": batch_id,
             "companyCount": len(set(written_cids)),
+            "versionCount": version_count,
+            "reviewCounts": review.counts,
             "checksTotal": total_checks,
             "checksPassed": passed_checks,
+            "unlinked": len(removed),
             "removedOrphans": removed_orphans,
             "periods": sorted(periods_seen),
         }
@@ -2017,6 +2208,7 @@ class FinReportStore:
                     total_checks += t_cnt
                     passed_checks += p_cnt
 
+            versions = list_versions(conn, code)
             # 查找最近一次属于当前链的批量导入记录（清空后不再展示旧批次）
             last_batch = None
             if comp_rows:
@@ -2053,7 +2245,7 @@ class FinReportStore:
             chk = checks_by_cid.get(cid, [0, 0])
             companies_out.append(
                 {
-                    "id": r["stock_code"] or str(cid),
+                    "id": _report_id(r),
                     "companyId": cid,
                     "stockCode": r["stock_code"] or "",
                     "shortName": r["short_name"],
@@ -2078,6 +2270,7 @@ class FinReportStore:
             "passRate": round(passed_checks / total_checks, 4) if total_checks else None,
             "latestUpdatedAt": (last_batch["importedAt"] if last_batch else latest_updated) or "",
             "lastBatch": last_batch,
+            "versions": versions,
             "companies": companies_out,
         }
 
@@ -2086,22 +2279,24 @@ class FinReportStore:
     # ========================================================================
 
     def resolve_company_id(self, identifier: str | int) -> int | None:
-        raw = str(identifier or "").strip()
+        raw = f"id:{identifier}" if type(identifier) is int else str(identifier or "").strip()
         if not raw:
             return None
-        clean_code = raw.split(".")[0]
+        code = security_code(raw)
         with self._read_conn() as conn:
-            row = conn.execute(
-                "SELECT company_id FROM fr_company WHERE stock_code = ? OR credit_code = ? OR full_name = ? LIMIT 1",
-                (clean_code, raw, raw),
-            ).fetchone()
-            if row:
-                return int(row["company_id"])
-            if raw.isdigit():
-                row = conn.execute("SELECT company_id FROM fr_company WHERE company_id = ?", (int(raw),)).fetchone()
-                if row:
-                    return int(row["company_id"])
-        return None
+            if raw.startswith("id:"):
+                row = conn.execute(
+                    "SELECT company_id FROM fr_company WHERE company_id=?", (_internal_id(raw),)
+                ).fetchone()
+            elif code:
+                row = conn.execute("SELECT company_id FROM fr_company WHERE stock_code=?", (code,)).fetchone()
+            else:
+                # 仍支持信用代码和工商全称，禁止未命中的证券代码退回到数字主键。
+                rows = conn.execute(
+                    "SELECT company_id FROM fr_company WHERE credit_code=? OR full_name=? LIMIT 2", (raw, raw)
+                ).fetchall()
+                row = rows[0] if len(rows) == 1 else None
+            return int(row["company_id"]) if row else None
 
     def _row_to_kpi_summary(
         self, r_y1: sqlite3.Row | None, r_y2: sqlite3.Row | None, r_y3: sqlite3.Row | None
@@ -2255,9 +2450,12 @@ class FinReportStore:
             )
             sub_seg = " · ".join(sub_parts) if sub_parts else (active_cc["level1_segment"] if active_cc else "")
             ymap = kpi_by_id.get(cid, {})
+            alias = _BSE_ALIASES.get(comp["stock_code"])
             items.append(
                 {
-                    "id": comp["stock_code"] or str(cid),
+                    "id": _report_id(comp),
+                    "stockCode": comp["stock_code"] or "",
+                    "stockCodeAliases": [alias] if alias else [],
                     "companyId": cid,
                     "creditCode": comp["credit_code"] or "",
                     "name": comp["short_name"],
@@ -2268,7 +2466,7 @@ class FinReportStore:
                     "subSeg": sub_seg,
                     "tier": (active_cc["tier"] if active_cc else "") or "上市企业",
                     "region": comp["region"] or "中国",
-                    "board": comp["board"] or "A股",
+                    "board": _report_board(comp),
                     "cross": sorted(set(cross_by_id.get(cid, []))),
                     "kpi": self._row_to_kpi_summary(ymap.get(year - 2), ymap.get(year - 1), ymap.get(year)),
                 }
@@ -2722,18 +2920,21 @@ class FinReportStore:
 
         # 1. 同业对比批量 ID 查询模式（单次 IN 查询，杜绝 N+1）
         if ids is not None:
-            clean_ids = [str(x).strip().split(".")[0] for x in ids if str(x).strip()]
+            clean_ids = [str(x).strip() for x in ids if str(x).strip()]
             if len(clean_ids) > MAX_COMPARE_IDS:
                 raise ValueError(f"批量对比企业数不能超过 {MAX_COMPARE_IDS} 户")
             if not clean_ids:
                 return {"items": [], "total": 0, "page": 1, "pageSize": len(clean_ids), "totalPages": 1, "hasMore": False}
-            placeholders = ",".join("?" for _ in clean_ids)
+            keys = [_internal_id(key) or security_code(key) for key in clean_ids]
+            placeholders = ",".join("?" for _ in keys)
             found = conn.execute(
-                f"SELECT company_id, stock_code FROM fr_company WHERE stock_code IN ({placeholders})",
-                clean_ids,
+                f"SELECT company_id, stock_code FROM fr_company WHERE stock_code IN ({placeholders})"
+                f" OR company_id IN ({placeholders})",
+                [k if isinstance(k, str) and k else None for k in keys]
+                + [k if isinstance(k, int) else None for k in keys],
             ).fetchall()
-            cid_by_code = {r["stock_code"]: r["company_id"] for r in found}
-            ordered_cids = [cid_by_code[sc] for sc in clean_ids if sc in cid_by_code]
+            cid_by_key = {k: r["company_id"] for r in found for k in (r["stock_code"], r["company_id"]) if k}
+            ordered_cids = list(dict.fromkeys(cid_by_key[k] for k in keys if k in cid_by_key))
             items = self._hydrate_company_cards(conn, ordered_cids, year=year)
             self._log_slow("query_companies_by_ids", (time.perf_counter() - t0) * 1000.0, SLOW_MS_POINT, len(items))
             return {
@@ -2786,7 +2987,11 @@ class FinReportStore:
             params.append(sub_seg_clean)
 
         q_clean = str(query or "").strip()
-        if q_clean:
+        stock = security_code(q_clean)
+        if stock:
+            where_clauses.append("c.stock_code = ?")
+            params.append(stock)
+        elif q_clean:
             fts_expr = build_fts_query(q_clean)
             if not fts_expr:
                 return {
@@ -2912,7 +3117,11 @@ class FinReportStore:
             where_clauses.append("cc.chain_code = ?")
             params.append(normalize_chain_code(chain_key))
 
-        if q_clean:
+        stock = security_code(q_clean)
+        if stock:
+            where_clauses.append("c.stock_code = ?")
+            params.append(stock)
+        elif q_clean:
             fts_expr = build_fts_query(q_clean)
             if not fts_expr:
                 return {"items": [], "total": 0, "limit": limit, "query": q_clean}
@@ -3133,33 +3342,32 @@ class FinReportStore:
         return dp, pa
 
     def _build_rev_items(self, rows: list[sqlite3.Row], years: list[int]) -> tuple[list[dict[str, Any]], list[str]]:
-        by_name: dict[str, dict[int, sqlite3.Row]] = {}
-        order: dict[str, int] = {}
-        unfilled_set: set[str] = set()
+        by_line: dict[tuple[str, int], dict[int, sqlite3.Row]] = {}
+        order: dict[tuple[str, int], int] = {}
+        unfilled_set: set[tuple[str, int]] = set()
 
         for r in rows:
-            name = r["product_name"]
-            if name not in order or r["display_order"] < order[name]:
-                order[name] = r["display_order"]
+            key = (r["product_name"], r["product_seq"] or 1)
+            order[key] = min(order.get(key, r["display_order"]), r["display_order"])
             if r["is_unfilled"]:
-                unfilled_set.add(name)
+                unfilled_set.add(key)
             if r["period_type"] == "FY" and r["fiscal_year"] in years:
-                by_name.setdefault(name, {})[r["fiscal_year"]] = r
+                by_line.setdefault(key, {})[r["fiscal_year"]] = r
 
-        ordered_names = sorted(order.keys(), key=lambda n: (order[n], n))
         filled: list[dict[str, Any]] = []
         unfilled: list[str] = []
 
-        for name in ordered_names:
-            ymap = by_name.get(name, {})
+        for key in sorted(order, key=lambda k: (order[k], k)):
+            name, seq = key
+            ymap = by_line.get(key, {})
             has_num = any(
                 (ymap.get(y) is not None)
                 and any(ymap[y][col] is not None for col in ("revenue", "cost", "gross_profit"))
                 for y in years
             )
             if not has_num:
-                if name in unfilled_set or not ymap:
-                    unfilled.append(name)
+                if key in unfilled_set or not ymap:
+                    unfilled.append(name if seq == 1 else f"{name}（{seq}）")
                 continue
 
             def col_vals(col: str) -> tuple[float | None, float | None, float | None]:
@@ -3180,6 +3388,7 @@ class FinReportStore:
             filled.append(
                 {
                     "l": name,
+                    "productSeq": seq,
                     "r": make_five_tuple(r_vals[0], r_vals[1], r_vals[2], is_pct_diff=False),
                     "rs": make_five_tuple(rs_vals[0], rs_vals[1], rs_vals[2], is_pct_diff=True),
                     "c": make_five_tuple(c_vals[0], c_vals[1], c_vals[2], is_pct_diff=False),
@@ -3214,8 +3423,8 @@ class FinReportStore:
         prev_r = peers[(idx - 1) % len(peers)]
         next_r = peers[(idx + 1) % len(peers)]
         return (
-            {"id": prev_r["stock_code"] or str(prev_r["company_id"]), "name": prev_r["short_name"]},
-            {"id": next_r["stock_code"] or str(next_r["company_id"]), "name": next_r["short_name"]},
+            {"id": _report_id(prev_r), "name": prev_r["short_name"]},
+            {"id": _report_id(next_r), "name": next_r["short_name"]},
         )
 
     @_pooled_read
@@ -3288,12 +3497,12 @@ class FinReportStore:
         ).fetchall()
         rev_rows = conn.execute(
             """
-            SELECT period_code, fiscal_year, period_type, dim_type, product_name,
+            SELECT period_code, fiscal_year, period_type, dim_type, product_name, product_seq,
                    revenue, revenue_share, cost, gross_profit, gross_margin, gross_profit_share,
                    display_order, is_unfilled, caliber_flag
             FROM fr_revenue_composition
             WHERE company_id = ?
-            ORDER BY display_order ASC, fiscal_year ASC
+            ORDER BY display_order ASC, fiscal_year ASC, product_seq ASC
             """,
             (cid,),
         ).fetchall()
@@ -3310,6 +3519,13 @@ class FinReportStore:
         ).fetchall()
         check_summary_rows = conn.execute(
             "SELECT status, COUNT(*) AS cnt FROM fr_reconciliation_check WHERE company_id = ? GROUP BY status",
+            (cid,),
+        ).fetchall()
+        product_diffs = conn.execute(
+            """SELECT period_code, check_code, diff_val FROM fr_reconciliation_check
+               WHERE company_id = ? AND scope = 'consolidated' AND status = 'diff'
+                 AND check_group IN ('is_vs_rev', 'rev')
+               ORDER BY period_code DESC, id""",
             (cid,),
         ).fetchall()
 
@@ -3386,6 +3602,7 @@ class FinReportStore:
             rev_h1 = [
                 {
                     "productName": r["product_name"],
+                    "productSeq": r["product_seq"] or 1,
                     "revenue": rnd(r["revenue"]),
                     "revenueShare": rnd(r["revenue_share"]),
                     "cost": rnd(r["cost"]),
@@ -3413,7 +3630,8 @@ class FinReportStore:
 
         self._log_slow("read_company_detail", (time.perf_counter() - t0) * 1000.0, SLOW_MS_POINT, 1)
         return {
-            "id": comp["stock_code"] or str(cid),
+            "id": _report_id(comp),
+            "stockCode": comp["stock_code"] or "",
             "companyId": cid,
             "creditCode": comp["credit_code"] or "",
             "name": comp["short_name"],
@@ -3423,7 +3641,7 @@ class FinReportStore:
             "subSeg": sub_seg,
             "tier": (prim["tier"] if prim else "") or "上市企业",
             "region": comp["region"] or "中国",
-            "board": comp["board"] or "A股",
+            "board": _report_board(comp),
             "cross": sorted(cross),
             "prevCompany": prev_comp,
             "nextCompany": next_comp,
@@ -3450,6 +3668,10 @@ class FinReportStore:
             "reconciliation": {
                 "summary": check_counts,
                 "total": sum(check_counts.values()),
+                "productDiffs": [
+                    {"period": r["period_code"], "code": r["check_code"], "diff": r["diff_val"]}
+                    for r in product_diffs
+                ],
             },
         }
 
@@ -3520,7 +3742,8 @@ class FinReportStore:
         ).fetchall()
         self._log_slow("read_reconciliation", (time.perf_counter() - t0) * 1000.0, SLOW_MS_LIST, len(rows))
         return {
-            "id": comp["stock_code"] or str(cid),
+            "id": _report_id(comp),
+            "stockCode": comp["stock_code"] or "",
             "name": comp["short_name"],
             "full": comp["full_name"],
             "summary": summary,
@@ -3537,63 +3760,43 @@ class FinReportStore:
         self,
         *,
         codes: list[str] | None = None,
+        company_ids: list[int] | None = None,
         chain_key: str = "",
         year: int = 2025,
     ) -> dict[str, Any]:
-        """计算指定企业集合（或产业链）在最近完整年报合并口径下三张基础表的逐行行业算术均值。"""
+        """按当前链与请求名册的交集逐科目求均值。空数组代表空名册，省略名册才取全链。"""
         t0 = time.perf_counter()
         conn = self._conn()
-
-        cids: list[int] = []
-        if codes is not None:
-            clean_codes = list(dict.fromkeys(str(x).strip() for x in codes if str(x).strip()))
-            if clean_codes:
-                # 兼容股票代码（stock_code）与数字 company_id，分批 IN 查询防旧版 SQLite 变量超限
-                cid_set: set[int] = set()
-                for chunk in _iter_chunks(clean_codes):
-                    placeholders = ",".join("?" for _ in chunk)
-                    rows = conn.execute(
-                        f"SELECT company_id FROM fr_company WHERE stock_code IN ({placeholders})",
-                        chunk,
-                    ).fetchall()
-                    cid_set.update(int(r["company_id"]) for r in rows)
-                num_ids = [int(x) for x in clean_codes if x.isdigit()]
-                if len(cid_set) < len(clean_codes) and num_ids:
-                    for chunk in _iter_chunks(num_ids):
-                        ph_num = ",".join("?" for _ in chunk)
-                        num_rows = conn.execute(
-                            f"SELECT company_id FROM fr_company WHERE company_id IN ({ph_num})",
-                            chunk,
-                        ).fetchall()
-                        cid_set.update(int(r["company_id"]) for r in num_rows)
-                cids = sorted(cid_set)
-        elif chain_key:
-            chain_code = normalize_chain_code(chain_key)
-            rows = conn.execute(
-                """
-                SELECT DISTINCT company_id
-                FROM fr_company_chain
-                WHERE chain_code = ? AND is_primary = 1
-                """,
-                (chain_code,),
-            ).fetchall()
-            cids = sorted(int(r["company_id"]) for r in rows)
+        if codes is not None and company_ids is not None:
+            raise ValueError("证券代码与企业 ID 不能同时指定")
+        if company_ids is not None:
+            if not isinstance(company_ids, list) or any(
+                type(cid) is not int or not 0 < cid < 2**63 for cid in company_ids
+            ):
+                raise ValueError("companyIds 必须为正整数数组")
+            selected = set(company_ids)
+        elif codes is not None:
+            if not isinstance(codes, list) or any(not isinstance(code, str) for code in codes):
+                raise ValueError("codes 必须为证券代码字符串数组")
+            selected = set()
+            normalized = {security_code(code) for code in codes} - {""}
+            for chunk in _iter_chunks(list(normalized)):
+                ph = ",".join("?" for _ in chunk)
+                selected.update(r[0] for r in conn.execute(
+                    f"SELECT company_id FROM fr_company WHERE stock_code IN ({ph})", chunk
+                ))
         else:
-            rows = conn.execute("SELECT company_id FROM fr_company").fetchall()
-            cids = sorted(int(r["company_id"]) for r in rows)
+            selected = None
 
-        if not cids:
-            return {
-                "year": year,
-                "scope": "consolidated",
-                "sampleCount": 0,
-                "bsSampleCount": 0,
-                "isSampleCount": 0,
-                "cfSampleCount": 0,
-                "bsAvg": [None] * len(BS_DISPLAY_SPEC),
-                "isAvg": [None] * len(IS_DISPLAY_SPEC),
-                "cfAvg": [None] * len(CF_DISPLAY_SPEC),
-            }
+        if chain_key:
+            # 主页名单包含跨链协入的企业，无论其主归属在哪条链，都只计一次。
+            members = {r[0] for r in conn.execute(
+                "SELECT company_id FROM fr_company_chain WHERE chain_code=?", (normalize_chain_code(chain_key),)
+            )}
+            selected = members if selected is None else selected & members
+        elif selected is None:
+            selected = {r[0] for r in conn.execute("SELECT company_id FROM fr_company")}
+        cids = sorted(selected)
 
         bs_cols = [col for _, col in BS_DISPLAY_SPEC]
         is_cols = [col for _, _, col in IS_DISPLAY_SPEC]
@@ -3608,7 +3811,7 @@ class FinReportStore:
             bs_rows.extend(
                 conn.execute(
                     f"""
-                    SELECT {", ".join(bs_cols)}
+                    SELECT company_id, {", ".join(bs_cols)}
                     FROM fr_balance_sheet
                     WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
                       AND company_id IN ({ph})
@@ -3619,7 +3822,7 @@ class FinReportStore:
             is_rows.extend(
                 conn.execute(
                     f"""
-                    SELECT {", ".join(is_cols)}
+                    SELECT company_id, {", ".join(is_cols)}
                     FROM fr_income_statement
                     WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
                       AND company_id IN ({ph})
@@ -3630,7 +3833,7 @@ class FinReportStore:
             cf_rows.extend(
                 conn.execute(
                     f"""
-                    SELECT {", ".join(cf_cols)}
+                    SELECT company_id, {", ".join(cf_cols)}
                     FROM fr_cash_flow
                     WHERE scope = 'consolidated' AND period_type = 'FY' AND fiscal_year = ?
                       AND company_id IN ({ph})
@@ -3639,37 +3842,29 @@ class FinReportStore:
                 ).fetchall()
             )
 
-        def mean_list(vals: list[float], *, is_ratio: bool = False) -> float | None:
-            clean = [float(v) for v in vals if v is not None]
-            if not clean:
-                return None
-            if is_ratio and len(clean) > 5:
-                bounded = [v for v in clean if -5.0 <= v <= 5.0]
-                if bounded:
-                    clean = bounded
-            return rnd(sum(clean) / len(clean), 4)
+        def averages(rows, columns):
+            means = []
+            counts = []
+            for col in columns:
+                values = []
+                for row in rows:
+                    value = row[col]
+                    if col == "debt_ratio" and value is None:
+                        ta, na = row["total_assets"], row["net_assets"]
+                        if ta is not None and na is not None:
+                            value = safe_div(ta - na, ta)
+                    if value is not None and math.isfinite(value):
+                        values.append(value)
+                if col == "debt_ratio" and len(values) > 5:
+                    values = [v for v in values if -5 <= v <= 5] or values
+                counts.append(len(values))
+                means.append(rnd(sum(values) / len(values), 4) if values else None)
+            return means, counts
 
-        bs_avg: list[float | None] = []
-        for col in bs_cols:
-            if col == "debt_ratio":
-                ratios: list[float] = []
-                for r in bs_rows:
-                    v = r["debt_ratio"]
-                    if v is None:
-                        ta = r["total_assets"]
-                        na = r["net_assets"]
-                        if ta is not None and abs(float(ta)) > 1e-12 and na is not None:
-                            v = (float(ta) - float(na)) / float(ta)
-                    if v is not None:
-                        ratios.append(float(v))
-                bs_avg.append(mean_list(ratios, is_ratio=True))
-            else:
-                bs_avg.append(mean_list([r[col] for r in bs_rows]))
-
-        is_avg = [mean_list([r[col] for r in is_rows]) for col in is_cols]
-        cf_avg = [mean_list([r[col] for r in cf_rows]) for col in cf_cols]
-
-        sample_count = max(len(bs_rows), len(is_rows), len(cf_rows))
+        bs_avg, bs_counts = averages(bs_rows, bs_cols)
+        is_avg, is_counts = averages(is_rows, is_cols)
+        cf_avg, cf_counts = averages(cf_rows, cf_cols)
+        sample_count = len({r["company_id"] for rows in (bs_rows, is_rows, cf_rows) for r in rows})
         self._log_slow(
             "read_statement_averages",
             (time.perf_counter() - t0) * 1000.0,
@@ -3683,6 +3878,9 @@ class FinReportStore:
             "bsSampleCount": len(bs_rows),
             "isSampleCount": len(is_rows),
             "cfSampleCount": len(cf_rows),
+            "bsCounts": bs_counts,
+            "isCounts": is_counts,
+            "cfCounts": cf_counts,
             "bsAvg": bs_avg,
             "isAvg": is_avg,
             "cfAvg": cf_avg,

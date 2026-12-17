@@ -58,7 +58,8 @@ from atlas_store import (  # noqa: E402
     utc_now,
 )
 from compat import safe_unlink  # noqa: E402
-from finreport_store import FinReportStore, normalize_chain_code  # noqa: E402
+from finreport_review import ReviewConflict, ReviewRequired  # noqa: E402
+from finreport_store import FinReportStore, normalize_chain_code, security_code, zip_company_name, zip_stock_code  # noqa: E402
 from finreport_zip_importer import (  # noqa: E402
     FinReportZipImportManager,
     MAX_ZIP_UPLOAD_BYTES,
@@ -285,7 +286,9 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
 
     def _query(self):
         parsed = urlparse(self.path)
-        params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
+        # 行业均值必须区分没有指定名册和显式空名册，其他路由沿用原来的空值处理。
+        keep_empty = parsed.path == "/api/finreport/statement-averages"
+        params = {k: v[-1] for k, v in parse_qs(parsed.query, keep_blank_values=keep_empty).items()}
         return parsed.path, params
 
     # ---- 路由 -------------------------------------------------------------
@@ -383,7 +386,14 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             if path == "/api/policies/pdf":
                 return self._handle_policy_pdf_upload(params)
             if path == "/api/finreport/workbook":
-                return self._handle_finreport_upload(params)
+                try:
+                    return self._handle_finreport_upload(params)
+                except ReviewRequired as exc:
+                    return self._send_json(409, {"saved": False, "error": str(exc), "review": exc.review})
+                except ReviewConflict as exc:
+                    return self._send_json(409, {"saved": False, "error": str(exc)})
+                except ValueError as exc:
+                    return self._send_json(400, {"saved": False, "error": str(exc)})
             return self._send_json(404, {"error": f"未知路径 {path}"})
         except Exception as failure:  # noqa: BLE001
             traceback.print_exc()
@@ -392,6 +402,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         path, params = self._query()
         try:
+            if path in ("/api/finreport/import/review", "/api/finreport/admin/restore"):
+                return self._handle_finreport_decision(path)
             if path == "/api/finreport/import/zip":
                 return self._handle_finreport_zip_replace(params)
             if path == "/api/finreport/statement-averages":
@@ -1123,13 +1135,15 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         return self._send_json(200, self.finreport_store.read_catalog(year=year, chain_code=chain_key))
 
     def _handle_finreport_admin_summary(self, params):
-        if not self._require_finreport():
+        if not self._check_token() or not self._require_finreport():
             return None
-        chain_key = unquote(params.get("chain") or "").strip()
+        chain_key = normalize_chain_code(unquote(params.get("chain") or "").strip())
         if not chain_key:
             return self._send_json(400, {"error": "缺少 chain 参数"})
         year = self._parse_year_param(params, 2025)
-        return self._send_json(200, self.finreport_store.read_chain_admin_summary(chain_key, year=year))
+        summary = self.finreport_store.read_chain_admin_summary(chain_key, year=year)
+        summary["pendingJobId"] = self.finreport_importer.pending_job_id(chain_key)
+        return self._send_json(200, summary)
 
     def _stream_finreport_zip_to_file(self, chain_key: str) -> tuple[Path, int, str]:
         """流式接收财报 ZIP 请求体直写临时文件并同步算 SHA256，避免几百 MB 常驻内存。"""
@@ -1197,7 +1211,33 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         except RuntimeError as exc:
             return self._send_json(409, {"error": str(exc)})
 
+    def _handle_finreport_decision(self, path):
+        if not self._check_token() or not self._require_finreport():
+            return None
+        try:
+            payload = json.loads(self._read_body())
+            if not isinstance(payload, dict):
+                raise ValueError("请提交复核信息。")
+            if path == "/api/finreport/admin/restore":
+                batch_id = payload.get("batchId")
+                if type(batch_id) is not int or not 0 < batch_id < 2**63 or payload.get("confirm") is not True:
+                    raise ValueError("请指定批次并确认恢复。")
+                return self._send_json(200, self.finreport_store.restore_report_version(batch_id))
+            job = self.finreport_importer.decide_review(
+                str(payload.get("jobId") or ""), normalize_chain_code(payload.get("chain") or ""),
+                str(payload.get("token") or ""), payload.get("action"),
+                payload.get("allowProductRemovals") is True,
+                allow_company_removals=payload.get("allowCompanyRemovals") is True,
+            )
+            return self._send_json(202 if job["status"] == "running" else 200, job)
+        except ReviewConflict as exc:
+            return self._send_json(409, {"error": str(exc)})
+        except (ValueError, TypeError) as exc:
+            return self._send_json(400, {"error": str(exc)})
+
     def _handle_finreport_import_job(self, job_id):
+        if not self._check_token():
+            return None
         job = self.finreport_importer.get_job(job_id)
         if not job:
             return self._send_json(404, {"error": f"未找到导入任务：{job_id}"})
@@ -1218,35 +1258,30 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     def _handle_finreport_statement_averages(self, params, *, is_post: bool):
         if not self._require_finreport():
             return None
-        year = self._parse_year_param(params, 2025)
-        chain_key = unquote(params.get("chain") or "").strip()
-        codes: list[str] | None = None
-        if is_post:
-            raw = self._read_body()
-            if raw:
-                try:
-                    payload = json.loads(raw.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                    return self._send_json(400, {"error": f"JSON 解析失败：{exc}"})
-                if isinstance(payload, dict):
-                    if payload.get("year") is not None:
-                        try:
-                            y = int(payload["year"])
-                            if 2000 <= y <= 2100:
-                                year = y
-                        except (TypeError, ValueError):
-                            pass
-                    if payload.get("chain"):
-                        chain_key = str(payload["chain"]).strip()
-                    if isinstance(payload.get("codes"), list):
-                        codes = [str(x).strip() for x in payload["codes"] if str(x).strip()]
-        else:
-            codes_raw = str(params.get("codes") or "").strip()
-            if codes_raw:
-                codes = [x.strip() for x in codes_raw.split(",") if x.strip()]
-        result = self.finreport_store.read_statement_averages(
-            codes=codes, chain_key=chain_key, year=year
-        )
+        try:
+            payload = json.loads(self._read_body() or b"{}") if is_post else {}
+            if not isinstance(payload, dict):
+                raise ValueError("行业均值请求必须为 JSON 对象")
+            codes = payload.get("codes")
+            ids = payload.get("companyIds")
+            if "companyIds" in payload and ids is None:
+                raise ValueError("companyIds 必须为正整数数组")
+            if "codes" in params:
+                if "codes" in payload:
+                    raise ValueError("重复指定证券代码")
+                codes = [s.strip() for s in params["codes"].split(",") if s.strip()]
+            if "companyIds" in params:
+                parts = [s.strip() for s in params["companyIds"].split(",") if s.strip()]
+                if "companyIds" in payload or any(not re.fullmatch(r"[1-9][0-9]{0,18}", s) for s in parts):
+                    raise ValueError("请仅提供一组不含前导零的企业 ID")
+                ids = [int(s) for s in parts]
+            result = self.finreport_store.read_statement_averages(
+                codes=codes, company_ids=ids,
+                chain_key=str(payload.get("chain") or params.get("chain") or "").strip(),
+                year=self._parse_year_param(payload, self._parse_year_param(params)),
+            )
+        except ValueError as exc:
+            return self._send_json(400, {"error": str(exc)})
         return self._send_json(200, result)
 
     def _handle_finreport_overview(self, chain_key, params):
@@ -1311,19 +1346,26 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             from finreport_parser import parse_basic_workbook
         except Exception as exc:  # noqa: BLE001
             return self._send_json(500, {"error": f"解析器加载失败：{exc}"})
+        file_name = unquote(params.get("name") or "基础分析表.xlsx")
         try:
-            parsed = parse_basic_workbook(body)
+            parsed = parse_basic_workbook(body, file_name=file_name)
         except Exception as exc:  # noqa: BLE001
             return self._send_json(400, {"error": f"Excel 解析失败：{exc}"})
-
-        file_name = unquote(params.get("name") or "基础分析表.xlsx")
-        stock_code = unquote(params.get("stockCode") or "").strip().split(".")[0] or parsed.get("stockCode") or ""
-        if not stock_code:
-            m = re.search(r"(\d{6})", file_name)
-            stock_code = m.group(1) if m else ""
-        stock_symbol = parsed.get("stockSymbol") or None
+        if not any(v is not None for sheet in ("bs", "is", "cf") for row in parsed[sheet].values() for v in row.values()):
+            return self._send_json(400, {"error": "三张主表没有有效数据，原财报未变动。"})
+        requested = str(params.get("stockCode") or "").strip()
+        requested_code = security_code(requested)
+        if requested and not requested_code:
+            raise ValueError("证券代码或交易所不正确，请保留证券代码前导零。")
+        parsed_code = parsed["stockCode"]
+        if requested_code and parsed_code and zip_stock_code(requested_code) != zip_stock_code(parsed_code):
+            raise ValueError("上传指定的企业、文件名或报表证券代码不一致，未写入。")
+        stock_code = requested_code or parsed_code
+        stock_symbol = parsed["stockSymbol"] or (requested.upper() if "." in requested else None)
         credit_code = unquote(params.get("creditCode") or "").strip() or None
-        full_name = unquote(params.get("fullName") or "").strip() or parsed.get("companyTitle") or file_name
+        full_name = unquote(params.get("fullName") or "").strip() or parsed["companyTitle"] or file_name
+        if parsed["companyTitle"].endswith("公司") and zip_company_name(full_name) != zip_company_name(parsed["companyTitle"]):
+            raise ValueError("上传指定的企业与报表内全称冲突，未写入。")
         short_name = unquote(params.get("shortName") or "").strip() or full_name
         chain_param = unquote(params.get("chain") or "").strip()
         chain_code = normalize_chain_code(chain_param or "ic")
@@ -1371,13 +1413,6 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             memberships = []
 
         if not memberships:
-            if not any(ch["code"] == chain_code for ch in self.finreport_store.stats()["chains"]):
-                self.finreport_store.upsert_chain(
-                    chain_code,
-                    name=f"{chain_code}产业链",
-                    short_name=chain_code,
-                    status="active",
-                )
             memberships = [
                 {
                     "chain_code": chain_code,
@@ -1405,7 +1440,10 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             raw_bytes=body,
             store_blob=store_blob,
             operator="http_upload",
-            replace_memberships=bool(not segment and memberships),
+            # 单户更新不允许顺带解除企业在其他链的归属。
+            replace_memberships=False,
+            review_token=self.headers.get("X-Finreport-Review", ""),
+            allow_product_removals=self.headers.get("X-Finreport-Allow-Product-Removals") == "1",
         )
         return self._send_json(
             200,
@@ -1415,6 +1453,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 "stockCode": stock_code,
                 "templateVer": parsed.get("templateVer") or "basic_20261201",
                 "batchId": res["batchId"],
+                "reviewCounts": res["reviewCounts"],
+                "versionCount": res["versionCount"],
                 "periods": sorted({p for p, _ in parsed.get("bs", {}).keys()}),
                 "checksPassed": res["checksPassed"],
                 "checksTotal": res["checksTotal"],

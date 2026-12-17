@@ -166,6 +166,51 @@ export function formatHalfYearShort(periodCode) {
   return code || 'H1';
 }
 
+// 同名行序号来自工作簿，不能在过滤掉空期后重新编号。
+export function buildRevenueItems(annual, halfYear = []) {
+  const items = new Map();
+  const key = (name, seq) => JSON.stringify([name, seq ?? 1]);
+  for (const row of annual) {
+    const id = key(row.l, row.productSeq);
+    items.set(id, { ...row, id });
+  }
+  for (const row of halfYear) {
+    if (!row?.productName) continue;
+    const id = key(row.productName, row.productSeq);
+    const item = items.get(id) || { id, l: row.productName, productSeq: row.productSeq };
+    items.set(id, { ...item, h1: row });
+  }
+  const repeated = new Set();
+  for (const row of items.values()) {
+    if (row.productSeq > 1) repeated.add(row.l);
+  }
+  return Array.from(items.values(), (row) => ({
+    ...row,
+    label: repeated.has(row.l) ? `${row.l}（${row.productSeq ?? 1}）` : row.l,
+  }));
+}
+
+const PRODUCT_TOTALS = {
+  is_rev_sum: '营业收入',
+  is_cost_sum: '营业成本',
+  is_gp_sum: '毛利',
+};
+
+// 差额沿用后端原值与精度判定，不能用前端显示值重新判断。
+export function describeProductDiff({ code, diff }) {
+  if (!isValidNum(diff)) return '';
+  const amount = fmtNum(Math.abs(diff), 2);
+  if (PRODUCT_TOTALS[code]) {
+    return `${PRODUCT_TOTALS[code]}分项合计比合并利润表${diff > 0 ? '少' : '多'} ${amount} 亿元`;
+  }
+  if (code === 'rev_gp_share_sum') {
+    return `毛利贡献占比合计比 100% ${diff > 0 ? '高' : '低'} ${fmtNum(Math.abs(diff) * 100)} 个百分点`;
+  }
+  if (code === 'rev_line_gp') return `单项毛利最大差额 ${amount} 亿元`;
+  if (code === 'rev_line_gm') return `单项毛利率最大差额 ${fmtNum(Math.abs(diff) * 100)} 个百分点`;
+  return '';
+}
+
 export const ROSTER_SORT_OPTIONS = [
   { value: 'rev25_desc', label: '按 营业收入' },
   { value: 'np25_desc', label: '按 净利润' },
@@ -273,19 +318,22 @@ export function calcSum(arr) {
   return clean.length ? clean.reduce((a, b) => a + b, 0) : null;
 }
 
-// Guard extreme single-entity ratio anomalies (e.g., near-zero revenue or tiny equity base)
-// only when computing arithmetic mean across large pools (> 5 companies), while never distorting
-// small pools (<= 5) or single-company views.
-function cleanRatioList(arr, poolSize) {
-  const clean = arr.filter(isValidNum);
-  if (poolSize <= 5) return clean;
-  // Filter absurd division-by-near-zero outliers (> ±500%) from arithmetic mean
-  const bounded = clean.filter((v) => v >= -5 && v <= 5);
-  return bounded.length ? bounded : clean;
+// 与三表一致，只有该科目超过 5 户有效值时才剔除超出 ±500% 的比率。
+function cleanRatioList(values) {
+  if (values.length <= 5) return values;
+  const bounded = values.filter((v) => v >= -5 && v <= 5);
+  return bounded.length ? bounded : values;
 }
 
 export function computeChainOverviewStats(list, mode = 'avg') {
-  const kpis = (list || []).map((c) => c.kpi || {});
+  const seen = new Set();
+  const kpis = [];
+  for (const c of list || []) {
+    const key = c.companyId != null ? `id:${c.companyId}` : c.reportId || c.id;
+    if (key && seen.has(key)) continue;
+    if (key) seen.add(key);
+    kpis.push(c.kpi || {});
+  }
   const out = {};
 
   if (mode === 'sum') {
@@ -356,10 +404,10 @@ export function computeChainOverviewStats(list, mode = 'avg') {
   ];
 
   fields.forEach(([key, g25, g24, isPct]) => {
-    const raw25 = kpis.map(g25);
-    const raw24 = kpis.map(g24);
-    const vals25 = isPct && mode === 'avg' ? cleanRatioList(raw25, kpis.length) : raw25;
-    const vals24 = isPct && mode === 'avg' ? cleanRatioList(raw24, kpis.length) : raw24;
+    const raw25 = kpis.map(g25).filter(isValidNum);
+    const raw24 = kpis.map(g24).filter(isValidNum);
+    const vals25 = isPct && mode === 'avg' ? cleanRatioList(raw25) : raw25;
+    const vals24 = isPct && mode === 'avg' ? cleanRatioList(raw24) : raw24;
     const v25 = aggFn(vals25);
     const v24 = aggFn(vals24);
     const delta =
@@ -368,7 +416,13 @@ export function computeChainOverviewStats(list, mode = 'avg') {
           ? v25 - v24
           : (v25 - v24) / Math.abs(v24)
         : null;
-    out[key] = { v25, v24, delta };
+    out[key] = {
+      v25,
+      v24,
+      delta,
+      validSampleCount: vals25.length,
+      excludedCount: raw25.length - vals25.length,
+    };
   });
 
   return out;
@@ -415,21 +469,27 @@ export function filterAndSortCompanies(
   return list;
 }
 
+function securityCode(raw) {
+  const value = raw.trim().toUpperCase();
+  const hk = value.match(/^(\d{1,5})\.HK$/);
+  if (hk) return hk[1].padStart(5, '0');
+  if (/^\d{5,6}$/.test(value)) return value;
+  if (/^(?:(?:60|68)\d{4}\.SH|(?:00|30)\d{4}\.SZ|[489]\d{5}\.BJ)$/.test(value)) {
+    return value.slice(0, 6);
+  }
+  return '';
+}
+
 export function extractStockCodes(raw) {
   const text = String(raw || '').trim();
   if (!text) return [];
   const seen = new Set();
   const out = [];
   for (const part of text.split(/[;；,，/\s]+/)) {
-    const cleaned = part
-      .trim()
-      .toUpperCase()
-      .replace(/\.(SH|SZ|BJ|HK)$/i, '');
-    if (!cleaned) continue;
-    const match = cleaned.match(/^(\d{5,6})$/);
-    if (match && !seen.has(match[1])) {
-      seen.add(match[1]);
-      out.push(match[1]);
+    const code = securityCode(part);
+    if (code && !seen.has(code)) {
+      seen.add(code);
+      out.push(code);
     }
   }
   return out;
@@ -523,21 +583,29 @@ export function buildAtlasAlignedFinReport({
     if (credit && !byCredit.has(credit)) byCredit.set(credit, fc);
     const fullNorm = normalizeFinCompanyName(fc.full);
     if (fullNorm && !byName.has(fullNorm)) byName.set(fullNorm, fc);
-    const shortNorm = normalizeFinCompanyName(fc.name);
-    if (shortNorm && !byName.has(shortNorm)) byName.set(shortNorm, fc);
   }
 
   const matchFinReport = (company) => {
-    for (const code of extractStockCodes(company?.stockCode || company?.code)) {
-      if (byStock.has(code)) return byStock.get(code);
-    }
+    const codes = extractStockCodes(company?.stockCode || company?.code);
+    const stockMatch = codes.map((code) => byStock.get(code)).find(Boolean);
     const credit = String(company?.creditCode || '')
       .trim()
       .toUpperCase();
-    if (credit && byCredit.has(credit)) return byCredit.get(credit);
     const nameNorm = normalizeFinCompanyName(company?.name);
-    if (nameNorm && byName.has(nameNorm)) return byName.get(nameNorm);
-    return null;
+    const creditMatch = byCredit.get(credit);
+    const nameMatch = byName.get(nameNorm);
+    // 名单证券代码可能指向另一家公司，全称和信用代码一致时优先使用该法人财报。
+    if (creditMatch && nameMatch) return creditMatch === nameMatch ? nameMatch : null;
+    if (stockMatch) {
+      if (nameNorm && stockMatch.full && !nameMatch) return null;
+      if (nameMatch && stockMatch !== nameMatch) return null;
+      if (creditMatch && creditMatch !== stockMatch) return null;
+      if (!nameMatch && credit && stockMatch.creditCode && !creditMatch) return null;
+      return stockMatch;
+    }
+    if (creditMatch && nameNorm && creditMatch.full) return null;
+    if (nameMatch && credit && nameMatch.creditCode) return null;
+    return creditMatch || nameMatch || null;
   };
 
   // 2. 从主页当前产业链企业清单筛选全部「上市企业」并去重
@@ -546,21 +614,39 @@ export function buildAtlasAlignedFinReport({
   );
   const entryByKey = new Map();
   const listedEntries = [];
+  const assignedReports = new Set();
+  const usedIds = new Set();
 
   for (const company of industryCompanies) {
     if (!isListedCompany(company)) continue;
     const key = atlasCompanyKey(company);
     if (entryByKey.has(key)) continue;
 
-    const frMatch = matchFinReport(company);
-    const stockCodes = extractStockCodes(company.stockCode || company.code || frMatch?.id);
-    const displayCode = stockCodes[0] || frMatch?.id || '';
+    const candidate = matchFinReport(company);
+    const reportKey = candidate?.companyId ?? candidate?.id;
+    const frMatch = candidate && !assignedReports.has(reportKey) ? candidate : null;
+    if (frMatch) assignedReports.add(reportKey);
+    const stockCodes = extractStockCodes(company.stockCode || company.code);
+    const reportCode = extractStockCodes(frMatch?.stockCode || frMatch?.id)[0];
+    const displayCode = reportCode || stockCodes[0] || '';
+    const reportCodes = reportCode ? [reportCode, ...(frMatch.stockCodeAliases || [])] : [];
+    const codeConflict =
+      reportCode && stockCodes.length && !stockCodes.some((code) => reportCodes.includes(code));
+    const conflict =
+      codeConflict ||
+      (frMatch?.creditCode && company.creditCode && frMatch.creditCode !== company.creditCode) ||
+      (!frMatch && stockCodes.some((code) => byStock.has(code)));
+    let id = frMatch?.id || displayCode || String(company.creditCode || company.id || key);
+    if (usedIds.has(id) || (!frMatch && byStock.has(id))) id = `roster:${key}`;
+    usedIds.add(id);
     const entry = {
-      id: frMatch?.id || displayCode || String(company.creditCode || company.id || key),
+      id,
+      companyId: frMatch?.companyId ?? null,
       reportId: frMatch?.id || null,
+      identityConflict: Boolean(conflict),
       hasFinReport: Boolean(frMatch),
       stockCode: displayCode,
-      stockCodes,
+      stockCodes: codeConflict ? reportCodes : [...new Set([...stockCodes, ...reportCodes])],
       creditCode: String(company.creditCode || frMatch?.creditCode || '').trim(),
       name: frMatch?.name || company.stockShort || company.name || '',
       full: company.name || frMatch?.full || '',
@@ -799,6 +885,7 @@ export function filterAtlasFinCompanies(
     .trim()
     .toLowerCase();
 
+  const exactCode = securityCode(q);
   const list = (companies || []).filter((c) => {
     if (segmentFilter && !c.l1Set?.has(segmentFilter)) return false;
     if (
@@ -818,11 +905,11 @@ export function filterAtlasFinCompanies(
     }
     if (reportStatus === 'covered' && !c.hasFinReport) return false;
     if (reportStatus === 'missing' && c.hasFinReport) return false;
+    if (exactCode) return c.stockCode === exactCode || c.stockCodes?.includes(exactCode);
     if (q) {
       const hay = [
         c.name,
         c.full,
-        c.id,
         c.stockCode,
         ...(c.stockCodes || []),
         c.creditCode,
@@ -871,4 +958,28 @@ export function filterAtlasFinCompanies(
   });
 
   return list;
+}
+
+export function buildPaginationItems(currentPage, totalPages) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const cur = Math.min(total, Math.max(1, Math.floor(Number(currentPage) || 1)));
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, idx) => idx + 1);
+  }
+  if (cur <= 4) {
+    return [1, 2, 3, 4, 5, 'ellipsis-right', total];
+  }
+  if (cur >= total - 3) {
+    return [1, 'ellipsis-left', total - 4, total - 3, total - 2, total - 1, total];
+  }
+  return [1, 'ellipsis-left', cur - 1, cur, cur + 1, 'ellipsis-right', total];
+}
+
+export function parseTargetPage(raw, totalPages) {
+  const total = Math.max(1, Math.floor(Number(totalPages) || 1));
+  const text = String(raw ?? '').trim();
+  if (!/^\d+$/.test(text)) return null;
+  const parsed = Number.parseInt(text, 10);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(total, Math.max(1, parsed));
 }

@@ -7,6 +7,8 @@ import {
   IS_BACKBONE,
   IS_GROUPS_PARENT,
   IS_STRONG,
+  buildRevenueItems,
+  describeProductDiff,
   fmtNum,
   fmtPct,
   formatHalfYearLabel,
@@ -35,6 +37,10 @@ const YEAR_SLOTS = [
   [1, '2024'],
   [3, '2025'],
 ];
+
+function industrySampleTitle(count) {
+  return count == null ? undefined : `2025 年同链合并口径 · 本科目有效样本 ${count} 户`;
+}
 
 function sumNullable(list) {
   let acc = 0;
@@ -366,7 +372,7 @@ export function SheetBS({ company, schema, industryAvg = null, density }) {
                       <>
                         <th
                           style={{ color: cColor, fontWeight: 600 }}
-                          title={`同链 ${industryAvg.bsSampleCount} 户 2025 合并口径均值`}
+                          title={`同链 ${industryAvg.bsSampleCount} 户有资产负债表，悬停各行查看有效样本数`}
                         >
                           25行业均值
                         </th>
@@ -511,7 +517,10 @@ export function SheetBS({ company, schema, industryAvg = null, density }) {
                             )}
                             {showIndustryAvg && (
                               <>
-                                <td className="cl-num cl-text-sec">
+                                <td
+                                  className="cl-num cl-text-sec"
+                                  title={industrySampleTitle(industryAvg.bsCounts?.[ri])}
+                                >
                                   {isRatio ? fmtPct(bsAvgArr[ri], 2) : fmtNum(bsAvgArr[ri], 2)}
                                 </td>
                                 <td className="cl-col-last">
@@ -791,7 +800,7 @@ export function SheetIS({ company, schema, industryAvg = null, density }) {
                       <>
                         <th
                           style={{ color: cColor, fontWeight: 600 }}
-                          title={`同链 ${industryAvg.isSampleCount} 户 2025 合并口径均值`}
+                          title={`同链 ${industryAvg.isSampleCount} 户有利润表，悬停各行查看有效样本数`}
                         >
                           25行业均值
                         </th>
@@ -904,7 +913,12 @@ export function SheetIS({ company, schema, industryAvg = null, density }) {
                     )}
                     {showIndustryAvg && (
                       <>
-                        <td className="cl-num cl-text-sec">{fmtNum(isAvgArr[ri], 2)}</td>
+                        <td
+                          className="cl-num cl-text-sec"
+                          title={industrySampleTitle(industryAvg.isCounts?.[ri])}
+                        >
+                          {fmtNum(isAvgArr[ri], 2)}
+                        </td>
                         <td className="cl-col-last">
                           <IndustryDiffPill value={arr[3]} average={isAvgArr[ri]} isPP={false} />
                         </td>
@@ -1243,7 +1257,7 @@ export function SheetCF({ company, schema, industryAvg = null, density }) {
                       <>
                         <th
                           style={{ color: cColor, fontWeight: 600 }}
-                          title={`同链 ${industryAvg.cfSampleCount} 户 2025 合并口径均值`}
+                          title={`同链 ${industryAvg.cfSampleCount} 户有现金流量表，悬停各行查看有效样本数`}
                         >
                           25行业均值
                         </th>
@@ -1373,7 +1387,12 @@ export function SheetCF({ company, schema, industryAvg = null, density }) {
                             )}
                             {showIndustryAvg && (
                               <>
-                                <td className="cl-num cl-text-sec">{fmtNum(cfAvgArr[ri], 2)}</td>
+                                <td
+                                  className="cl-num cl-text-sec"
+                                  title={industrySampleTitle(industryAvg.cfCounts?.[ri])}
+                                >
+                                  {fmtNum(cfAvgArr[ri], 2)}
+                                </td>
                                 <td className="cl-col-last">
                                   <IndustryDiffPill
                                     value={arr[3]}
@@ -1407,36 +1426,14 @@ export function SheetRev({ company, density }) {
   const [trendGroup, setTrendGroup] = useState('rev'); // 'rev' | 'gp' | 'cost'
   const [hideEmpty, setHideEmpty] = useState(true);
 
-  const prodItemsRaw = company.revProd || [];
-  const regItems = company.revReg || [];
   const unfilledProd = company.unfilledProd || [];
   const h1RevRows = company.halfYear?.revProd || [];
+  const prodItems = buildRevenueItems(company.revProd || [], h1RevRows);
+  const regItems = buildRevenueItems(company.revReg || []);
   const hasH1Rev = h1RevRows.length > 0;
   const h1Label = formatHalfYearLabel(company.halfYear?.periodCode);
   const h1Short = formatHalfYearShort(company.halfYear?.periodCode);
   const cColor = getChainColorVar(company.chain);
-
-  // Merge optional 2026H1 product rows onto product items by productName
-  const h1ByName = new Map();
-  h1RevRows.forEach((row) => {
-    if (row?.productName) h1ByName.set(row.productName, row);
-  });
-  const seenProdNames = new Set(prodItemsRaw.map((it) => it.l));
-  const prodItems = [
-    ...prodItemsRaw.map((it) => ({ ...it, h1: h1ByName.get(it.l) || null })),
-    ...h1RevRows
-      .filter((r) => r?.productName && !seenProdNames.has(r.productName))
-      .map((r) => ({
-        l: r.productName,
-        r: [null, null, null, null, null],
-        rs: [null, null, null, null, null],
-        c: [null, null, null, null, null],
-        g: [null, null, null, null, null],
-        gm: [null, null, null, null, null],
-        gs: [null, null, null, null, null],
-        h1: r,
-      })),
-  ];
 
   const effectiveDim = dim === 'region' && regItems.length === 0 ? 'product' : dim;
   const items = effectiveDim === 'product' ? prodItems : regItems;
@@ -1525,9 +1522,30 @@ export function SheetRev({ company, density }) {
         [3, '2025年', '25年'],
       ];
 
+  const warnings = new Map();
+  if (effectiveDim === 'product') {
+    for (const [pk, label] of periodSlots) {
+      const period = pk === 'h1' ? company.halfYear.periodCode : label.slice(0, 4);
+      const issues = (company.reconciliation?.productDiffs || [])
+        .filter((item) => item.period === period)
+        .map(describeProductDiff)
+        .filter(Boolean);
+      if (issues.length) warnings.set(pk, `${label} ${issues.join('，')}`);
+    }
+  }
+  const warning = warnings.size > 0 && (
+    <div className="cl-rev-warning" role="alert">
+      <strong>营业收入构成勾稽异常，请核对原表</strong>
+      {Array.from(warnings, ([pk, message]) => (
+        <div key={pk}>{message}</div>
+      ))}
+    </div>
+  );
+
   if (prodItems.length === 0 && regItems.length === 0) {
     return (
       <section className="cl-card-surface cl-table-card" style={{ padding: '32px 24px' }}>
+        {warning}
         <div className="cl-display-title" style={{ fontSize: '15px', fontWeight: 600 }}>
           {company.name} 年报附注未单列可拆分的分产品/业务营业收入与成本金额
         </div>
@@ -1536,9 +1554,9 @@ export function SheetRev({ company, density }) {
             <span className="cl-muted-text" style={{ fontSize: '12px' }}>
               已识别业务分类标签：
             </span>
-            {unfilledProd.map((lbl) => (
+            {unfilledProd.map((lbl, i) => (
               <span
-                key={lbl}
+                key={i}
                 className="cl-inset-well"
                 style={{ fontSize: '11.5px', padding: '3px 10px', borderRadius: '7px' }}
               >
@@ -1590,6 +1608,7 @@ export function SheetRev({ company, density }) {
         )}
       </div>
 
+      {warning}
       {/* HERO: Multi-Period 100% Stacked Migration + Segment Gross Margin */}
       <section className="cl-hero-surface cl-rev-hero">
         <div className="cl-rev-col">
@@ -1607,15 +1626,15 @@ export function SheetRev({ company, density }) {
 
           <div className="cl-rev-bar-stack">
             {periodSlots.map(([pk, pl]) => {
-              const segs = items
-                .map((it, idx) => ({
-                  l: it.l,
-                  s: getMetricVal(it, 'rs', pk),
-                  r: getMetricVal(it, 'r', pk),
-                  col: REV_PALETTE[idx % REV_PALETTE.length],
-                }))
-                .filter((x) => isValidNum(x.s) && x.s > 0.001);
-              const totalR = segs.reduce((acc, x) => acc + (x.r || 0), 0);
+              const parts = items.map((it, idx) => ({
+                id: it.id,
+                label: it.label,
+                s: getMetricVal(it, 'rs', pk),
+                r: getMetricVal(it, 'r', pk),
+                col: REV_PALETTE[idx % REV_PALETTE.length],
+              }));
+              const totalR = sumNullable(parts.map((x) => x.r));
+              const segs = parts.filter((x) => isValidNum(x.s) && x.s > 0);
               return (
                 <div key={String(pk)}>
                   <div className="cl-bar-label-row" style={{ marginBottom: '6px' }}>
@@ -1629,21 +1648,22 @@ export function SheetRev({ company, density }) {
                       {pl}
                     </span>
                     <span className="cl-num cl-muted-text" style={{ fontSize: '11.5px' }}>
-                      {segs.length ? `${fmtNum(totalR, 1)} 亿元` : '当期未按此口径披露'}
+                      {isValidNum(totalR) ? `${fmtNum(totalR, 1)} 亿元` : '当期未按此口径披露'}
+                      {warnings.has(pk) && '（待核）'}
                     </span>
                   </div>
                   {segs.length ? (
                     <div className="cl-rev-100-bar">
                       {segs.map((sg) => (
                         <div
-                          key={sg.l}
+                          key={sg.id}
                           className="cl-rev-100-seg"
                           style={{ width: `${(sg.s * 100).toFixed(2)}%`, background: sg.col }}
-                          title={`${sg.l}：${fmtNum(sg.r, 2)}亿 (${fmtPct(sg.s, 1)})`}
+                          title={`${sg.label}：${fmtNum(sg.r, 2)}亿 (${fmtPct(sg.s, 1)})`}
                         >
                           {sg.s > 0.15 && (
                             <span className="cl-rev-100-txt cl-truncate">
-                              {sg.l.slice(0, 6)} {(sg.s * 100).toFixed(0)}%
+                              {sg.label.slice(0, 6)} {(sg.s * 100).toFixed(0)}%
                             </span>
                           )}
                         </div>
@@ -1672,12 +1692,12 @@ export function SheetRev({ company, density }) {
 
           <div className="cl-rev-legend">
             {items.map((it, idx) => (
-              <span key={it.l} className="cl-rev-legend-item">
+              <span key={it.id} className="cl-rev-legend-item">
                 <span
                   className="cl-dot"
                   style={{ background: REV_PALETTE[idx % REV_PALETTE.length] }}
                 />
-                <span>{it.l}</span>
+                <span>{it.label}</span>
               </span>
             ))}
           </div>
@@ -1744,14 +1764,14 @@ export function SheetRev({ company, density }) {
                 const rev = getMetricVal(it, 'r', effectivePeriod);
                 const col = REV_PALETTE[items.indexOf(it) % REV_PALETTE.length];
                 return (
-                  <div key={it.l}>
+                  <div key={it.id}>
                     <div className="cl-bar-label-row" style={{ marginBottom: '6px' }}>
                       <span
                         className="cl-truncate"
                         style={{ fontWeight: 500, maxWidth: '48%' }}
-                        title={it.l}
+                        title={it.label}
                       >
-                        {it.l}
+                        {it.label}
                       </span>
                       <span className="cl-num cl-muted-text" style={{ fontSize: '11.5px' }}>
                         {fmtNum(rev, 1)}亿 · 毛利率{' '}
@@ -1894,12 +1914,12 @@ export function SheetRev({ company, density }) {
                       const isOldOnly =
                         (isValidNum(it.r?.[0]) || isValidNum(it.r?.[1])) && !isValidNum(it.r?.[3]);
                       return (
-                        <tr key={it.l} className="cl-row-hover">
+                        <tr key={it.id} className="cl-row-hover">
                           <td
                             className="cl-col-first is-left cl-sticky-col"
                             style={{ fontWeight: 500 }}
                           >
-                            <span>{it.l}</span>
+                            <span>{it.label}</span>
                             {isNew25 && (
                               <span className="cl-pill-neutral cl-caliber-badge">25新口径</span>
                             )}
@@ -1943,7 +1963,9 @@ export function SheetRev({ company, density }) {
                       );
                     })}
                     <tr className="cl-row-key-strong" style={{ fontWeight: 600 }}>
-                      <td className="cl-col-first is-left cl-sticky-col">合计</td>
+                      <td className="cl-col-first is-left cl-sticky-col">
+                        {warnings.has(effectivePeriod) ? '分项合计（待核）' : '合计'}
+                      </td>
                       <td className="cl-num">{fmtNum(snapRevSum, 2)}</td>
                       <td>
                         <span className="cl-empty-dash">—</span>
@@ -2017,12 +2039,12 @@ export function SheetRev({ company, density }) {
                   const f1 = (v) => (trendCfg.isPct1 ? fmtPct(v, 1) : fmtNum(v, 2));
                   const f2 = (v) => (trendCfg.isPct2 ? fmtPct(v, 1) : fmtNum(v, 2));
                   return (
-                    <tr key={it.l} className="cl-row-hover">
+                    <tr key={it.id} className="cl-row-hover">
                       <td
                         className="cl-col-first is-left cl-sticky-col"
                         style={{ fontWeight: 500 }}
                       >
-                        {it.l}
+                        {it.label}
                       </td>
                       <td className="cl-num cl-muted-text">{f1(a1[0])}</td>
                       <td className="cl-num cl-text-sec">{f1(a1[1])}</td>

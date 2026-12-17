@@ -364,7 +364,7 @@ def main() -> None:
             raw_bytes=None,
             store_blob=False,
             operator="public_em_import",
-            replace_memberships=True,
+            replace_memberships=False,
         )
         return code, str(item.get("name") or "")
 

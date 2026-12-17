@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from finreport_store import FinReportStore, PLANNED_CHAINS, normalize_chain_code
+from finreport_store import FinReportStore, PLANNED_CHAINS, normalize_chain_code, security_code
 
 AGENT_DIR = Path(__file__).resolve().parent
 PROJECT_DIR = AGENT_DIR.parent
@@ -128,12 +128,15 @@ def _is_listed_company(comp: dict[str, Any]) -> bool:
     return False
 
 
-def _extract_stock_code(comp: dict[str, Any]) -> str:
+def catalog_stock_codes(comp: dict[str, Any]) -> list[str]:
     raw = _clean_str(comp.get("stockCode")) or _clean_str(comp.get("code"))
-    if not raw:
-        return ""
-    m = re.search(r"(\d{6})", raw)
-    return m.group(1) if m else ""
+    codes = [security_code(v) for v in re.split(r"[;；,，/\s]+", raw)]
+    # A+H 名单保留两个证券代码，主代码延续已有的六位优先口径。
+    return sorted(dict.fromkeys(c for c in codes if c), key=len, reverse=True)
+
+
+def _extract_stock_code(comp: dict[str, Any]) -> str:
+    return next(iter(catalog_stock_codes(comp)), "")
 
 
 def _build_chain_entry_from_chain_json(spec: dict[str, Any], path: Path) -> dict[str, Any]:
@@ -304,7 +307,8 @@ def _index_chain_companies(
         full_name = _clean_str(comp.get("fullName") or comp.get("name"))
         if not full_name:
             continue
-        sc = _extract_stock_code(comp)
+        codes = catalog_stock_codes(comp)
+        sc = codes[0] if codes else ""
         cc = _clean_str(comp.get("creditCode"))
         l1 = _first_str(comp.get("level1")) or _clean_str(comp.get("chain"))
         l2 = _first_str(comp.get("level2")) or _clean_str(comp.get("sector"))
@@ -332,8 +336,8 @@ def _index_chain_companies(
             "region": _extract_region(comp),
             "board": board,
         }
-        if sc and sc not in by_stock:
-            by_stock[sc] = rec
+        for stock in codes:
+            by_stock.setdefault(stock, rec)
         if cc and cc not in by_credit:
             by_credit[cc] = rec
         norm_full = normalize_company_name(full_name)
@@ -435,7 +439,7 @@ def resolve_company_homepage_memberships(
       "meta": {"credit_code", "full_name", "region", "board", "aliases", "tier"}
     }
     """
-    sc = _clean_str(stock_code).split(".")[0]
+    sc = security_code(stock_code)
     cc = _clean_str(credit_code)
     norm_full = normalize_company_name(full_name)
     norm_short = normalize_company_name(short_name)
@@ -448,6 +452,11 @@ def resolve_company_homepage_memberships(
         hit = None
         if sc and sc in entry["by_stock"]:
             hit = entry["by_stock"][sc]
+        if hit and (
+            (cc and hit.get("credit_code") and hit["credit_code"] != cc)
+            or (norm_full and normalize_company_name(hit["full_name"]) != norm_full)
+        ):
+            hit = None
         if hit is None and cc and cc in entry["by_credit"]:
             hit = entry["by_credit"][cc]
         if hit is None and norm_full and norm_full in entry["by_name"]:

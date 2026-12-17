@@ -1,10 +1,10 @@
 """产业链财报整包 ZIP 异步批量替换引擎（纯标准库 + openpyxl）。
 
 设计原则：
-1. 严格绑定当前选中的产业链（chain_code），绝不触碰其他产业链的归属与数据；
+1. 名册按产业链隔离，财报按企业共享，已有数据发生变化时先复核；
 2. 不落盘 Excel 原件 BLOB（store_blob=False），保持 finreport.db 轻量；
 3. 两阶段提交：先全量解析压缩包内所有标准五页基础分析表并实时汇报进度，
-   确认至少有 1 份有效财报后，再以单事务原子替换目标产业链数据；
+   有效报表全部解析成功后，在事务中核对变更并替换目标产业链数据；
    若压缩包无效或无有效财报，直接报错且保持原数据丝毫不变。
 """
 
@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import re
 import tempfile
 import threading
 import uuid
@@ -28,14 +27,16 @@ from finreport_atlas_sync import (
     normalize_company_name,
 )
 from finreport_parser import NotFinReportWorkbookError, parse_basic_workbook
-from finreport_store import FinReportStore, normalize_chain_code, utc_now
 from compat import safe_unlink
+from finreport_review import ReviewRequired, ReviewConflict
+from finreport_store import FinReportStore, normalize_chain_code, security_code, utc_now, zip_stock_code
 
 CHAIN_SPECS_BY_CODE: dict[str, dict[str, Any]] = {
     spec["chain_code"]: spec for spec in CHAIN_SOURCE_SPECS
 }
 MAX_REPORTED_ITEMS = 60
 MAX_RETAINED_JOBS = 30
+REVIEW_SECONDS = 15 * 60
 # ZIP 安全防护阈值（防压缩炸弹与异常大包拖垮内存）
 MAX_ZIP_UPLOAD_BYTES = 256 * 1024 * 1024
 MAX_ZIP_XLSX_FILES = 2000
@@ -164,6 +165,8 @@ def _infer_exchange(stock_code: str, stock_symbol: str) -> str:
     if sym.endswith(".HK"):
         return "港交所"
     sc = str(stock_code or "").strip()
+    if len(sc) == 5 and sc.isdigit():
+        return "港交所"
     if sc.startswith(("60", "68")):
         return "上交所"
     if sc.startswith(("00", "30")):
@@ -191,13 +194,14 @@ def _build_company_item(
     full_name = title_name or short_hint or Path(base_name).stem
     short_name = short_hint or title_name or full_name
 
-    # 如果简称提示比全称还长或完全相同，保持合理简称
-    if short_name == full_name and len(full_name) > 12 and short_hint and len(short_hint) < len(full_name):
-        short_name = short_hint
-
     matched = _match_in_chain_catalog(
         catalog, stock_code=stock_code, full_name=full_name, short_name=short_name
     )
+    # 目录可提供环节与信用代码，但不能把其他企业的资料按简称或错误证券代码并过来。
+    if matched and title_name:
+        title_key = normalize_company_name(title_name)
+        if normalize_company_name(matched["full_name"]) != title_key:
+            matched = catalog["by_name"].get(title_key)
 
     credit_code = None
     region = ""
@@ -225,12 +229,14 @@ def _build_company_item(
             if shorter and len(shorter) < len(short_name):
                 short_name = shorter
 
-    # 兜底清理股票代码格式
-    if stock_code and not re.fullmatch(r"\d{5,6}", stock_code):
-        m = re.search(r"(\d{6})", stock_code)
-        stock_code = m.group(1) if m else ""
+    if stock_code and not security_code(stock_code):
+        raise ValueError("无法识别财报证券代码，请核对文件。")
+    stock_code = security_code(stock_code)
 
-    dedup_key = f"sc:{stock_code}" if stock_code else f"nm:{normalize_company_name(full_name)}"
+    exchange = _infer_exchange(stock_code, stock_symbol or "")
+    if exchange == "港交所" and not board:
+        board = "港股"
+    dedup_key = f"sc:{zip_stock_code(stock_code)}" if stock_code else f"nm:{normalize_company_name(full_name)}"
     item = {
         "parsed": parsed,
         "fileName": base_name,
@@ -240,7 +246,7 @@ def _build_company_item(
             "credit_code": credit_code,
             "stock_code": stock_code or None,
             "stock_symbol": stock_symbol,
-            "exchange": _infer_exchange(stock_code, stock_symbol or ""),
+            "exchange": exchange,
             "board": board,
             "is_listed": bool(stock_code),
             "region": region,
@@ -264,18 +270,88 @@ class FinReportZipImportManager:
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
         self._active_by_chain: dict[str, str] = {}
+        # 每链至多一个待审批次，仅保留解析结果，原 ZIP 在解析结束后即删除。
+        self._pending: dict[str, tuple[dict, threading.Timer]] = {}
+
+    def pending_job_id(self, chain):
+        with self._lock:
+            active = self._active_by_chain.get(chain)
+            if active and self._jobs[active]["status"] == "running":
+                return active
+            return next((key for key in self._pending if self._jobs[key]["chainCode"] == chain), None)
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
         with self._lock:
             job = self._jobs.get(str(job_id))
             if not job:
                 return None
-            return {
-                **job,
-                "skippedFiles": list(job["skippedFiles"]),
-                "errors": list(job["errors"]),
-                "result": dict(job["result"]) if job.get("result") else None,
-            }
+            return self._snapshot_locked(job_id)
+
+    def _discard_locked(self, job_id, reason):
+        _, timer = self._pending.pop(job_id)
+        timer.cancel()
+        self._jobs[job_id].update(status="cancelled", phase="cancelled", error=reason,
+                                  review=None, currentFile="", finishedAt=utc_now())
+
+    def _expire(self, job_id):
+        with self._lock:
+            if job_id in self._pending:
+                self._discard_locked(job_id, "复核已过期，未写入数据。请重新上传。")
+
+    def decide_review(
+        self, job_id, chain, token, action, allow_removals=False, *, allow_company_removals=False
+    ):
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if (job_id not in self._pending or job["chainCode"] != chain or
+                    job["review"]["token"] != token):
+                raise ReviewConflict("待复核批次已失效或与当前产业链不符，请重新上传。")
+            if action == "cancel":
+                self._discard_locked(job_id, "已取消，未写入数据。")
+                return self._snapshot_locked(job_id)
+            if action != "confirm":
+                raise ValueError("请选择确认或取消。")
+            if job["review"]["counts"]["removed"] and not allow_removals:
+                raise ValueError("请单独确认移除新分类中不再列示的分项。")
+            if job["review"]["companyRemovals"] and allow_company_removals is not True:
+                raise ValueError("请单独确认移除名单中的企业及其历史财报处理方式。")
+            if chain in self._active_by_chain:
+                raise ReviewConflict("当前产业链正在导入，请稍后重试。")
+            args, timer = self._pending.pop(job_id)
+            timer.cancel()
+            self._active_by_chain[chain] = job_id
+            job.update(status="running", phase="saving", review=None, currentFile="正在校验版本并写入…")
+            snapshot = self._snapshot_locked(job_id)
+        args.update(
+            review_token=token,
+            allow_product_removals=allow_removals,
+            allow_company_removals=allow_company_removals,
+        )
+        threading.Thread(target=self._commit, args=(job_id, args), daemon=True).start()
+        return snapshot
+
+    def _commit(self, job_id, args):
+        chain = args["chain_code"]
+        store = args.pop("store")
+        try:
+            result = store.replace_chain_workbooks(**args)
+            outcome = dict(status="done", phase="done", succeeded=result["companyCount"],
+                           currentFile="", result=result, finishedAt=utc_now())
+        except ReviewRequired as pending:
+            timer = threading.Timer(REVIEW_SECONDS, self._expire, args=(job_id,))
+            timer.daemon = True
+            with self._lock:
+                self._pending[job_id] = (dict(args, store=store), timer)
+                self._active_by_chain.pop(chain, None)
+                self._jobs[job_id].update(status="review", phase="review", review=pending.review,
+                                          currentFile="待复核，尚未写入")
+                timer.start()
+            return
+        except Exception as exc:
+            outcome = dict(status="error", phase="error", error=f"未写入：{exc}", currentFile="", finishedAt=utc_now())
+        with self._lock:
+            self._jobs[job_id].update(outcome)
+            self._active_by_chain.pop(chain, None)
 
     def start_zip_replace_from_file(
         self,
@@ -314,6 +390,9 @@ class FinReportZipImportManager:
                 safe_unlink(tmp_file)
                 raise RuntimeError(f"{spec['short_name']}产业链已有导入任务正在执行，请稍候完成后再试")
 
+            for old_id in list(self._pending):
+                if self._jobs[old_id]["chainCode"] == chain_code:
+                    self._discard_locked(old_id, "同一产业链已有新的上传任务，旧预览已失效。")
             job: dict[str, Any] = {
                 "jobId": job_id,
                 "chainCode": chain_code,
@@ -321,7 +400,7 @@ class FinReportZipImportManager:
                 "shortName": spec["short_name"],
                 "fileName": zip_name or f"{spec['short_name']}财报.zip",
                 "fileSize": int(zip_size),
-                "status": "running",  # running | done | error
+                "status": "running",  # running | review | done | cancelled | error
                 "phase": "scanning",  # scanning | parsing | saving | done | error
                 "total": 0,
                 "processed": 0,
@@ -415,7 +494,7 @@ class FinReportZipImportManager:
         finished = [
             (j.get("finishedAt") or j.get("startedAt") or "", jid)
             for jid, j in self._jobs.items()
-            if j.get("status") != "running"
+            if j.get("status") in ("done", "error", "cancelled")
         ]
         finished.sort()
         while len(self._jobs) > MAX_RETAINED_JOBS and finished:
@@ -498,7 +577,7 @@ class FinReportZipImportManager:
                                     "file": base_name,
                                     "error": (
                                         f"单文件解压体积过大（{info.file_size // (1024 * 1024)} MB，"
-                                        f"上限 {MAX_SINGLE_XLSX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB），已跳过"
+                                        f"上限 {MAX_SINGLE_XLSX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB），整包未写入"
                                     ),
                                 }
                             )
@@ -535,9 +614,10 @@ class FinReportZipImportManager:
                         raw = zf.read(info)
                         if len(raw) > MAX_SINGLE_XLSX_UNCOMPRESSED_BYTES:
                             raise ValueError("解压后的实际文件体积超过单文件安全上限")
-                        parsed = parse_basic_workbook(raw, file_name=display_name)
-                        if not parsed.get("bs") and not parsed.get("is") and not parsed.get("cf"):
-                            raise NotFinReportWorkbookError("三大基础报表无有效数值")
+                        parsed = parse_basic_workbook(raw, file_name=display_name, zip_member=True)
+                        if not any(v is not None for sheet in ("bs", "is", "cf")
+                                   for row in parsed[sheet].values() for v in row.values()):
+                            raise ValueError("三张主表没有有效数据")
                         dedup_key, item = _build_company_item(
                             parsed,
                             display_name=display_name,
@@ -545,6 +625,8 @@ class FinReportZipImportManager:
                             catalog=catalog,
                             zip_name=zip_name,
                         )
+                        if dedup_key in parsed_by_key:
+                            raise ValueError(f"同一企业存在重复工作簿：{parsed_by_key[dedup_key]['fileName']}")
                         parsed_by_key[dedup_key] = item
                     except NotFinReportWorkbookError:
                         skipped += 1
@@ -553,7 +635,10 @@ class FinReportZipImportManager:
                     except Exception as exc:  # noqa: BLE001
                         failed += 1
                         if len(errors) < MAX_REPORTED_ITEMS:
-                            errors.append({"file": base_name, "error": str(exc)})
+                            message = str(exc)
+                            if isinstance(exc, zipfile.BadZipFile):
+                                message = "无法读取 Excel，请检查文件是否损坏，格式是否为 .xlsx。"
+                            errors.append({"file": base_name, "error": message})
 
                     self._update(
                         job_id,
@@ -566,12 +651,13 @@ class FinReportZipImportManager:
                     )
 
             items = list(parsed_by_key.values())
-            if not items:
+            if not items or failed:
                 self._update(
                     job_id,
                     status="error",
                     phase="error",
-                    error="压缩包中未解析到任何标准五页基础财报分析表，原数据未变动。",
+                    error=(f"有 {failed} 份工作簿解析失败，整包未写入，请修复后重试。" if failed else
+                           "压缩包中未解析到任何标准五页基础财报分析表，原数据未变动。"),
                     currentFile="",
                     finishedAt=utc_now(),
                 )
@@ -583,52 +669,12 @@ class FinReportZipImportManager:
                 currentFile=f"正在整链替换写入 {len(items)} 家企业财报并执行勾稽校验…",
             )
 
-            # 如目标链骨架在 finreport.db 中尚未初始化，顺带用当前链目录补齐
-            if catalog and not any(ch["code"] == chain_code for ch in finreport_store.stats()["chains"]):
-                finreport_store.upsert_chain(
-                    chain_code,
-                    atlas_group_id=spec["atlas_group_id"],
-                    name=spec["name"],
-                    short_name=spec["short_name"],
-                    en_label=spec["en_label"],
-                    tagline=spec["tagline"],
-                    color_token=spec["color_token"],
-                    status="active",
-                    pool_total=catalog.get("pool_total", 0),
-                    listed_target=catalog.get("listed_target", 0),
-                    sort_order=spec["sort_order"],
-                )
-                if catalog.get("levels"):
-                    finreport_store.replace_chain_skeleton(chain_code, catalog["levels"])
-
-            res = finreport_store.replace_chain_workbooks(
-                chain_code,
-                items,
-                chain_meta={
-                    "atlas_group_id": spec["atlas_group_id"],
-                    "name": spec["name"],
-                    "short_name": spec["short_name"],
-                    "en_label": spec["en_label"],
-                    "tagline": spec["tagline"],
-                    "color_token": spec["color_token"],
-                    "sort_order": spec["sort_order"],
-                },
-                zip_file_name=zip_name,
-                zip_file_size=zip_size,
-                zip_file_sha256=zip_sha,
-                skipped_count=skipped,
-                failed_count=failed,
-                operator="admin_zip_replace",
-            )
-            self._update(
-                job_id,
-                status="done",
-                phase="done",
-                succeeded=res["companyCount"],
-                currentFile="",
-                result=res,
-                finishedAt=utc_now(),
-            )
+            self._commit(job_id, dict(
+                store=finreport_store, chain_code=chain_code, items=items,
+                chain_meta={**spec, **{key: (catalog or {}).get(key) for key in ("pool_total", "listed_target", "levels")}},
+                zip_file_name=zip_name, zip_file_size=zip_size, zip_file_sha256=zip_sha,
+                skipped_count=skipped, failed_count=failed, operator="admin_zip_replace",
+            ))
         except Exception as exc:  # noqa: BLE001
             self._update(
                 job_id,
@@ -641,5 +687,6 @@ class FinReportZipImportManager:
         finally:
             safe_unlink(tmp_path)
             with self._lock:
-                if self._active_by_chain.get(chain_code) == job_id:
+                if (self._active_by_chain.get(chain_code) == job_id and
+                        self._jobs.get(job_id, {}).get("status") != "running"):
                     self._active_by_chain.pop(chain_code, None)

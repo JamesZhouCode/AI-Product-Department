@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import tempfile
 import threading
 import time
@@ -35,6 +36,24 @@ def _wait_job(manager: FinReportZipImportManager, job_id: str, timeout: float = 
     raise TimeoutError(f"job {job_id} timed out")
 
 
+def _statement(title, *, income_title=None):
+    """复现全量包中只在文件名带代码的表头，也可模拟不同页误拼。"""
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.remove(book.active)
+    for name, field in (("资产负债表", "总资产"), ("利润表", "营业收入"), ("现金流量表", "经营活动现金净流量")):
+        sheet = book.create_sheet("基础报表-" + name)
+        issuer = (income_title or title) if name == "利润表" else title
+        sheet["A1"] = f"{issuer}｜{name}主要指标（单位：亿元）"
+        sheet["B3"], sheet["B4"] = "合并报表", "2025年"
+        sheet["A5"], sheet["B5"] = field, 88
+    data = io.BytesIO()
+    book.save(data)
+    book.close()
+    return data.getvalue()
+
+
 class FinReportZipBatchReplaceTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -44,6 +63,155 @@ class FinReportZipBatchReplaceTest(unittest.TestCase):
     def tearDown(self):
         self.store.close()
         self.tmp.cleanup()
+
+    def _upload(self, chain, files, *, atlas=None):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as archive:
+            for path, raw in files.items():
+                archive.writestr(path, raw)
+        start = self.manager.start_zip_replace(
+            chain, data.getvalue(), zip_name="reports.zip", finreport_store=self.store, atlas_store=atlas
+        )
+        return _wait_job(self.manager, start["jobId"])
+
+    def test_zip_hk_keeps_leading_zeros_and_repairs_existing_missing_code(self):
+        full = "爱芯元智半导体股份有限公司"
+        cid = self.store.upsert_company(full_name=full, short_name="爱芯元智", is_listed=False)
+        files = {
+            f"202612/001_{full}_00600/{full}_00600_2023-2025+2026H1_基础分析表.xlsx": _statement(full),
+            "第二家.xlsx": _statement("测试乙股份有限公司（00788.HK）"),
+            "测试丙_00005.HK_基础分析表.xlsx": _statement("测试丙股份有限公司"),
+            "测试丁_000001.SZ_基础分析表.xlsx": _statement("测试丁股份有限公司"),
+        }
+        for chain in ("ic", "ic", "storage"):
+            job = self._upload(chain, files)
+            self.assertEqual(job["status"], "done", job)
+            companies = self.store.read_catalog(chain_code=chain)["companies"]
+            self.assertEqual({r["id"] for r in companies}, {"00600", "00788", "00005", "000001"})
+            self.assertEqual(self.store.resolve_company_id("00600"), cid)
+            self.assertEqual(self.store.read_company_detail("00600")["board"], "港股")
+        rows = self.store._conn().execute(
+            "SELECT stock_code,exchange,is_listed,full_name FROM fr_company ORDER BY stock_code"
+        ).fetchall()
+        self.assertEqual([tuple(r) for r in rows], [
+            ("000001", "深交所", 1, "测试丁股份有限公司"),
+            ("00005", "港交所", 1, "测试丙股份有限公司"),
+            ("00600", "港交所", 1, full),
+            ("00788", "港交所", 1, "测试乙股份有限公司"),
+        ])
+
+    def test_zip_legacy_code_is_stable_across_chains(self):
+        full = "上海华岭集成电路技术股份有限公司"
+        raw = _statement(full)
+        for chain, code in (("ic", "430139"), ("compute", "920139"), ("ic", "430139")):
+            job = self._upload(chain, {f"{full}_{code}_2023-2025+2026H1_基础分析表.xlsx": raw})
+            self.assertEqual(job["status"], "done", job)
+            rows = self.store._conn().execute("SELECT full_name,stock_code FROM fr_company").fetchall()
+            self.assertEqual([tuple(r) for r in rows], [(full, "920139")])
+        for chain in ("ic", "compute"):
+            self.assertEqual(self.store.read_catalog(chain_code=chain)["companies"][0]["id"], "920139")
+
+    def test_zip_filename_underscores_do_not_truncate_the_legal_name(self):
+        full = "示例微电子（上海）股份有限公司"
+        variants = [
+            ("示例微电子_上海_股份有限公司", "示例微电子(上海)股份有限公司"),
+            (full, full),
+        ]
+        for prefix, title in variants:
+            job = self._upload("ic", {f"{prefix}_688521_基础分析表.xlsx": _statement(title)})
+            self.assertEqual(job["status"], "done", job)
+            detail = self.store.read_company_detail("688521")
+            self.assertEqual((detail["full"], detail["name"]), (full, full))
+            self.store.clear_chain_finreports("ic")
+
+    def test_zip_disagreement_between_issuers_rejects_entire_batch(self):
+        good = {"甲_600517.xlsx": _statement("甲股份有限公司（600517.SH）")}
+        self.assertEqual(self._upload("ic", good)["status"], "done")
+        for filename, raw in [
+            ("乙_688008.xlsx", _statement("乙股份有限公司（688009.SH）")),
+            ("乙_00600.xlsx", _statement("乙股份有限公司（00788.HK）")),
+            ("乙_00600.SH.xlsx", _statement("乙股份有限公司")),
+            ("乙_688008.SZ.xlsx", _statement("乙股份有限公司（688008.SH）")),
+            ("乙_688008.xlsx", _statement("乙股份有限公司", income_title="丙股份有限公司")),
+            ("乙股份有限公司_688008_基础分析表.xlsx", _statement("丙股份有限公司")),
+        ]:
+            with self.subTest(filename=filename):
+                job = self._upload("ic", {**good, filename: raw})
+                self.assertEqual(job["status"], "error", job)
+                self.assertEqual(job["errors"][0]["file"], filename)
+                self.assertEqual(self.store.read_chain_admin_summary("ic")["companyCount"], 1)
+                self.assertEqual(self.store._conn().execute("SELECT count(*) FROM fr_import_batch").fetchone()[0], 1)
+
+    def test_zip_two_codes_for_one_company_cannot_replace_each_other_in_one_package(self):
+        full = "上海华岭集成电路技术股份有限公司"
+        raw = _statement(full)
+        files = {f"{full}_{code}_基础分析表.xlsx": raw for code in ("430139", "920139")}
+        job = self._upload("ic", files)
+        self.assertEqual(job["status"], "error", job)
+        self.assertIn("同一企业", job["error"] + str(job["errors"]))
+        self.assertEqual(self.store._conn().execute("SELECT count(*) FROM fr_company").fetchone()[0], 0)
+
+    def test_zip_catalog_shared_code_must_not_reassign_a_credit_code(self):
+        full = "示例材料股份有限公司"
+        directory = [
+            {"fullName": "示例材料有限公司", "stockCode": "688707", "creditCode": "credit-A"},
+            {"fullName": full, "stockCode": "688707", "creditCode": "credit-B"},
+        ]
+
+        class Catalog:
+            def read_merged(self, group, *, trim):
+                return {"data": {"companies": directory}}
+
+        self.store.upsert_company(stock_code="688707", full_name=full, short_name="示例", credit_code="credit-A")
+        files = {"正常_600517.xlsx": _statement("正常股份有限公司"), f"{full}_688707.xlsx": _statement(full)}
+        for _ in range(2):
+            job = self._upload("storage", files, atlas=Catalog())
+            self.assertEqual(job["status"], "error", job)
+            self.assertIn("信用代码冲突", job["error"])
+            self.assertIsNone(self.store.resolve_company_id("600517"))
+            self.assertIsNone(self.store.resolve_company_id("credit-B"))
+            self.assertEqual(self.store._conn().execute("SELECT count(*) FROM fr_import_batch").fetchone()[0], 0)
+            directory.reverse()
+
+    def test_non_report_summaries_are_skipped_but_incomplete_company_reports_block_the_batch(self):
+        import openpyxl
+
+        def book(tabs):
+            wb = openpyxl.Workbook()
+            wb.remove(wb.active)
+            for name in tabs:
+                sheet = wb.create_sheet(name)
+                sheet["A1"] = "测试企业（600517.SH）"
+                sheet["B3"], sheet["B4"] = "合并报表", "2025年"
+                sheet["A5"], sheet["B5"] = "营业收入", 88
+            data = io.BytesIO()
+            wb.save(data)
+            wb.close()
+            return data.getvalue()
+
+        normal = book(["基础报表-资产负债表", "基础报表-利润表", "基础报表-现金流量表"])
+        for name, tabs, expected in [
+            ("产业链批量质检总表.xlsx", ["验收总览", "全量质检总表"], "done"),
+            ("财务总览.xlsx", ["财务摘要", "企业财务总览"], "done"),
+            ("基础分析表汇总.xlsx", ["企业清单"], "done"),
+            ("企业_688008_基础分析表.xlsx", ["Sheet1"], "error"),
+            ("乙公司_年报.xlsx", ["Sheet1"], "error"),
+            ("report.xlsx", ["资产负债表", "利润表", "现金流量表"], "error"),
+        ]:
+            with self.subTest(name=name):
+                output = io.BytesIO()
+                with zipfile.ZipFile(output, "w") as z:
+                    z.writestr("正常.xlsx", normal)
+                    z.writestr(name, book(tabs))
+                job = self.manager.start_zip_replace("ic", output.getvalue(), zip_name="test.zip",
+                                                     finreport_store=self.store)
+                job = _wait_job(self.manager, job["jobId"])
+                self.assertEqual(job["status"], expected, job)
+                if expected == "done":
+                    self.assertEqual(job["skippedFiles"], [name])
+                else:
+                    self.assertEqual(job["failed"], 1)
+                    self.assertEqual(job["errors"][0]["file"], name)
 
     def test_zip_replace_strictly_isolates_chains_and_protects_cross_chain_companies(self):
         if not (STORAGE_ZIP.exists() and COMPUTE_ZIP.exists()):
@@ -146,6 +314,14 @@ class FinReportZipBatchReplaceTest(unittest.TestCase):
                 finreport_store=self.store,
             )["jobId"],
         )
+        self.assertEqual(st_job2["status"], "review")
+        self.assertEqual(st_job2["review"]["companyRemovals"][0]["remainingChains"], ["compute"])
+        self.assertEqual(
+            {c["id"] for c in self.store.read_catalog(chain_code="储能")["companies"]}, st_ids
+        )
+        self.manager.decide_review(st_job2["jobId"], "storage", st_job2["review"]["token"],
+                                   "confirm", allow_company_removals=True)
+        st_job2 = _wait_job(self.manager, st_job2["jobId"])
         self.assertEqual(st_job2["status"], "done")
         self.assertEqual(
             {c["id"] for c in self.store.read_catalog(chain_code="储能")["companies"]},
