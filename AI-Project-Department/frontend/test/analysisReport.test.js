@@ -163,7 +163,7 @@ test('导出报告可选携带 AI 深度分析结论，并明确标注非原报�
   assert.ok(md.indexOf('## 附录二') > md.indexOf('## 附表3'), '附录二应位于原报告结构之后');
 });
 
-test('页面接线：三视图切换 + 报告阅读器 + 导出原件 PDF', () => {
+test('页面接线：报告篇视图切换 + 报告阅读器 + 导出原件 PDF', () => {
   const page = read('src/features/analysis/AnalysisPage.jsx');
   assert.ok(
     page.includes("import { useIndustryReport } from './useIndustryReport'"),
@@ -171,17 +171,14 @@ test('页面接线：三视图切换 + 报告阅读器 + 导出原件 PDF', () =
   );
   assert.ok(page.includes("import ReportReader from './ReportReader'"), '未接入报告阅读器');
   assert.ok(page.includes('REPORT_VIEWS'), '缺少视图定义');
-  assert.ok(/onClick=\{handleRefresh\}/.test(page), '刷新分析未绑定 handleRefresh');
-  assert.ok(/onClick=\{runAiAnalysis\}/.test(page), 'AI 深度分析未绑定 runAiAnalysis');
+  assert.ok(!page.includes('环节深度分析'), '页面不应再提供环节深度分析视图');
+  assert.ok(!page.includes('useAnalysisData'), '页面不应再加载环节分析演示数据');
+  assert.ok(page.includes('industryReportPdfUrl'), '导出报告未改为下载导入的报告原件 PDF');
+  assert.ok(page.includes('{ download: true }'), '导出报告未以附件方式下载原件 PDF');
   assert.ok(
-    page.includes('industryReportPdfUrl'),
-    '导出报告未改为下载导入的报告原件 PDF',
+    !page.includes('buildStructuredReportMarkdown(report'),
+    '导出不应再生成结构化 Markdown',
   );
-  assert.ok(
-    page.includes('{ download: true }'),
-    '导出报告未以附件方式下载原件 PDF',
-  );
-  assert.ok(!page.includes('buildStructuredReportMarkdown(report'), '导出不应再生成结构化 Markdown');
   assert.ok(page.includes('ana-view-card'), '缺少视图切换卡片');
   const reader = read('src/features/analysis/ReportReader.jsx');
   assert.ok(reader.includes('rp-table'), '阅读器缺少表格样式类');

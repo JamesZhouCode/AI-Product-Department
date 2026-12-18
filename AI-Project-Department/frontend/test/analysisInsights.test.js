@@ -78,25 +78,12 @@ test('运行 AI 分析后，导出报告新增「AI 深度分析结论」章节�
   }
 });
 
-test('「刷新分析」与「AI 深度分析」绑定到不同处理函数', () => {
+test('行研报告页已去除环节深度分析与 AI / 刷新分析入口', () => {
   const source = read('AnalysisPage.jsx');
-  assert.ok(/onClick=\{handleRefresh\}/.test(source), '刷新分析未绑定 handleRefresh');
-  assert.ok(/onClick=\{runAiAnalysis\}/.test(source), 'AI 深度分析未绑定 runAiAnalysis');
-  assert.ok(
-    source.includes("import { AI_INSIGHT_STEPS, buildAiInsights } from './analysisInsights'"),
-    '页面未引用洞察模块',
-  );
-});
-
-test('「刷新分析」只重载数据层，不生成 AI 洞察', () => {
-  const source = read('AnalysisPage.jsx');
-  const start = source.indexOf('const handleRefresh = useCallback');
-  assert.ok(start > -1, '未找到 handleRefresh');
-  const end = source.indexOf('// 正文滚动时目录自动高亮');
-  const body = source.slice(start, end);
-  assert.ok(body.includes('await refresh()'), 'handleRefresh 未调用数据层 refresh');
-  assert.ok(!body.includes('buildAiInsights'), 'handleRefresh 不应生成 AI 洞察');
-  assert.ok(!body.includes('setAiResults'), 'handleRefresh 不应写入 AI 产出');
+  assert.ok(!source.includes('环节深度分析'), '页面不应再出现环节深度分析');
+  assert.ok(!source.includes('runAiAnalysis'), '页面不应再提供 AI 深度分析入口');
+  assert.ok(!source.includes('handleRefresh'), '页面不应再提供刷新分析入口');
+  assert.ok(!source.includes('useAnalysisData'), '页面不应再加载环节分析演示数据');
 });
 
 test('数据层 refresh 会绕过缓存重新拉取（cache-bust）', () => {

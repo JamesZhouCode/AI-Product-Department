@@ -198,8 +198,8 @@ test('分析数据切到算力口径：4 个一级环节 / 19 个二级环节', 
     '分析页不应按行业白名单拦截行研报告展示（集成电路导入报告后需正常显示）',
   );
   assert.ok(
-    pageSource.includes('hasAnalysisData(industry)'),
-    '环节分析视图应按产业链数据可用性裁剪',
+    !pageSource.includes('useAnalysisData') && !pageSource.includes('环节深度分析'),
+    '行研报告页已去除环节深度分析，不再加载环节分析演示数据',
   );
   const dataSource = readText('src/features/analysis/useAnalysisData.js');
   assert.ok(
@@ -325,7 +325,10 @@ test('算力示例政策成套提供，覆盖国家 / 省 / 地市 / 园区四�
 
 test('页面源码：分析 / 行业 / 政策都已按产业链切换数据源', () => {
   const analysisPage = readText('src/features/analysis/AnalysisPage.jsx');
-  assert.ok(analysisPage.includes('useAnalysisData(industry)'));
+  assert.ok(
+    !analysisPage.includes('useAnalysisData(industry)'),
+    '行研报告页不再加载环节深度分析数据',
+  );
   assert.ok(
     analysisPage.includes('useIndustryReport(industry)'),
     '分析页应按行业读取导入的行研报告',
