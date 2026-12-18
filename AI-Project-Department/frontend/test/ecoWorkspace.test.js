@@ -230,6 +230,20 @@ test('图谱与授信的公司信息卡都有关注入口，且状态互通', ()
   );
 });
 
+test('分层分类客户清单：对公主动授信列位于普惠主动授信之前', () => {
+  const credit = read('features/credit/CreditOverviewPage.jsx');
+  const corporate = credit.indexOf('<th className="num credit-center-col">对公主动授信</th>');
+  const inclusive = credit.indexOf('<th className="num credit-center-col">普惠主动授信</th>');
+  assert.ok(corporate > 0, '客户清单缺少对公主动授信表头');
+  assert.ok(inclusive > corporate, '对公主动授信应排在普惠主动授信之前');
+  assert.ok(credit.includes('evaluation.corporateLimit'), '客户清单未展示对公主动授信数据');
+  const drawer = read('features/credit/TierProfileDrawer.jsx');
+  assert.ok(
+    drawer.includes('<dt>对公主动授信</dt>') && drawer.includes('<dt>普惠主动授信</dt>'),
+    '企业详情抽屉应同时展示对公 / 普惠主动授信',
+  );
+});
+
 test('生态经营版面：取消关注、空态引导与营销建议齐备', () => {
   const page = read('features/eco/EcoPage.jsx');
   assert.ok(page.includes('取消关注'), '缺少取消关注操作');

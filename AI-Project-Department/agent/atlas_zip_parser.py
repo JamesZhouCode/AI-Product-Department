@@ -337,8 +337,15 @@ INCLUSIVE_ALIASES = {
     "name": ["企业名称", "工商全称", "公司名称", "客户名称", "企业"],
     "creditCode": ["统一社会信用代码", "信用代码", "统一社会信用代码证"],
     "limit": [
-        "普惠主动授信（万）", "普惠主动授信(万)", "普惠主动授信", "普惠授信额度（万）",
-        "普惠授信额度", "主动授信额度（万）", "主动授信（万）", "授信额度（万）", "授信额度",
+        "普惠主动授信（万）", "普惠主动授信(万)", "普惠主动授信（万元）", "普惠主动授信(万元)",
+        "普惠主动授信", "普惠授信额度（万）", "普惠授信额度（万元）", "普惠授信额度",
+        "主动授信额度（万）", "主动授信（万）", "授信额度（万）", "授信额度",
+    ],
+    "corporateLimit": [
+        "对公主动授信（万）", "对公主动授信(万)", "对公主动授信（万元）", "对公主动授信(万元)",
+        "对公主动授信", "对公主动授信额度（万）", "对公主动授信额度(万)", "对公主动授信额度（万元）",
+        "对公主动授信额度(万元)", "对公主动授信额度", "对公授信额度（万）", "对公授信额度（万元）",
+        "对公授信额度", "对公授信（万）", "对公授信（万元）", "对公授信",
     ],
 }
 
@@ -1076,13 +1083,15 @@ def parse_inclusive_limit_rows(rows: Any, sheet_name: str) -> list[dict]:
         if not name:
             continue
         limit_wan = parse_limit_wan(cell_value(row, columns.get("limit")))
-        if limit_wan is None:
+        corporate_wan = parse_limit_wan(cell_value(row, columns.get("corporateLimit")))
+        if limit_wan is None and corporate_wan is None:
             continue
         record = {
             "id": f"limit-{sheet_name or 'inclusive'}-{len(records) + 1}",
             "name": name,
             "creditCode": clean_credit_code(cell_value(row, columns.get("creditCode"))),
-            "limitWan": limit_wan,
+            **({"limitWan": limit_wan} if limit_wan is not None else {}),
+            **({"corporateLimitWan": corporate_wan} if corporate_wan is not None else {}),
         }
         key = tech_credit_key(record)
         if key in index_by_key:
@@ -1357,7 +1366,9 @@ def _is_project_sheet(header: list[str]) -> bool:
 def _is_inclusive_limit_sheet(header: list[str]) -> bool:
     if pick_column(header, INCLUSIVE_ALIASES["name"]) is None:
         return False
-    if pick_column(header, INCLUSIVE_ALIASES["limit"]) is None:
+    has_limit = pick_column(header, INCLUSIVE_ALIASES["limit"]) is not None
+    has_corporate = pick_column(header, INCLUSIVE_ALIASES["corporateLimit"]) is not None
+    if not (has_limit or has_corporate):
         return False
     return pick_column(header, COLUMN_ALIASES["chain"]) is None
 
@@ -1460,7 +1471,10 @@ def attach_tech_credit(
         if not limit and not rating:
             continue
         if limit:
-            company["inclusiveLimit"] = limit["limitWan"]
+            if limit.get("limitWan") is not None:
+                company["inclusiveLimit"] = limit["limitWan"]
+            if limit.get("corporateLimitWan") is not None:
+                company["corporateLimit"] = limit["corporateLimitWan"]
         if rating:
             if rating.get("rating"):
                 company["techRating"] = rating["rating"]
@@ -1929,6 +1943,9 @@ def build_payload(
         "inclusiveLimitCount": len(inclusive_limits),
         "inclusiveLimitCompanyCount": sum(
             1 for company in companies if company.get("inclusiveLimit") is not None
+        ),
+        "corporateLimitCompanyCount": sum(
+            1 for company in companies if company.get("corporateLimit") is not None
         ),
         "qualificationCounts": qualification_counts,
         "qualifiedCompanyCount": qualified_company_count,

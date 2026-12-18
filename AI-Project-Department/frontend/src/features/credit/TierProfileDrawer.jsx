@@ -185,12 +185,23 @@ export default function TierProfileDrawer({
                 <dd>{evaluation.techRatingScore == null ? '—' : evaluation.techRatingScore}</dd>
               </div>
               <div>
-                <dt>主动授信</dt>
+                <dt>对公主动授信</dt>
+                <dd>
+                  {formatInclusiveLimit(evaluation.corporateLimit)}
+                  <span className="muted">
+                    {evaluation.corporateLimit == null
+                      ? '（《普惠授信额度》表里没有该企业对公主动授信，不做测算）'
+                      : '（取自《普惠授信额度》表，参考值）'}
+                  </span>
+                </dd>
+              </div>
+              <div>
+                <dt>普惠主动授信</dt>
                 <dd>
                   {formatInclusiveLimit(evaluation.inclusiveLimit)}
                   <span className="muted">
                     {evaluation.inclusiveLimit == null
-                      ? '（《普惠授信额度》表里没有该企业，不做测算）'
+                      ? '（《普惠授信额度》表里没有该企业普惠主动授信，不做测算）'
                       : '（取自《普惠授信额度》表，参考值）'}
                   </span>
                 </dd>
@@ -211,8 +222,8 @@ export default function TierProfileDrawer({
               {industryLabel} · 通用分层分类模型 {MODEL_VERSION} · 档位取表内「分层」列（1:1
               对齐上传数据）+ 七维得分直接取上传表格同名列（满分 {weightNote}，合计 100 分），
               未重新测算。表格填「—」的维度显示「—」，不做推断。科技型企业“1+N”综合评级 /
-              综合评分取自上传的《科技型企业评级》表；主动授信取自上传的《普惠授信额度》表
-              （普惠主动授信，单位万元），不再按分层基准测算，表里没有的企业显示「—」。
+              综合评分取自上传的《科技型企业评级》表；对公主动授信、普惠主动授信取自上传的《普惠授信额度》表
+              （单位万元），不再按分层基准测算，表里没有的企业显示「—」。
             </p>
           </section>
         </div>

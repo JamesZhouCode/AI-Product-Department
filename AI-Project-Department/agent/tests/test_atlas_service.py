@@ -96,11 +96,20 @@ def build_atlas_zip():
             "企业营销信息表",
         ),
     )
+    archive.writestr(
+        "包/普惠授信额度_20261217.xlsx",
+        xlsx_bytes(
+            [
+                ["企业名称", "统一社会信用代码", "对公主动授信（万）", "普惠主动授信（万）"],
+                ["甲公司", "91310000000000001A", "8,000", "5,000"],
+            ],
+            "普惠授信额度",
+        ),
+    )
     for name in (
         "招投标信息表_20261217.xlsx",
         "债券信息表_20261217.xlsx",
         "科技型企业评级_20261217.xlsx",
-        "普惠授信额度_20261217.xlsx",
         "展会信息_20261217.xlsx",
         "项目信息表_20261217.xlsx",
         "资本市场波动_20261217.xlsx",
@@ -365,6 +374,9 @@ class AtlasServiceTest(unittest.TestCase):
         companies = merged["data"]["companies"]
         self.assertEqual({c["name"] for c in companies}, {"甲公司", "乙公司"})
         jia = next(c for c in companies if c["name"] == "甲公司")
+        self.assertEqual(jia["corporateLimit"], 8000, "对公主动授信应取自普惠授信额度表")
+        self.assertEqual(jia["inclusiveLimit"], 5000, "普惠主动授信应取自普惠授信额度表")
+        self.assertEqual(payload["summary"]["inclusiveLimitCount"], 1)
         self.assertEqual(jia["marketing"]["status"], "account")
         self.assertEqual(len(jia["topShareholders"]), 1)
         self.assertEqual(jia["topShareholders"][0]["name"], "张三")

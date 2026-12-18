@@ -463,9 +463,9 @@ const round1 = (value) => Math.round(value * 10) / 10;
 
 /* ---------------- 主动授信（直接取上传的《普惠授信额度》表） ----------------
    额度不再由本模块测算（原「分层基准 × 七维得分系数」自评估口径已下线）：
-   分层分类客户清单的「主动授信」取管理员上传的《普惠授信额度》表
-   （企业名称 / 统一社会信用代码 → 普惠主动授信（万）），表里没有的企业留空，
-   页面显示「—」，不再按分层档位推断额度。 */
+   分层分类客户清单的「对公主动授信」「普惠主动授信」取管理员上传的《普惠授信额度》表
+   （企业名称 / 统一社会信用代码 → 对公主动授信（万）、普惠主动授信（万）），
+   表里没有的企业留空，页面显示「—」，不再按分层档位推断额度。 */
 export function formatInclusiveLimit(wan) {
   const amount = Number(wan);
   if (wan == null || wan === '' || !Number.isFinite(amount)) return '—';
@@ -775,8 +775,9 @@ export function evaluateCompany(company, profile = GENERIC_PROFILE, options = {}
     tierLabel: TIER_META[tier].label,
     // 徽标档位：命中一票否决显示「尾部（禁入）」，但计数仍归入尾部。
     badgeTier,
-    // 主动授信（万元）与科技型企业“1+N”综合评级 / 评分：均为上传表格的原值，
+    // 对公 / 普惠主动授信（万元）与科技型企业“1+N”综合评级 / 评分：均为上传表格的原值，
     // 表里没有就是 null / 空串，页面显示「—」，不做推断。
+    corporateLimit: company.corporateLimit ?? null,
     inclusiveLimit: company.inclusiveLimit ?? null,
     techRating: company.techRating || '',
     techRatingScore: company.techRatingScore ?? null,

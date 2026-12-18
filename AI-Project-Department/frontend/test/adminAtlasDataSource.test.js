@@ -2113,9 +2113,9 @@ test('普惠授信额度 / 科技型企业评级两张表按企业挂载，缺�
   XLSX.utils.book_append_sheet(
     limitWorkbook,
     XLSX.utils.aoa_to_sheet([
-      ['企业名称', '统一社会信用代码', '普惠主动授信（万）'],
-      ['甲公司', '911100000000000001', '5,000'],
-      ['乙公司', '911100000000000002', '—'],
+      ['企业名称', '统一社会信用代码', '对公主动授信（万）', '普惠主动授信（万）'],
+      ['甲公司', '911100000000000001', '8,000', '5,000'],
+      ['乙公司', '911100000000000002', '2,000', '—'],
     ]),
     '普惠授信额度',
   );
@@ -2145,23 +2145,31 @@ test('普惠授信额度 / 科技型企业评级两张表按企业挂载，缺�
     '算力产业',
   );
 
-  // 两张表各自的记录：额度表里占位符「—」不算有效额度，直接丢弃。
-  assert.equal(inclusiveLimits.length, 1);
+  // 额度表同一张表里解析「对公主动授信」与「普惠主动授信」两列；
+  // 单列是「—」的另一列仍有效，两列都为空才丢弃。
+  assert.equal(inclusiveLimits.length, 2);
+  assert.equal(inclusiveLimits[0].corporateLimitWan, 8000);
   assert.equal(inclusiveLimits[0].limitWan, 5000);
+  assert.equal(inclusiveLimits[1].corporateLimitWan, 2000);
+  assert.equal(inclusiveLimits[1].limitWan, undefined);
   assert.equal(techRatings.length, 2);
 
   const byName = Object.fromEntries(data.companies.map((item) => [item.name, item]));
+  assert.equal(byName['甲公司'].corporateLimit, 8000);
   assert.equal(byName['甲公司'].inclusiveLimit, 5000);
   assert.equal(byName['甲公司'].techRating, 'A');
   assert.equal(byName['甲公司'].techRatingScore, 98);
-  assert.equal(byName['乙公司'].inclusiveLimit, undefined, '表里额度是「—」→ 不挂字段');
+  assert.equal(byName['乙公司'].inclusiveLimit, undefined, '表里普惠额度是「—」→ 不挂该字段');
+  assert.equal(byName['乙公司'].corporateLimit, 2000, '对公额度有值仍要挂上');
   assert.equal(byName['乙公司'].techRating, 'B');
   assert.equal(byName['乙公司'].techRatingScore, 76.5);
   assert.equal(byName['丙公司'].inclusiveLimit, undefined);
+  assert.equal(byName['丙公司'].corporateLimit, undefined);
   assert.equal(byName['丙公司'].techRating, undefined);
 
   // 两张表都没有被误判成企业信息表（企业仍是 3 家，不是 5 家）。
   assert.equal(data.companies.length, 3);
   assert.equal(data.counts.inclusiveLimitCompanyCount, 1);
+  assert.equal(data.counts.corporateLimitCompanyCount, 2);
   assert.equal(data.counts.techRatingCompanyCount, 2);
 });

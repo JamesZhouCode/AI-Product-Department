@@ -249,26 +249,35 @@ test('没有分数列的历史数据仍回落到模型测算', () => {
 });
 
 test('主动授信改为取《普惠授信额度》表：表里有值就照抄，没有则留空', () => {
-  const withLimit = evaluateCompany(company({ inclusiveLimit: 5100 }), PROFILE);
-  assert.equal(withLimit.inclusiveLimit, 5100, '额度直接取表内值（万元）');
+  const withLimit = evaluateCompany(
+    company({ inclusiveLimit: 5100, corporateLimit: 8000 }),
+    PROFILE,
+  );
+  assert.equal(withLimit.inclusiveLimit, 5100, '普惠主动授信直接取表内值（万元）');
+  assert.equal(withLimit.corporateLimit, 8000, '对公主动授信直接取表内值（万元）');
+  assert.equal(formatInclusiveLimit(withLimit.corporateLimit), '8,000 万元');
   assert.equal(formatInclusiveLimit(withLimit.inclusiveLimit), '5,100 万元');
 
   // 表里没有这家企业：留空（页面显示「—」），不再按分层基准测算。
   const withoutLimit = evaluateCompany(company(), PROFILE);
+  assert.equal(withoutLimit.corporateLimit, null);
   assert.equal(withoutLimit.inclusiveLimit, null);
   assert.equal(withoutLimit.suggestedLimit, undefined, '自评估额度已下线，不再产出 suggestedLimit');
+  assert.equal(formatInclusiveLimit(withoutLimit.corporateLimit), '—');
   assert.equal(formatInclusiveLimit(withoutLimit.inclusiveLimit), '—');
 
   // 一票否决的企业同样照抄表内额度，页面不做归零处理。
   const vetoed = evaluateCompany(
     company({
       inclusiveLimit: 800,
+      corporateLimit: 1200,
       companyProfile: '该企业成立于2005年，注册资本约20亿元，目前已吊销。',
     }),
     PROFILE,
   );
   assert.equal(vetoed.vetoFlag, true);
   assert.equal(vetoed.inclusiveLimit, 800);
+  assert.equal(vetoed.corporateLimit, 1200);
 });
 
 test('科技型企业“1+N”综合评级 / 综合评分直接取表内值', () => {

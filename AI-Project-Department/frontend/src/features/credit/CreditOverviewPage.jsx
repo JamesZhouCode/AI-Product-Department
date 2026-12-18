@@ -208,7 +208,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
   const profile = model.profile;
   // 集成电路专有三级环节：单独多显示一列；其余产业只到二级环节。
   const showTertiary = selectedIndustry === '集成电路';
-  const columnCount = showTertiary ? 11 : 10;
+  const columnCount = showTertiary ? 12 : 11;
   const secondaryOf = (company) =>
     company.secondarySector ||
     (company.level2?.length ? company.level2.join('、') : company.sector) ||
@@ -228,7 +228,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                 企业信息表「分层」列 → 龙头 / 骨干 / 长尾，逐户映射为头部 / 腰部 / 尾部；
                 七维得分与总分直接取上传表格的同名列（合计 100 分），页面不重新测算 ·
                 科技型企业“1+N” 综合评级 /
-                评分取自《科技型企业评级》表，主动授信取自《普惠授信额度》表（表里没有的显示
+                评分取自《科技型企业评级》表，对公主动授信、普惠主动授信取自《普惠授信额度》表（表里没有的显示
                 「—」，不再自评估） · 口径取自《{profile.label} 通用分层分类模型 {MODEL_VERSION}》（
                 {MODEL_UPDATED_AT}）
               </p>
@@ -423,6 +423,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                   <th className="num">七维得分</th>
                   <th className="credit-center-col">科技型企业“1+N”综合评级</th>
                   <th className="num credit-center-col">科技型企业“1+N”综合评分</th>
+                  <th className="num credit-center-col">对公主动授信</th>
                   <th className="num credit-center-col">普惠主动授信</th>
                   <th>参考分层</th>
                 </tr>
@@ -461,12 +462,24 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                       )}
                     </td>
                     <td className="num credit-center-col">
+                      {evaluation.corporateLimit == null ? (
+                        '—'
+                      ) : (
+                        <span
+                          className="tier-limit"
+                          title="对公主动授信取自管理员上传的《普惠授信额度》表（对公主动授信，单位万元），本页不做测算；参考值，不构成授信审批结论"
+                        >
+                          {formatInclusiveLimit(evaluation.corporateLimit)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="num credit-center-col">
                       {evaluation.inclusiveLimit == null ? (
                         '—'
                       ) : (
                         <span
                           className="tier-limit"
-                          title="主动授信取自管理员上传的《普惠授信额度》表（普惠主动授信，单位万元），本页不做测算；参考值，不构成授信审批结论"
+                          title="普惠主动授信取自管理员上传的《普惠授信额度》表（普惠主动授信，单位万元），本页不做测算；参考值，不构成授信审批结论"
                         >
                           {formatInclusiveLimit(evaluation.inclusiveLimit)}
                         </span>

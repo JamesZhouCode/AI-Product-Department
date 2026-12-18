@@ -117,7 +117,8 @@ function packData(data, options = {}) {
       ...(company.marketing ? { m: company.marketing } : {}),
       // 企业资质（7 个「（是/否）」列的为「是」项，如 { highTech: true }）。
       ...(company.qualifications ? { q: company.qualifications } : {}),
-      // 普惠主动授信（万元）与科技型企业“1+N”评级 / 评分（两张独立小表挂上来的）。
+      // 对公 / 普惠主动授信（万元）与科技型企业“1+N”评级 / 评分（两张独立小表挂上来的）。
+      ...(company.corporateLimit != null ? { cl: company.corporateLimit } : {}),
       ...(company.inclusiveLimit != null ? { il: company.inclusiveLimit } : {}),
       ...(company.techRating ? { tr: company.techRating } : {}),
       ...(company.techRatingScore != null ? { ts: company.techRatingScore } : {}),
@@ -278,7 +279,8 @@ function unpackData(packed) {
       ...(company.m ? { marketing: company.m } : {}),
       // 企业资质（高新技术 / 专精特新等）直接还原。
       ...(company.q ? { qualifications: company.q } : {}),
-      // 主动授信与科技型企业评级（离线兜底时分层分类仍能显示这两列）。
+      // 对公 / 普惠主动授信与科技型企业评级（离线兜底时分层分类仍能显示这两列）。
+      ...(company.cl != null ? { corporateLimit: company.cl } : {}),
       ...(company.il != null ? { inclusiveLimit: company.il } : {}),
       ...(company.tr ? { techRating: company.tr } : {}),
       ...(company.ts != null ? { techRatingScore: company.ts } : {}),
@@ -700,8 +702,8 @@ const MARKETING_ALIASES = {
   log: ['营销日志', '营销记录', '营销过程', '营销过程记录', '营销情况', '营销日志/记录'],
 };
 
-// 普惠授信额度表（企业名称 / 统一社会信用代码 / 普惠主动授信（万））：
-// 分层分类客户清单的「主动授信」唯一来源，不再按分层基准 × 七维得分自评估；
+// 普惠授信额度表（企业名称 / 统一社会信用代码 / 对公主动授信（万）/ 普惠主动授信（万））：
+// 分层分类客户清单的「对公主动授信」「普惠主动授信」唯一来源，不再按分层基准 × 七维得分自评估；
 // 表里没有的企业留空（页面显示「—」），不推断额度。
 const INCLUSIVE_ALIASES = {
   name: ['企业名称', '工商全称', '公司名称', '客户名称', '企业'],
@@ -709,13 +711,34 @@ const INCLUSIVE_ALIASES = {
   limit: [
     '普惠主动授信（万）',
     '普惠主动授信(万)',
+    '普惠主动授信（万元）',
+    '普惠主动授信(万元)',
     '普惠主动授信',
     '普惠授信额度（万）',
+    '普惠授信额度（万元）',
     '普惠授信额度',
     '主动授信额度（万）',
     '主动授信（万）',
     '授信额度（万）',
     '授信额度',
+  ],
+  corporateLimit: [
+    '对公主动授信（万）',
+    '对公主动授信(万)',
+    '对公主动授信（万元）',
+    '对公主动授信(万元)',
+    '对公主动授信',
+    '对公主动授信额度（万）',
+    '对公主动授信额度(万)',
+    '对公主动授信额度（万元）',
+    '对公主动授信额度(万元)',
+    '对公主动授信额度',
+    '对公授信额度（万）',
+    '对公授信额度（万元）',
+    '对公授信额度',
+    '对公授信（万）',
+    '对公授信（万元）',
+    '对公授信',
   ],
 };
 
@@ -1293,11 +1316,14 @@ function normalizeEventDate(value) {
   return date.toISOString().slice(0, 10);
 }
 
-/** 表头是否属于「普惠授信额度表」：企业名称 + 授信额度列，且没有环节列。
+/** 表头是否属于「普惠授信额度表」：企业名称 + 授信额度列（对公 / 普惠任一），且没有环节列。
  *  企业信息表带「一级环节 / 二级环节」，不会被误判；项目表用的是「申请授信」。 */
 function isInclusiveLimitSheet(header) {
   if (pickColumn(header, INCLUSIVE_ALIASES.name) === undefined) return false;
-  if (pickColumn(header, INCLUSIVE_ALIASES.limit) === undefined) return false;
+  const hasLimit =
+    pickColumn(header, INCLUSIVE_ALIASES.limit) !== undefined ||
+    pickColumn(header, INCLUSIVE_ALIASES.corporateLimit) !== undefined;
+  if (!hasLimit) return false;
   return pickColumn(header, COLUMN_ALIASES.chain) === undefined;
 }
 
@@ -1330,12 +1356,14 @@ function parseInclusiveLimitRows(rows, sheetName = '') {
     const name = cellValue(row, columns.name);
     if (!name) return;
     const limitWan = parseLimitWan(cellValue(row, columns.limit));
-    if (limitWan == null) return;
+    const corporateLimitWan = parseLimitWan(cellValue(row, columns.corporateLimit));
+    if (limitWan == null && corporateLimitWan == null) return;
     const record = {
       id: `limit-${sheetName || 'inclusive'}-${records.length + 1}`,
       name,
       creditCode: cleanCreditCode(cellValue(row, columns.creditCode)),
-      limitWan,
+      ...(limitWan != null ? { limitWan } : {}),
+      ...(corporateLimitWan != null ? { corporateLimitWan } : {}),
     };
     // 一家企业一行；同一企业重复出现时后一行覆盖前一行（以最新填报为准）。
     const key = techCreditKey(record);
@@ -1389,8 +1417,9 @@ function techCreditKey(record) {
 
 /**
  * 把「普惠授信额度」「科技型企业评级」两张表挂到企业对象上：
- * 主动授信（inclusiveLimit，单位万元）、科技型企业“1+N”综合评级（techRating）
- * 与综合评分（techRatingScore）。表里没有的企业不加字段，页面显示「—」。
+ * 对公主动授信（corporateLimit，单位万元）、普惠主动授信（inclusiveLimit，单位万元）、
+ * 科技型企业“1+N”综合评级（techRating）与综合评分（techRatingScore）。
+ * 表里没有的企业不加字段，页面显示「—」。
  */
 export function attachTechCredit(companies, { inclusiveLimits = [], techRatings = [] } = {}) {
   if (!Array.isArray(companies) || !companies.length) return companies;
@@ -1418,7 +1447,10 @@ export function attachTechCredit(companies, { inclusiveLimits = [], techRatings 
     if (!limit && !rating) return company;
     return {
       ...company,
-      ...(limit ? { inclusiveLimit: limit.limitWan } : {}),
+      ...(limit && limit.limitWan != null ? { inclusiveLimit: limit.limitWan } : {}),
+      ...(limit && limit.corporateLimitWan != null
+        ? { corporateLimit: limit.corporateLimitWan }
+        : {}),
       ...(rating
         ? {
             ...(rating.rating ? { techRating: rating.rating } : {}),
@@ -2350,6 +2382,9 @@ function buildPayload(
         inclusiveLimitCount: inclusiveLimits.length,
         inclusiveLimitCompanyCount: companiesWithEvents.filter(
           (company) => company.inclusiveLimit != null,
+        ).length,
+        corporateLimitCompanyCount: companiesWithEvents.filter(
+          (company) => company.corporateLimit != null,
         ).length,
         qualificationCounts,
         qualifiedCompanyCount,

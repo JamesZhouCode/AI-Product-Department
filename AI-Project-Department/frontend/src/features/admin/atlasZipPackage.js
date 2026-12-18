@@ -48,7 +48,7 @@ export const ATLAS_ZIP_TABLES = [
     label: '普惠授信额度',
     kind: '普惠授信额度表',
     pattern: /普惠|授信/,
-    hint: '企业名称 / 统一社会信用代码 / 普惠主动授信（万）',
+    hint: '企业名称 / 统一社会信用代码 / 对公主动授信（万）/ 普惠主动授信（万）',
   },
   {
     key: 'exhibitions',
