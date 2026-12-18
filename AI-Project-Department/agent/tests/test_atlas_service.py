@@ -349,6 +349,18 @@ class AtlasServiceTest(unittest.TestCase):
         status, _ = self.json_request("GET", "/api/atlas/trash?industry=storage")
         self.assertEqual(status, 404)
 
+    def test_parse_limit_wan_supports_ranges(self):
+        from atlas_zip_parser import parse_limit_wan
+
+        self.assertEqual(parse_limit_wan("8,000"), 8000)
+        self.assertEqual(parse_limit_wan("5000 万"), 5000)
+        self.assertEqual(parse_limit_wan("1亿"), 10000)
+        self.assertEqual(parse_limit_wan("0-6000"), "0-6000", "万元区间应保留并规范为下限-上限")
+        self.assertEqual(parse_limit_wan("5000-1亿"), "5000-10000", "区间端点含亿时应折算为万元")
+        self.assertEqual(parse_limit_wan("0–5000万元"), "0-5000")
+        self.assertIsNone(parse_limit_wan("—"))
+        self.assertIsNone(parse_limit_wan(""))
+
     def test_zip_replace_via_http(self):
         """整包替换：后端解析 ZIP 并落库，旧文件全部清掉，无需前端再 POST payload。"""
         first = self.json_request(

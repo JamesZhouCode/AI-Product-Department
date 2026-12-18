@@ -19,6 +19,7 @@ import {
   mergeAtlasPayloads,
   parseAtlasWorkbook,
   parseCoordinateCell,
+  parseLimitWan,
   readAtlasOverride,
   saveAtlasOverride,
   workbookToArrayBuffer,
@@ -2095,6 +2096,17 @@ test('招投标事件与企业信息表合并：按信用代码挂到企业并�
   );
   assert.equal(merged.data.counts.biddingCompanyCount, 2);
   assert.equal(merged.summary.biddingCount, 3);
+});
+
+test('授信额度支持数值与区间：单值转万元数，区间折算万元后保留上下限', () => {
+  assert.equal(parseLimitWan('8,000'), 8000);
+  assert.equal(parseLimitWan('5000 万'), 5000);
+  assert.equal(parseLimitWan('1亿'), 10000);
+  assert.equal(parseLimitWan('0-6000'), '0-6000');
+  assert.equal(parseLimitWan('5000-1亿'), '5000-10000');
+  assert.equal(parseLimitWan('0–5000万元'), '0-5000');
+  assert.equal(parseLimitWan('—'), null);
+  assert.equal(parseLimitWan(''), null);
 });
 
 test('普惠授信额度 / 科技型企业评级两张表按企业挂载，缺失的企业不臆造数据', () => {

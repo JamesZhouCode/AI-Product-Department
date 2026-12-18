@@ -538,15 +538,45 @@ def parse_score_cell(value: Any) -> float | None:
     return int(number) if number.is_integer() else number
 
 
-def parse_limit_wan(value: Any) -> float | None:
-    text = re.sub(r"[,，\s]", "", str(value or ""))
-    text = re.sub(r"(万元|万|元)$", "", text)
-    if not text or not re.fullmatch(r"\d+(?:\.\d+)?", text):
+def parse_limit_wan(value: Any) -> float | int | str | None:
+    """解析授信额度（单位：万元）。
+
+    支持单值（5,000 / 5000 万 / 1 亿）与区间（0-6000 / 5000-1亿）：
+    单值返回万元数值；区间把两端折算为万元后返回「下限-上限」字符串；
+    空值、占位符（—）与无法识别的写法返回 None。
+    """
+    text = re.sub(r"[,，\s元]", "", str(value or ""))
+    if not text:
         return None
-    number = float(text)
-    if not math.isfinite(number):
+    single = re.fullmatch(r"(\d+(?:\.\d+)?)(亿|万)?", text)
+    if single:
+        number = float(single.group(1))
+        if single.group(2) == "亿":
+            number *= 10000
+        if not math.isfinite(number):
+            return None
+        return int(number) if number.is_integer() else number
+    match = re.fullmatch(
+        r"(\d+(?:\.\d+)?)(亿|万)?[-~～—–至](\d+(?:\.\d+)?)(亿|万)?",
+        text,
+    )
+    if not match:
         return None
-    return int(number) if number.is_integer() else number
+
+    def to_wan(raw: str, unit: str | None) -> float:
+        return float(raw) * (10000 if unit == "亿" else 1)
+
+    low = to_wan(match.group(1), match.group(2))
+    high = to_wan(match.group(3), match.group(4))
+    if not (math.isfinite(low) and math.isfinite(high)):
+        return None
+
+    def fmt(number: float) -> str:
+        if number.is_integer():
+            return str(int(number))
+        return f"{number:.4f}".rstrip("0").rstrip(".")
+
+    return f"{fmt(low)}-{fmt(high)}"
 
 
 def is_listed_value(raw: Any) -> bool:

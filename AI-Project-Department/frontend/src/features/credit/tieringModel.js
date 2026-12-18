@@ -467,9 +467,25 @@ const round1 = (value) => Math.round(value * 10) / 10;
    （企业名称 / 统一社会信用代码 → 对公主动授信（万）、普惠主动授信（万）），
    表里没有的企业留空，页面显示「—」，不再按分层档位推断额度。 */
 export function formatInclusiveLimit(wan) {
-  const amount = Number(wan);
-  if (wan == null || wan === '' || !Number.isFinite(amount)) return '—';
-  return `${amount.toLocaleString('zh-CN')} 万元`;
+  if (wan == null || wan === '' || typeof wan === 'boolean') return '—';
+  if (typeof wan === 'number') {
+    return Number.isFinite(wan) ? `${wan.toLocaleString('zh-CN')} 万元` : '—';
+  }
+  const text = String(wan).trim();
+  if (!text) return '—';
+  const number = Number(text);
+  if (/^-?\d+(?:\.\d+)?$/.test(text) && Number.isFinite(number)) {
+    return `${number.toLocaleString('zh-CN')} 万元`;
+  }
+  const range = /^(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)$/.exec(text);
+  if (range) {
+    const low = Number(range[1]);
+    const high = Number(range[2]);
+    if (Number.isFinite(low) && Number.isFinite(high)) {
+      return `${low.toLocaleString('zh-CN')}-${high.toLocaleString('zh-CN')} 万元`;
+    }
+  }
+  return text;
 }
 
 function valueTierFor(company, profile) {

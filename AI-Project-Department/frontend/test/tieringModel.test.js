@@ -257,6 +257,8 @@ test('主动授信改为取《普惠授信额度》表：表里有值就照抄�
   assert.equal(withLimit.corporateLimit, 8000, '对公主动授信直接取表内值（万元）');
   assert.equal(formatInclusiveLimit(withLimit.corporateLimit), '8,000 万元');
   assert.equal(formatInclusiveLimit(withLimit.inclusiveLimit), '5,100 万元');
+  assert.equal(formatInclusiveLimit('0-6000'), '0-6,000 万元', '区间额度按万元区间展示');
+  assert.equal(formatInclusiveLimit('5000-10000'), '5,000-10,000 万元');
 
   // 表里没有这家企业：留空（页面显示「—」），不再按分层基准测算。
   const withoutLimit = evaluateCompany(company(), PROFILE);

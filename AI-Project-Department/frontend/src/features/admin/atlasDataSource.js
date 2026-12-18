@@ -1335,15 +1335,27 @@ function isTechRatingSheet(header) {
   return (hasRating || hasScore) && pickColumn(header, COLUMN_ALIASES.chain) === undefined;
 }
 
-/** 普惠授信额度（单位：万元）。表里写成「5,000」「5000 万」「—」都要吃下；
- *  空值、占位符、非数字一律视为「表里没有这家企业的额度」，返回 null。 */
+/** 普惠授信额度（单位：万元）。支持单值（「5,000」「5000 万」「1 亿」）与
+ *  区间（「0-6000」「5000-1亿」）：单值返回万元数值；区间两端折算为万元后
+ *  返回「下限-上限」字符串；空值、占位符（—）与无法识别的写法返回 null。 */
 export function parseLimitWan(value) {
-  const text = String(value ?? '')
-    .replace(/[,，\s]/g, '')
-    .replace(/(万元|万|元)$/g, '');
-  if (!text || !/^\d+(?:\.\d+)?$/.test(text)) return null;
-  const amount = Number(text);
-  return Number.isFinite(amount) ? amount : null;
+  const text = String(value ?? '').replace(/[,，\s元]/g, '');
+  if (!text) return null;
+  const single = /^(\d+(?:\.\d+)?)(亿|万)?$/.exec(text);
+  if (single) {
+    let amount = Number(single[1]);
+    if (single[2] === '亿') amount *= 10000;
+    return Number.isFinite(amount) ? amount : null;
+  }
+  const range = /^(\d+(?:\.\d+)?)(亿|万)?[-~～—–至](\d+(?:\.\d+)?)(亿|万)?$/.exec(text);
+  if (!range) return null;
+  const scale = (unit) => (unit === '亿' ? 10000 : 1);
+  const low = Number(range[1]) * scale(range[2]);
+  const high = Number(range[3]) * scale(range[4]);
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
+  const fmt = (amount) =>
+    Number.isInteger(amount) ? String(amount) : String(Number(amount.toFixed(4)));
+  return `${fmt(low)}-${fmt(high)}`;
 }
 
 function parseInclusiveLimitRows(rows, sheetName = '') {
