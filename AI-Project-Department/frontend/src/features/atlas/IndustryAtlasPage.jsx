@@ -329,16 +329,7 @@ export default function IndustryAtlasPage({
           <span>
             仅展示该区域企业 <b>{regionScope.matched}</b> 家 / 共 {regionScope.total} 家
           </span>
-          {regionScope.missingScope ? (
-            <em className="is-warning">当前数据源缺少「省」字段，无法按区域判断，已展示全部企业</em>
-          ) : (
-            regionScope.unknown > 0 && (
-              <em className="is-warning">
-                有 {regionScope.unknown} 家企业省份数据缺失，无法判断所属区域，未纳入本次筛选
-              </em>
-            )
-          )}
-          {regionScope.matched === 0 && !regionScope.missingScope && <em>该区域暂无可展示企业</em>}
+          {regionScope.matched === 0 && <em>该区域暂无可展示企业</em>}
         </div>
       )}
       <header className="ic-atlas-toolbar">
@@ -393,7 +384,11 @@ export default function IndustryAtlasPage({
           <CompanyDetailRail
             entity={selectedCompany}
             detailProps={{
-              ...companyDetailPropsFor?.(selectedCompany, selectedCompanyRelations, offChain.relations),
+              ...companyDetailPropsFor?.(
+                selectedCompany,
+                selectedCompanyRelations,
+                offChain.relations,
+              ),
               // 关注状态由 App 级 useFollowedCompanies 统一管理，与授信卡 / 生态经营版面互通。
               follow: followed
                 ? {
