@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -44,7 +45,17 @@ CREATE TABLE IF NOT EXISTS atlas_group_state (
   cleared_at TEXT NOT NULL DEFAULT '',
   cleared_files INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS atlas_offchain (
+  industry_group TEXT NOT NULL,
+  anchor TEXT NOT NULL,
+  relations_json TEXT NOT NULL DEFAULT '[]',
+  PRIMARY KEY (industry_group, anchor)
+);
 """
+
+# 重型内存任务全局串行锁：数据包冷构建、链外索引生成、ZIP 解析落库共用。
+# 这些操作单次可能占用数百 MB 内存，2GB 机器上并发执行会直接 OOM。
+HEAVY_MEMORY_LOCK = threading.Lock()
 
 # 早期版本的回收站表：功能已整体移除，启动时把遗留表删掉（数据按新口径不再保留）。
 LEGACY_TRASH_TABLE = "atlas_deleted_files"
@@ -502,6 +513,65 @@ def attach_bond_events(companies: list, events: list) -> None:
     _attach_events(companies, events, "bondEvents", "acceptedAt")
 
 
+def collect_offchain_parts(data, company_names, parts_by_anchor):
+    """收集某份 data 里的链外供销关系（锚点在链、对端不在链）。
+
+    每条关系先序列化成紧凑 JSON 字符串再按锚点聚合，内存占用远低于保留
+    完整的 Python dict 列表（储能约 17 万条链外关系，约 34 MB 字符串）。
+    """
+    for relation in data.get("relations") or []:
+        if str(relation.get("relationType") or "") not in ("客户", "供应商"):
+            continue
+        source = str(relation.get("from") or "").strip()
+        target = str(relation.get("to") or "").strip()
+        if not source or not target:
+            continue
+        if source in company_names and target not in company_names:
+            anchor, peer = source, target
+        elif target in company_names and source not in company_names:
+            anchor, peer = target, source
+        else:
+            continue
+        compact = {
+            "id": relation.get("id"),
+            "from": source,
+            "to": target,
+            "relationType": relation.get("relationType"),
+            "relationLabel": relation.get("relationLabel") or "",
+            "source": relation.get("source") or "",
+            "sourceTable": relation.get("sourceTable") or "",
+            "relDate": relation.get("relDate") or "",
+            "depth": relation.get("depth"),
+            "peer": peer,
+        }
+        parts_by_anchor.setdefault(anchor, []).append(
+            json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+        )
+
+
+def build_offchain_rows(payload):
+    """由已解析的 payload 生成链外关系索引落库行 [(anchor, relations_json), ...]。
+
+    在上传落库前调用：趁 payload 还在内存里一次算好，之后选中企业只查一行，
+    不用重新解析上百 MB 的 payload，也不再需要常驻内存的大索引。
+    """
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict):
+        return []
+    company_names = {
+        str(company.get("name") or "").strip()
+        for company in data.get("companies") or []
+        if str(company.get("name") or "").strip()
+    }
+    parts_by_anchor: dict = {}
+    collect_offchain_parts(data, company_names, parts_by_anchor)
+    return [
+        (anchor, "[" + ",".join(parts) + "]")
+        for anchor, parts in parts_by_anchor.items()
+        if parts
+    ]
+
+
 def normalize_group(value: str) -> str:
     """与前端 industryGroupFor 对齐：中文标签/别名统一归到六个产业组 id。
 
@@ -523,23 +593,25 @@ class AtlasStore:
         self._path = Path(db_path)
         self._path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._write_lock = threading.RLock()
         self._conn = sqlite3.connect(str(self._path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA busy_timeout=5000")
         self._conn.executescript(SCHEMA)
         self._conn.commit()
-        # 合并结果缓存：关系表可达数十万行，每次请求重新 json.loads + 合并要数秒，
-        # 而前端每次切页/刷新都会读一次。用「文件行指纹」做失效判断。
-        self._merged_cache: dict = {}
-        # 链外供销关系索引缓存（选中企业时展开的对端，见 _offchain_index）。
-        self._offchain_cache: dict = {}
+        # 合并结果不再常驻内存：储能单个 trim 包反序列化后可达数百 MB，
+        # 多人并发时每个产业组各留一份会直接挤爆 2GB 内存（由 HTTP 层缓存
+        # gzip 字节，原始对象用完即弃）。这里只保留轻量索引类缓存。
+        # 链外供销关系索引落库（见 offchain_relations），不再常驻进程内存。
         # 分组统计缓存：/api/health 每次都要报企业数，若每次 json.loads 全部
         # payload（关系表几十 MB）要 2s 以上，前端 1.5s 健康探测会误判「未连接」。
         self._stats_cache = None
         # 数据修订号：任何写入 / 删除后递增。HTTP 层把它拼进 ETag，
         # 保证「只改了 payload、元数据没变」的上传也能让浏览器缓存失效。
         self._revision = 0
+        # 写操作完成后通知外部（HTTP 层据此清理已序列化字节缓存）。
+        self._invalidate_hooks: list = []
         self._migrate_group_keys()
         self._migrate_file_summary()
         self._drop_legacy_trash()
@@ -629,6 +701,60 @@ class AtlasStore:
         with self._lock:
             self._conn.close()
 
+    # ---- 连接管理 ---------------------------------------------------------
+
+    @contextlib.contextmanager
+    def _write_connection(self):
+        """写操作专用连接：独立于读连接，配合 WAL 使「上传大量数据落库」期间
+        读请求（health / 文件清单 / 静态数据缓存命中）仍能及时返回。
+
+        所有写事务串行执行（SQLite 本身也只允许一个写事务）。
+        """
+        with self._write_lock:
+            conn = sqlite3.connect(
+                str(self._path), timeout=30, isolation_level=None, check_same_thread=False
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            try:
+                yield conn
+            finally:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _open_read_conn(self):
+        """独立的只读连接：WAL 模式下可与写事务并发，用于读取大 payload。"""
+        conn = sqlite3.connect(str(self._path), timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=5000")
+        return conn
+
+    def _iter_payload_rows(self, industry_group):
+        """流式逐行读取某产业组的文件行（含 payload_json）。
+
+        不持有 self._lock、不一次性 fetchall：解析上百 MB 的 payload 时不会
+        卡住 health / 列表等小请求，也不会同时把多份大字符串留在内存里。
+        """
+        conn = self._open_read_conn()
+        try:
+            cursor = conn.execute(
+                "SELECT id, file_name, file_kind, file_size, uploaded_at, payload_json"
+                " FROM atlas_files WHERE industry_group=? ORDER BY uploaded_at ASC, id ASC",
+                (industry_group,),
+            )
+            for row in cursor:
+                yield row
+        finally:
+            conn.close()
+
+    def add_invalidator(self, callback) -> None:
+        """注册写操作后的回调（参数为受影响的产业组 id，未知时为 None）。"""
+        with self._lock:
+            self._invalidate_hooks.append(callback)
+
     # ---- 写入 ------------------------------------------------------------
 
     def upsert_file(self, industry_group, file_name, file_kind, content, payload=None):
@@ -641,8 +767,10 @@ class AtlasStore:
         name = str(file_name or "").strip() or "未命名文件"
         blob = bytes(content or b"")
         payload_json = json.dumps(payload or {}, ensure_ascii=False)
-        with self._lock:
-            cur = self._conn.cursor()
+        summary_json = json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False)
+        content_sha = hashlib.sha256(blob).hexdigest()
+        with self._write_connection() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
                 old = cur.execute(
@@ -660,11 +788,11 @@ class AtlasStore:
                         name,
                         str(file_kind or ""),
                         len(blob),
-                        hashlib.sha256(blob).hexdigest(),
+                        content_sha,
                         utc_now(),
                         sqlite3.Binary(blob),
                         payload_json,
-                        json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False),
+                        summary_json,
                     ),
                 )
                 file_id = cur.lastrowid
@@ -672,28 +800,45 @@ class AtlasStore:
                 cur.execute(
                     "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
                 )
-                self._conn.commit()
-                self._invalidate()
-                return file_id
+                # 数据变了，旧的链外关系索引不再可信（下次按需重建）。
+                cur.execute("DELETE FROM atlas_offchain WHERE industry_group=?", (group,))
+                conn.execute("COMMIT")
             except Exception:
-                self._conn.rollback()
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
+        self._invalidate(group)
+        return file_id
 
     def write_payload(self, file_id, payload):
         """单独更新某文件的解析结果（整包覆盖）。返回是否命中文件。"""
         payload_json = json.dumps(payload or {}, ensure_ascii=False)
-        with self._lock:
-            cur = self._conn.execute(
-                "UPDATE atlas_files SET payload_json=?, summary_json=? WHERE id=?",
-                (
-                    payload_json,
-                    json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False),
-                    int(file_id),
-                ),
-            )
-            self._conn.commit()
-            self._invalidate()
-            return cur.rowcount > 0
+        summary_json = json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False)
+        with self._write_connection() as conn:
+            cur = conn.cursor()
+            try:
+                cur.execute("BEGIN IMMEDIATE")
+                row = cur.execute(
+                    "SELECT industry_group FROM atlas_files WHERE id=?", (int(file_id),)
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    return False
+                cur.execute(
+                    "UPDATE atlas_files SET payload_json=?, summary_json=? WHERE id=?",
+                    (payload_json, summary_json, int(file_id)),
+                )
+                cur.execute(
+                    "DELETE FROM atlas_offchain WHERE industry_group=?", (row["industry_group"],)
+                )
+                conn.execute("COMMIT")
+                group = row["industry_group"]
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        self._invalidate(group)
+        return True
 
     def file_group(self, file_id):
         """反查文件所属产业组；文件不存在返回 None。"""
@@ -709,15 +854,15 @@ class AtlasStore:
         该文件的贡献（企业/关系/详情）随合并读取一起消失；若删完后该产业组
         一份不剩，写入「已清空」标记，让前端拿到空数据而不是回落内置分片。
         """
-        with self._lock:
-            row = self._conn.execute(
+        with self._write_connection() as conn:
+            row = conn.execute(
                 "SELECT file_name, industry_group FROM atlas_files WHERE id=?",
                 (int(file_id),),
             ).fetchone()
             if not row:
                 return None
             group = row["industry_group"]
-            cur = self._conn.cursor()
+            cur = conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
                 cur.execute("DELETE FROM atlas_files WHERE id=?", (int(file_id),))
@@ -730,24 +875,29 @@ class AtlasStore:
                         "(industry_group, cleared_at, cleared_files) VALUES(?,?,?)",
                         (group, utc_now(), 0),
                     )
-                self._conn.commit()
+                cur.execute("DELETE FROM atlas_offchain WHERE industry_group=?", (group,))
+                conn.execute("COMMIT")
             except Exception:
-                self._conn.rollback()
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            self._invalidate()
-            return {
-                "fileName": row["file_name"],
-                "industryGroup": group,
-                "remaining": remaining,
-            }
+        self._invalidate(group)
+        return {
+            "fileName": row["file_name"],
+            "industryGroup": group,
+            "remaining": remaining,
+        }
 
-
-    def _invalidate(self):
-        """写入/删除后统一失效三处缓存，并递增数据修订号。"""
-        self._revision += 1
-        self._merged_cache.clear()
-        self._offchain_cache.clear()
-        self._stats_cache = None
+    def _invalidate(self, group=None):
+        """写入/删除后统一失效缓存，并递增数据修订号。"""
+        with self._lock:
+            self._revision += 1
+            self._stats_cache = None
+        for callback in list(self._invalidate_hooks):
+            try:
+                callback(group)
+            except Exception:  # noqa: BLE001 —— 缓存清理失败不应影响写入结果
+                pass
 
     @property
     def revision(self):
@@ -762,44 +912,66 @@ class AtlasStore:
         连标记一起清掉，合并读取变回 None。
         """
         group = normalize_group(industry_group)
-        with self._lock:
-            rows = self._conn.execute(
-                "SELECT id FROM atlas_files WHERE industry_group=?", (group,)
-            ).fetchall()
-            cur = self._conn.cursor()
+        with self._write_connection() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
+                removed = cur.execute(
+                    "SELECT COUNT(*) FROM atlas_files WHERE industry_group=?", (group,)
+                ).fetchone()[0]
                 cur.execute("DELETE FROM atlas_files WHERE industry_group=?", (group,))
                 if cleared:
                     cur.execute(
                         "INSERT OR REPLACE INTO atlas_group_state"
                         "(industry_group, cleared_at, cleared_files) VALUES(?,?,?)",
-                        (group, utc_now(), len(rows)),
+                        (group, utc_now(), removed),
                     )
                 else:
                     cur.execute(
                         "DELETE FROM atlas_group_state WHERE industry_group=?", (group,)
                     )
-                self._conn.commit()
+                cur.execute("DELETE FROM atlas_offchain WHERE industry_group=?", (group,))
+                conn.execute("COMMIT")
             except Exception:
-                self._conn.rollback()
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            self._invalidate()
-            return len(rows)
+        self._invalidate(group)
+        return removed
 
-    def replace_group(self, industry_group, file_name, file_kind, content, payload=None):
+    def replace_group(
+        self,
+        industry_group,
+        file_name,
+        file_kind,
+        content,
+        payload=None,
+        payload_json=None,
+        summary=None,
+        offchain_rows=None,
+    ):
         """用一个新数据包整包替换该产业组的全部上传数据（单事务，原子替换）。
 
         导入新的 ZIP 时调用：旧包（含历史遗留的单表 Excel）连同原件与解析结果
         一次性清空，随后写入新包。期间不会出现「新旧两套表混在一起」。
         返回 {"fileId", "replaced"}（replaced 是被清掉的旧文件数）。
+
+        内存优化：调用方可先算好 payload_json / summary / offchain_rows 并释放
+        payload 对象，避免「解析对象 + JSON 字符串 + 索引」同时驻留（见 service）。
         """
         group = normalize_group(industry_group)
         name = str(file_name or "").strip() or "未命名数据包"
         blob = bytes(content or b"")
-        payload_json = json.dumps(payload or {}, ensure_ascii=False)
-        with self._lock:
-            cur = self._conn.cursor()
+        if payload_json is None:
+            payload_json = json.dumps(payload or {}, ensure_ascii=False)
+        if summary is None:
+            summary = payload_summary_from_dict(payload or {})
+        summary_json = json.dumps(summary, ensure_ascii=False)
+        if offchain_rows is None:
+            offchain_rows = build_offchain_rows(payload or {})
+        content_sha = hashlib.sha256(blob).hexdigest()
+        with self._write_connection() as conn:
+            cur = conn.cursor()
             try:
                 cur.execute("BEGIN IMMEDIATE")
                 replaced = cur.execute(
@@ -818,20 +990,37 @@ class AtlasStore:
                         name,
                         str(file_kind or ""),
                         len(blob),
-                        hashlib.sha256(blob).hexdigest(),
+                        content_sha,
                         utc_now(),
                         sqlite3.Binary(blob),
                         payload_json,
-                        json.dumps(payload_summary_from_dict(payload or {}), ensure_ascii=False),
+                        summary_json,
                     ),
                 )
                 file_id = cur.lastrowid
-                self._conn.commit()
+                # 链外关系索引随数据包一起落库：之后选中企业只查一行（几十 KB），
+                # 不用在请求时重新解析上百 MB 的 payload。
+                cur.execute("DELETE FROM atlas_offchain WHERE industry_group=?", (group,))
+                if offchain_rows:
+                    cur.executemany(
+                        "INSERT OR REPLACE INTO atlas_offchain"
+                        "(industry_group, anchor, relations_json) VALUES(?,?,?)",
+                        ((group, anchor, text) for anchor, text in offchain_rows),
+                    )
+                else:
+                    # 哨兵行：表示该组索引已生成（只是没有链外关系），避免每次请求重算。
+                    cur.execute(
+                        "INSERT OR REPLACE INTO atlas_offchain"
+                        "(industry_group, anchor, relations_json) VALUES(?,?,?)",
+                        (group, "", "[]"),
+                    )
+                conn.execute("COMMIT")
             except Exception:
-                self._conn.rollback()
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            self._invalidate()
-            return {"fileId": file_id, "replaced": replaced}
+        self._invalidate(group)
+        return {"fileId": file_id, "replaced": replaced}
 
     def cleared_state(self, industry_group):
         """该产业组是否处于「已清空」状态（删光了上传文件）。"""
@@ -878,6 +1067,47 @@ class AtlasStore:
                 }
             )
         return files
+
+    def group_meta(self, industry_group):
+        """轻量读取产业组元数据（不触碰 payload_json），用于 ETag / 存在性判断。
+
+        返回 None 表示从未上传；返回 {"industryId", "files", "cleared",
+        "clearedAt", "uploadedAt", "version"}，字段口径与 read_merged 的返回一致。
+        """
+        group = normalize_group(industry_group)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, file_name, file_kind, file_size, uploaded_at"
+                " FROM atlas_files WHERE industry_group=? ORDER BY uploaded_at ASC, id ASC",
+                (group,),
+            ).fetchall()
+            state = None
+            if not rows:
+                state = self._conn.execute(
+                    "SELECT cleared_at FROM atlas_group_state WHERE industry_group=?",
+                    (group,),
+                ).fetchone()
+        if not rows and not state:
+            return None
+        files = [
+            {
+                "id": row["id"],
+                "fileName": row["file_name"],
+                "kind": row["file_kind"],
+                "size": row["file_size"],
+                "uploadedAt": row["uploaded_at"],
+            }
+            for row in rows
+        ]
+        cleared_at = state["cleared_at"] if state else ""
+        return {
+            "version": MERGED_VERSION,
+            "industryId": group,
+            "files": files,
+            "cleared": bool(state),
+            "clearedAt": cleared_at,
+            "uploadedAt": max((item["uploadedAt"] for item in files), default=cleared_at),
+        }
 
     def read_file_content(self, file_id):
         """取回 Excel 原件字节。返回 (file_name, content_bytes) 或 None。"""
@@ -960,25 +1190,11 @@ class AtlasStore:
         company_meta = {}
         warnings: list = []
         file_summaries = []
-        # 缓存指纹：任一文件被覆盖 / 删除 / 回填都会变化。用元数据（id / 上传时间 /
-        # 原件大小）即可 —— 进程内的写入路径都会主动清缓存（upsert_file /
-        # write_payload / delete_file / restore），跨进程改库按约定重启服务。
-        signature = tuple(
-            (row["id"], row["uploaded_at"], row["file_size"]) for row in rows
-        )
         trim = bool(trim)
-        cached = self._merged_cache.get((group, trim))
-        if cached and cached[0] == signature:
-            return cached[1]
-        # 缓存未命中才把解析结果读出来（这是唯一需要读大 blob 的地方）。
-        with self._lock:
-            payload_rows = self._conn.execute(
-                "SELECT id, payload_json FROM atlas_files WHERE industry_group=?",
-                (group,),
-            ).fetchall()
-        payload_by_id = {row["id"]: row["payload_json"] for row in payload_rows}
-        for row in rows:
-            payload = json.loads(payload_by_id.get(row["id"]) or "{}")
+        # 不缓存合并结果对象（单个 trim 包可达数百 MB）：流式逐文件读取解析，
+        # 用完即释放；序列化字节由 HTTP 层的 gzip 缓存复用。
+        for row in self._iter_payload_rows(group):
+            payload = json.loads(row["payload_json"] or "{}")
             data = payload.get("data") or {}
             for company in data.get("companies") or []:
                 key = str(company.get("id") or company.get("name") or "")
@@ -1023,8 +1239,9 @@ class AtlasStore:
                 key = marketing_record_key(record)
                 if key:
                     marketing_records[key] = record
-            for company_id, detail in (payload.get("details") or {}).items():
-                details[str(company_id)] = detail
+            if not trim:
+                for company_id, detail in (payload.get("details") or {}).items():
+                    details[str(company_id)] = detail
             meta = data.get("meta") if isinstance(data.get("meta"), dict) else None
             if meta:
                 latest_meta = meta
@@ -1069,6 +1286,10 @@ class AtlasStore:
                     "marketingCount": len(data.get("marketingRecords") or []),
                 }
             )
+            # payload 里的企业 / 关系对象已被 merged 引用；外层 dict 及时释放，
+            # 避免多文件场景下上一份大 payload 仍驻留内存。
+            payload = None
+            data = None
 
         merged = dict(company_meta or latest_meta)
         merged.setdefault(
@@ -1249,8 +1470,6 @@ class AtlasStore:
             # trim 模式不随包返回，避免首屏传输上百 MB。
             "details": {} if trim else details,
         }
-        with self._lock:
-            self._merged_cache[(group, trim)] = (signature, result)
         return result
 
     def read_merged_by_file_id(self, file_id):
@@ -1265,81 +1484,105 @@ class AtlasStore:
 
     # ---- 链外供销关系（地图选中企业时展开） --------------------------------
 
-    def _offchain_index(self, industry_group):
-        """按「锚点企业在链、对端不在链」建索引并缓存。
+    def _offchain_row(self, group, anchor):
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT relations_json FROM atlas_offchain WHERE industry_group=? AND anchor=?",
+                (group, anchor),
+            ).fetchone()
+        return row["relations_json"] if row else None
 
-        trim 包为了首屏体积把这类关系全裁掉了（算力 10 万行 → 3 千行），
-        但选中企业时需要把它们画在点位周围，所以单独按产业组做一份精简索引：
-        {企业名: [关系(只留地图要用的字段)]}，写操作时整体失效。
-        """
-        group = normalize_group(industry_group)
-        cached = self._offchain_cache.get(group)
-        if cached is not None:
-            return cached
+    def _build_offchain_rows_from_db(self, group):
+        """从库里已有 payload 构建链外关系索引行（仅供升级前的旧数据补建）。"""
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT payload_json FROM atlas_files"
-                " WHERE industry_group=? ORDER BY uploaded_at ASC, id ASC",
-                (group,),
-            ).fetchall()
-        if not rows:
-            return {}
-        company_names: set = set()
-        payloads = []
-        for row in rows:
-            data = (json.loads(row["payload_json"] or "{}").get("data") or {})
-            payloads.append(data)
-            for company in data.get("companies") or []:
-                name = str(company.get("name") or "").strip()
-                if name:
-                    company_names.add(name)
-        index: dict = {}
-        for data in payloads:
-            for relation in data.get("relations") or []:
-                if str(relation.get("relationType") or "") not in ("客户", "供应商"):
-                    continue
-                source = str(relation.get("from") or "").strip()
-                target = str(relation.get("to") or "").strip()
-                if not source or not target:
-                    continue
-                anchor = peer = ""
-                if source in company_names and target not in company_names:
-                    anchor, peer = source, target
-                elif target in company_names and source not in company_names:
-                    anchor, peer = target, source
-                else:
-                    continue
-                index.setdefault(anchor, []).append(
-                    {
-                        "id": relation.get("id"),
-                        "from": source,
-                        "to": target,
-                        "relationType": relation.get("relationType"),
-                        "relationLabel": relation.get("relationLabel") or "",
-                        "source": relation.get("source") or "",
-                        "sourceTable": relation.get("sourceTable") or "",
-                        "relDate": relation.get("relDate") or "",
-                        "depth": relation.get("depth"),
-                        "peer": peer,
-                    }
+            row_count = self._conn.execute(
+                "SELECT COUNT(*) FROM atlas_files WHERE industry_group=?", (group,)
+            ).fetchone()[0]
+        parts_by_anchor: dict = {}
+        if row_count <= 1:
+            for row in self._iter_payload_rows(group):
+                data = json.loads(row["payload_json"] or "{}").get("data") or {}
+                names = {
+                    str(company.get("name") or "").strip()
+                    for company in data.get("companies") or []
+                    if str(company.get("name") or "").strip()
+                }
+                collect_offchain_parts(data, names, parts_by_anchor)
+                data = None
+        else:
+            names: set = set()
+            for row in self._iter_payload_rows(group):
+                data = json.loads(row["payload_json"] or "{}").get("data") or {}
+                names.update(
+                    str(company.get("name") or "").strip()
+                    for company in data.get("companies") or []
+                    if str(company.get("name") or "").strip()
                 )
-        # 进程内缓存：任何写操作（上传 / 覆盖 / 删除）都会 clear，
-        # 不必每次请求都读几十 MB 的 payload 算指纹（warm 请求 ~0.6s → 亚毫秒级）。
-        with self._lock:
-            self._offchain_cache[group] = index
-        return index
+                data = None
+            for row in self._iter_payload_rows(group):
+                data = json.loads(row["payload_json"] or "{}").get("data") or {}
+                collect_offchain_parts(data, names, parts_by_anchor)
+                data = None
+        return [
+            (anchor, "[" + ",".join(parts) + "]")
+            for anchor, parts in parts_by_anchor.items()
+            if parts
+        ]
+
+    def _ensure_offchain_index(self, industry_group):
+        """旧库按需生成链外关系索引并落表（新上传的数据包已在落库时生成）。"""
+        group = normalize_group(industry_group)
+        with HEAVY_MEMORY_LOCK:
+            with self._lock:
+                if self._conn.execute(
+                    "SELECT 1 FROM atlas_offchain WHERE industry_group=? LIMIT 1", (group,)
+                ).fetchone():
+                    return True
+                has_files = self._conn.execute(
+                    "SELECT 1 FROM atlas_files WHERE industry_group=? LIMIT 1", (group,)
+                ).fetchone()
+            if not has_files:
+                return False
+            rows = self._build_offchain_rows_from_db(group)
+            with self._write_connection() as conn:
+                cur = conn.cursor()
+                try:
+                    cur.execute("BEGIN IMMEDIATE")
+                    cur.execute("DELETE FROM atlas_offchain WHERE industry_group=?", (group,))
+                    if rows:
+                        cur.executemany(
+                            "INSERT OR REPLACE INTO atlas_offchain"
+                            "(industry_group, anchor, relations_json) VALUES(?,?,?)",
+                            ((group, anchor, text) for anchor, text in rows),
+                        )
+                    else:
+                        cur.execute(
+                            "INSERT OR REPLACE INTO atlas_offchain"
+                            "(industry_group, anchor, relations_json) VALUES(?,?,?)",
+                            (group, "", "[]"),
+                        )
+                    conn.execute("COMMIT")
+                except Exception:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+            return True
 
     def offchain_relations(self, industry_group, company_name, limit=600):
         """某在链企业的链外供销关系（对端没有坐标，前端按固定半径环绕绘制）。
 
         返回 {"company", "relations": [...], "peerCount", "total", "truncated"}；
         企业不存在或没有链外对端时 relations 为空数组。
+        索引按企业分行落库，每次只读一行（几十 KB），无需常驻大内存。
         """
         name = str(company_name or "").strip()
         if not name:
             return None
-        index = self._offchain_index(industry_group)
-        relations = index.get(name) or []
+        group = normalize_group(industry_group)
+        text = self._offchain_row(group, name)
+        if text is None and self._ensure_offchain_index(group):
+            text = self._offchain_row(group, name)
+        relations = json.loads(text) if text else []
         peers = {item["peer"] for item in relations}
         limited = relations[: max(0, int(limit or 0))] if limit else relations
         return {

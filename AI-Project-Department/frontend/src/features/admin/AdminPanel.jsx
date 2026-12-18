@@ -1,28 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ADMIN_PASSWORD } from './atlasDataSource';
 import {
-  ADMIN_PASSWORD,
-  applyCompanyDetails,
-  attachTopShareholders,
-  clearAtlasOverride,
-  mergeAtlasPayloads,
-  parseAtlasUploads,
-  readAtlasOverride,
-  saveAtlasOverride,
-} from './atlasDataSource';
-import {
-  buildCompanyDetailMap,
   deleteCompanyDetails,
   deleteUploadedFile,
   getUploadedFile,
   listUploadedFiles,
-  readCompanyDetails,
   saveCompanyDetails,
-  saveUploadedFiles,
 } from './atlasUploadArchive';
 import {
   ATLAS_ZIP_TABLE_COUNT,
   ATLAS_ZIP_TABLES,
-  extractZipEntry,
   readZipEntries,
   validateZipTables,
 } from './atlasZipPackage';
@@ -32,10 +19,8 @@ import {
   fetchAtlasFileContent,
   fetchAtlasMerged,
   listAtlasFiles,
-  uploadAtlasPayload,
   uploadAtlasZip,
 } from './atlasBackend';
-import { parseUploadsInWorker, parseWorkerSupported } from './atlasParseClient';
 import AdminFinReportTab from './AdminFinReportTab';
 import AdminIndustryReportTab from './AdminIndustryReportTab';
 import UploadHistoryModal, { UploadHistoryAuthModal } from './UploadHistoryModal';
@@ -49,8 +34,6 @@ const POLICY_CHAIN_BY_INDUSTRY = {
   集成电路: '集成电路',
 };
 import './AdminPanel.css';
-
-const ZIP_TYPE = 'application/zip';
 
 const formatTime = (iso) => {
   if (!iso) return '';
@@ -80,110 +63,6 @@ const triggerDownload = (blob, fileName) => {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 };
 
-// 大表解析是同步 CPU 操作：先让浏览器把进度渲染出来，再继续下一步。
-const yieldToPaint = () =>
-  new Promise((resolve) => {
-    if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => setTimeout(resolve, 0));
-    } else {
-      setTimeout(resolve, 0);
-    }
-  });
-
-// 进度权重：读目录 2 / 表名校验 7 / 解压 11 / 解析 66 / 合并 4 / 落库 7 / 同步 3。
-const P_CHECK = 9;
-const P_UNZIP_END = 20;
-const P_PARSE_END = 86;
-const P_MERGE_END = 90;
-const P_UPLOAD_END = 97;
-
-/**
- * 解析数据包：读目录 → 校验 11 张表名 → 逐张解压 → 逐张解析。
- * 表名不对直接抛错（压缩包不会被上传，库里数据一点不动）。
- */
-async function parseAtlasZip(buffer, industry, onStage = () => {}) {
-  const { entries } = readZipEntries(buffer);
-  const check = validateZipTables(entries);
-  if (!check.ok) {
-    const failure = new Error(check.problems.join('；'));
-    failure.zipProblems = check.problems;
-    failure.zipCheck = check;
-    throw failure;
-  }
-  onStage({
-    percent: P_CHECK,
-    stage: `表名校验通过：${check.tableCount} / ${ATLAS_ZIP_TABLE_COUNT} 张`,
-    tablesDone: 0,
-    tablesTotal: check.tableCount,
-  });
-
-  // 解压：11 张表合计几十 MB，实测 <1 秒；进度按张数推进。
-  const uploads = [];
-  for (let index = 0; index < check.tables.length; index += 1) {
-    const table = check.tables[index];
-    const bytes = await extractZipEntry(buffer, table);
-    uploads.push({ name: table.shortName, buffer: bytes, size: bytes.length });
-    onStage({
-      percent: P_CHECK + ((P_UNZIP_END - P_CHECK) * (index + 1)) / check.tables.length,
-      stage: `正在解压 ${index + 1}/${check.tables.length}：${table.shortName}`,
-    });
-  }
-
-  // 解析：进度按「已完成的表体积」加权 —— 关系表 14 MB、骨架表 10 KB，
-  // 按张数平均会让人误以为卡住。
-  const totalBytes = uploads.reduce((sum, item) => sum + Math.max(1, item.size || 1), 0);
-  const progressFor = (index, count, name) => {
-    const doneBytes = uploads
-      .slice(0, index)
-      .reduce((sum, item) => sum + Math.max(1, item.size || 1), 0);
-    onStage({
-      percent: P_UNZIP_END + ((P_PARSE_END - P_UNZIP_END) * doneBytes) / totalBytes,
-      stage: `正在解析 ${index + 1}/${count} 张表：${name}`,
-      tablesDone: index,
-      tablesTotal: count,
-    });
-  };
-
-  let parsedFiles = null;
-  if (parseWorkerSupported()) {
-    try {
-      const results = await parseUploadsInWorker(uploads, industry, {
-        onProgress: ({ index, total, name }) => progressFor(index, total, name),
-      });
-      parsedFiles = results.map((result) => ({
-        name: result.name,
-        recognized: result.recognized,
-        data: result.data,
-      }));
-    } catch (failure) {
-      // 后台线程不可用（打包/浏览器限制）→ 回退主线程解析。
-      console.warn('[atlas] 回退主线程解析：', failure?.message || failure);
-      parsedFiles = null;
-    }
-  }
-  if (!parsedFiles) {
-    parsedFiles = [];
-    for (let index = 0; index < uploads.length; index += 1) {
-      const upload = uploads[index];
-      progressFor(index, uploads.length, upload.name);
-      await yieldToPaint();
-      const parsed = parseAtlasUploads([upload], industry, { allowEmptyCompanies: true });
-      parsedFiles.push({
-        name: upload.name,
-        recognized: parsed.recognized,
-        data: parsed.data,
-      });
-    }
-  }
-  onStage({
-    percent: P_PARSE_END,
-    stage: `${ATLAS_ZIP_TABLE_COUNT} 张表解析完成`,
-    tablesDone: uploads.length,
-    tablesTotal: uploads.length,
-  });
-  return { check, parsedFiles };
-}
-
 export default function AdminPanel({
   industry,
   initialSection = 'atlas',
@@ -198,7 +77,7 @@ export default function AdminPanel({
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [job, setJob] = useState(null);
-  const [status, setStatus] = useState(() => readAtlasOverride(industry));
+  const [status, setStatus] = useState(null);
   const [archiveFiles, setArchiveFiles] = useState([]);
   const [backendFiles, setBackendFiles] = useState(null);
   const [backendHint, setBackendHint] = useState('');
@@ -228,15 +107,14 @@ export default function AdminPanel({
     const merged = await fetchAtlasMerged(industry);
     if (merged?.data) {
       const cleared = Boolean(merged.cleared);
-      const saved = saveAtlasOverride(industry, {
-        fileName: cleared ? '' : merged.fileName || '（剩余上传文件）',
-        cleared,
-        data: merged.data,
-        uploadedAt: merged.uploadedAt,
-      });
       const companies = merged.data.companies || [];
       await saveCompanyDetails(industry, companies);
-      setStatus({ ...saved, data: merged.data });
+      setStatus({
+        fileName: cleared ? '' : merged.fileName || '（剩余上传文件）',
+        cleared,
+        uploadedAt: merged.uploadedAt,
+        data: merged.data,
+      });
       // 关系数按展示口径统计：两端都在剩余企业里的关系才会上图。
       const names = new Set(companies.map((company) => String(company.name || '').trim()));
       const relations = (merged.data.relations || []).filter(
@@ -246,8 +124,7 @@ export default function AdminPanel({
       ).length;
       return { companies: companies.length, relations, files: (merged.files || []).length };
     }
-    // 后端没有任何文件（已恢复默认）：清空本地缓存，回到内置静态数据。
-    clearAtlasOverride(industry);
+    // 后端没有任何文件（已恢复默认）：清掉本浏览器详情归档，回到内置静态数据。
     await deleteCompanyDetails(industry);
     setStatus(null);
     return { companies: 0, relations: 0, files: 0 };
@@ -267,23 +144,6 @@ export default function AdminPanel({
     setSyncing('');
     setLocalOnly(false);
   }, [industry]);
-
-  // 详情长文本存在 IndexedDB：读取存档后补回企业简介 / 主营业务 / 实控人 / 高管。
-  useEffect(() => {
-    let active = true;
-    const raw = readAtlasOverride(industry);
-    setStatus(raw);
-    if (raw?.data) {
-      readCompanyDetails(industry)
-        .then((details) => {
-          if (active) setStatus({ ...raw, data: applyCompanyDetails(raw.data, details) });
-        })
-        .catch(() => {});
-    }
-    return () => {
-      active = false;
-    };
-  }, [industry, unlocked]);
 
   useEffect(() => {
     if (!unlocked) return;
@@ -318,17 +178,8 @@ export default function AdminPanel({
           setBackendFiles(files);
           setBackendHint('');
         }
-        // 后端文件更新时间晚于本地缓存 → 说明别处（含本机另一次上传）已重传，
-        // 本地缓存的解析结果（例如旧口径的一级/二级环节）必须被覆盖。
-        const latest = files.reduce(
-          (max, file) => Math.max(max, Date.parse(file.uploadedAt || '') || 0),
-          0,
-        );
-        const local = readAtlasOverride(industry);
-        const localAt = Date.parse(local?.uploadedAt || '') || 0;
-        if (active && (!local || latest > localAt)) {
-          await reloadFromBackend();
-        }
+        // 面板状态完全以后端合并数据为准（浏览器不保存解析结果缓存）。
+        if (active) await reloadFromBackend();
         if (active) {
           setArchiveFiles(await listUploadedFiles(industry).catch(() => []));
         }
@@ -391,184 +242,84 @@ export default function AdminPanel({
     try {
       const raw = await file.arrayBuffer();
       if (raw.byteLength === 0) throw new Error('压缩包是空的');
-      applyStage({ percent: 2 });
-
-      const { check, parsedFiles } = await parseAtlasZip(raw, industry, applyStage);
-
-      const perFile = parsedFiles.map((result) => ({
-        parsed: {
-          companies: result.data?.companies || [],
-          relations: result.data?.relations || [],
-          capitalEvents: result.data?.capitalEvents || [],
-          projectEvents: result.data?.projectEvents || [],
-          biddingEvents: result.data?.biddingEvents || [],
-          bondEvents: result.data?.bondEvents || [],
-          marketingRecords: result.data?.marketingRecords || [],
-          // 骨架表的二级 / 三级环节顺序与「普惠授信额度 / 科技型企业评级」两张表
-          // 也必须带进合并，否则合并后这两类数据直接变空（图谱按行序排、评级与额度全「—」）。
-          chainOrder: result.data?.chainOrder || [],
-          chainSectors: result.data?.chainSectors || {},
-          chainTertiary: result.data?.chainTertiary || {},
-          inclusiveLimits: result.data?.inclusiveLimits || [],
-          techRatings: result.data?.techRatings || [],
-          recognized: result.recognized || [],
-        },
-        enriched: attachTopShareholders(result.data),
-      }));
-
-      // 合并多表：企业按名称去重、事件去重。
-      // 落库版本保留全部关系（含对端不在链的供销关系）——后端按展示口径裁剪，
-      // 选中企业时再按需取链外对端；裁过的版本只用于本地缓存与提示文案。
-      applyStage({ percent: 87, stage: '正在合并企业与关系数据…' });
-      await yieldToPaint();
-      const parts = perFile.map((item) => item.parsed);
-      const labels = perFile.map((item) => item.parsed.recognized?.[0] || '');
-      const mergedStore = mergeAtlasPayloads(parts, industry, labels, {
-        keepAllRelations: true,
+      applyStage({ percent: 4, stage: '正在校验压缩包表名…' });
+      const { entries } = readZipEntries(raw);
+      const check = validateZipTables(entries);
+      if (!check.ok) {
+        const failure = new Error(check.problems.join('；'));
+        failure.zipProblems = check.problems;
+        failure.zipCheck = check;
+        throw failure;
+      }
+      applyStage({
+        percent: 8,
+        stage: `表名校验通过：${check.tableCount} / ${ATLAS_ZIP_TABLE_COUNT} 张`,
+        tablesDone: check.tableCount,
+        tablesTotal: check.tableCount,
       });
-      const mergedEnriched = attachTopShareholders(mergedStore.data);
-      // mergedView 是「展示口径的 payload 本体」（attachTopShareholders 返回的就是 payload，
-      // 不再包一层 data），后续所有取值都直接落在它上面。
-      const mergedView =
-        attachTopShareholders(mergeAtlasPayloads(parts, industry, labels).data) || mergedStore.data;
-      applyStage({ percent: P_MERGE_END });
-
-      // 落后端数据库（可用时）：先整包替换（清旧包），再写入解析结果。
-      let backendSaved = false;
-      let backendNote = '';
-      if (await atlasBackendAvailable()) {
-        try {
-          applyStage({ percent: 91, stage: '正在上传数据包并覆盖旧数据… 0%' });
-          let lastZipPercent = -1;
-          const uploaded = await uploadAtlasZip(industry, {
-            name: file.name,
-            buffer: raw,
-            tableCount: check.tableCount,
-            onProgress: (ratio) => {
-              const percent = Math.min(100, Math.round(ratio * 100));
-              if (percent === lastZipPercent) return;
-              lastZipPercent = percent;
-              // 进度只更新文案，百分比在 91→94 之间微步推进（不抢跑后续阶段）。
-              applyStage({
-                percent: 91 + (percent / 100) * 3,
-                stage: `正在上传数据包并覆盖旧数据… ${percent}%`,
-              });
-            },
+      if (!(await atlasBackendAvailable())) {
+        throw new Error('后端数据服务未连接，无法导入数据包（产业图谱由后端解析并落库）。');
+      }
+      let lastZipPercent = -1;
+      applyStage({ percent: 12, stage: '正在上传压缩包… 0%' });
+      const uploaded = await uploadAtlasZip(industry, {
+        name: file.name,
+        buffer: raw,
+        tableCount: check.tableCount,
+        onProgress: (ratio) => {
+          const percent = Math.min(100, Math.round(ratio * 100));
+          if (percent === lastZipPercent) return;
+          lastZipPercent = percent;
+          applyStage({
+            percent: 12 + (percent / 100) * 48,
+            stage: `正在上传压缩包… ${percent}%`,
           });
-          applyStage({ percent: 94, stage: '正在压缩并写入解析结果… 0%' });
-          let lastPayloadPercent = -1;
-          await uploadAtlasPayload(
-            uploaded.fileId,
-            {
-              data: mergedEnriched,
-              details: buildCompanyDetailMap(mergedEnriched.companies || []),
-            },
-            {
-              onProgress: (ratio) => {
-                const percent = Math.min(100, Math.round(ratio * 100));
-                if (percent === lastPayloadPercent) return;
-                lastPayloadPercent = percent;
-                applyStage({
-                  percent: 94 + (percent / 100) * 4,
-                  stage: `正在写入解析结果… ${percent}%`,
-                });
-              },
-            },
-          );
-          backendSaved = true;
-        } catch (failure) {
-          backendNote = `后端落库失败（${failure?.message || failure}）。`;
-        }
-      } else {
-        backendNote = '后端数据服务未连接。';
-      }
-      applyStage({ percent: P_UPLOAD_END });
-
-      // 本地缓存：后端落库成功时以后端合并数据为准，保证刷新后读到的与权威数据一致。
-      let finalData;
-      let finalFileName;
-      let finalUploadedAt;
-      if (backendSaved) {
-        applyStage({ percent: 98, stage: '正在同步前台数据…' });
-        const remote = await fetchAtlasMerged(industry);
-        finalData = remote?.data || mergedView;
-        finalFileName = remote?.fileName || file.name;
-        finalUploadedAt = remote?.uploadedAt || new Date().toISOString();
-        await saveCompanyDetails(
-          industry,
-          attachTopShareholders(finalData)?.companies || finalData?.companies || [],
-        );
-      } else {
-        // 后端不可用：本地缓存只存展示口径（localStorage 装不下十万条关系），
-        // 详情仍然写全量（IndexedDB 容量足够，详情卡要用）。
-        finalData = mergedView;
-        finalFileName = file.name;
-        finalUploadedAt = new Date().toISOString();
-        await saveCompanyDetails(industry, mergedEnriched.companies || []);
-      }
-      const saved = saveAtlasOverride(industry, {
-        fileName: finalFileName,
-        data: finalData,
-        uploadedAt: finalUploadedAt,
-        localOnly: !backendSaved,
+        },
       });
-      setStatus({ ...saved, data: finalData });
-      setLocalOnly(!backendSaved);
-
-      // 原件归档到 IndexedDB（后端不可用时的离线回退）：一个包只存一份，旧的先清掉。
-      let archiveNote = '';
+      applyStage({ percent: 62, stage: '后端正在解析数据包（约需数十秒）…' });
+      applyStage({ percent: 88, stage: '正在同步前台数据…' });
+      const merged = await fetchAtlasMerged(industry);
+      const data = merged?.data || null;
+      const companies = data?.companies || [];
+      await saveCompanyDetails(industry, companies);
+      // 后台数据包已成为唯一数据来源：清掉该产业旧的浏览器本地原件归档，避免与新包混淆。
       try {
         for (const local of await listUploadedFiles(industry)) {
           await deleteUploadedFile(local.id);
         }
-        await saveUploadedFiles(industry, [
-          {
-            name: file.name,
-            size: raw.byteLength,
-            uploadedAt: new Date().toISOString(),
-            blob: new Blob([raw], { type: ZIP_TYPE }),
-          },
-        ]);
-        setArchiveFiles(await listUploadedFiles(industry));
-      } catch (failure) {
-        const reason = failure?.message || String(failure);
-        setArchiveError(`原件归档失败：${reason}`);
-        archiveNote = '（原件归档失败，可在下方下载由解析数据重建的文件）';
+        setArchiveFiles([]);
+      } catch {
+        // 本地归档清理失败不影响导入结果
       }
-      if (backendSaved) setBackendFiles(await listAtlasFiles(industry));
+      setBackendFiles(await listAtlasFiles(industry));
+      setStatus({
+        fileName: merged?.fileName || uploaded?.fileName || file.name,
+        uploadedAt: merged?.uploadedAt || new Date().toISOString(),
+        data,
+      });
+      setLocalOnly(false);
 
-      const summary = {
-        companies: (mergedView.companies || []).length,
-        // 口径与落库一致：mergedStore 保留全部关系，summary.relationCount 只数供销关系，
-        // 会少算股东 / 投资等类型，这里直接报实际写入的关系条数。
-        relations: mergedStore.relations?.length ?? mergedStore.summary?.relationCount ?? 0,
-        capital: (mergedView.capitalEvents || []).length,
-        projects: (mergedView.projectEvents || []).length,
-        bidding: (mergedView.biddingEvents || []).length,
-        bond: (mergedView.bondEvents || []).length,
-        marketing: (mergedView.marketingRecords || []).length,
-      };
-      const emptyLine = summary.companies ? '' : '数据包里没有企业信息表数据，地图暂无企业点位。';
-      if (backendSaved) {
-        const backendLine = '已整包替换后端数据（旧数据包已永久删除），其他浏览器访问同一数据源。';
-        applyStage({ status: 'done', percent: 100, stage: '导入完成' });
-        setMessage(
-          `导入成功：${ATLAS_ZIP_TABLE_COUNT} 张表已校验并解析，本次 ${summary.companies} 家企业 / ${summary.relations} 条关系${
-            summary.capital ? ` / ${summary.capital} 条资本市场波动` : ''
-          }${summary.projects ? ` / ${summary.projects} 个重大项目` : ''}${
-            summary.bidding ? ` / ${summary.bidding} 条招投标` : ''
-          }${summary.bond ? ` / ${summary.bond} 条债券发行` : ''}${
-            summary.marketing ? ` / ${summary.marketing} 家营销状态` : ''
-          }。${backendLine}${emptyLine}${archiveNote}`,
-        );
-      } else {
-        // 后端没写成：解析结果只落到了本浏览器 localStorage，而前台页面只读后端数据源。
-        // 不能再显示「导入成功」把用户带到空白页面 —— 明确报错并保留本地副本供重试。
-        applyStage({ status: 'error', percent: 100, stage: '未写入后端（仅本浏览器）' });
-        setError(
-          `${backendNote} 本次解析结果仅保存在当前浏览器，前台页面不会展示这批数据（其他浏览器也看不到）。请确认后端服务与网络正常、上传不超时后重新导入。`,
-        );
-      }
+      const summary = uploaded?.summary || {};
+      const companyCount = Number(summary.companyCount ?? companies.length);
+      const relationCount = Number(summary.relationCount ?? (data?.relations || []).length);
+      const capitalCount = Number(summary.capitalCount ?? (data?.capitalEvents || []).length);
+      const projectCount = Number(summary.projectCount ?? (data?.projectEvents || []).length);
+      const biddingCount = Number(summary.biddingCount ?? (data?.biddingEvents || []).length);
+      const bondCount = Number(summary.bondCount ?? (data?.bondEvents || []).length);
+      const marketingCount = Number(
+        summary.marketingCount ?? (data?.marketingRecords || []).length,
+      );
+      const emptyLine = companyCount ? '' : '数据包里没有企业信息表数据，地图暂无企业点位。';
+      applyStage({ status: 'done', percent: 100, stage: '导入完成' });
+      setMessage(
+        `导入成功：${ATLAS_ZIP_TABLE_COUNT} 张表已由后端校验并解析，本次 ${companyCount} 家企业 / ${relationCount} 条关系${
+          capitalCount ? ` / ${capitalCount} 条资本市场波动` : ''
+        }${projectCount ? ` / ${projectCount} 个重大项目` : ''}${
+          biddingCount ? ` / ${biddingCount} 条招投标` : ''
+        }${bondCount ? ` / ${bondCount} 条债券发行` : ''}${
+          marketingCount ? ` / ${marketingCount} 家营销状态` : ''
+        }。已整包替换后端数据（旧数据包已永久删除），其他浏览器访问同一数据源。${emptyLine}`,
+      );
       onDataSourceChange?.();
     } catch (failure) {
       const problems = failure?.zipProblems || [];
@@ -640,7 +391,6 @@ export default function AdminPanel({
         await reloadFromBackend();
         setBackendFiles(await listAtlasFiles(industry).catch(() => []));
       } else {
-        clearAtlasOverride(industry);
         await deleteCompanyDetails(industry);
         setStatus(null);
       }

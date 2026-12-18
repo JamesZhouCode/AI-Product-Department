@@ -378,6 +378,10 @@ CREATE TABLE IF NOT EXISTS fr_reconciliation_check (
 CREATE INDEX IF NOT EXISTS ix_fr_recon_company_period_status
   ON fr_reconciliation_check(company_id, period_code, status, id);
 
+-- /api/health 每次按状态汇总勾稽结果；大量行时只走上面的复合索引会全扫，补覆盖索引。
+CREATE INDEX IF NOT EXISTS ix_fr_recon_status
+  ON fr_reconciliation_check(status);
+
 -- ============================================================================
 -- 四、总览 9 项核心财务指标视图 + 受控物化汇总表 + FTS5 全文检索表
 -- 口径对齐 doc/整体产业链的展示财务指标.xlsx（已纠偏毛利率公式，剔除净资产<=0的ROE）

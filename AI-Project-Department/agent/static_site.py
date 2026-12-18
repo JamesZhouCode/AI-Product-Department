@@ -11,9 +11,11 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import gzip
 import io
 import mimetypes
+import threading
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -34,8 +36,12 @@ EXTRA_TYPES = {
 COMPRESSIBLE = {".html", ".js", ".mjs", ".css", ".json", ".svg", ".txt", ".map", ".webmanifest"}
 
 GZIP_MIN_BYTES = 1024
-GZIP_CACHE_MAX_ENTRIES = 24
+GZIP_CACHE_MAX_ENTRIES = 64
+# 压缩缓存总字节上限：多人同时加载同一批 JS 时只压一次、直接从内存回写。
+GZIP_CACHE_MAX_BYTES = 96 * 1024 * 1024
 CHUNK = 256 * 1024
+# Range 分片超过该大小时改为边读边写，避免恶意/异常的大 Range 一次读入内存。
+RANGE_MEMORY_LIMIT = 1024 * 1024
 
 
 def _parse_range(header: str, size: int) -> tuple[int, int] | str | None:
@@ -70,8 +76,10 @@ class StaticSite:
 
     def __init__(self, root: str | Path):
         self.root = Path(root).resolve()
-        self._gzip_cache: dict[tuple[str, int, int], bytes] = {}
+        self._gzip_cache: "OrderedDict[tuple, bytes]" = OrderedDict()
         self._gzip_bytes = 0
+        self._gzip_lock = threading.Lock()
+        self._gzip_build_locks: dict[str, threading.Lock] = {}
 
     @property
     def available(self) -> bool:
@@ -118,23 +126,42 @@ class StaticSite:
 
     def _gzip_payload(self, path: Path, mtime: int, size: int) -> bytes:
         key = (str(path), mtime, size)
-        cached = self._gzip_cache.get(key)
-        if cached is not None:
-            return cached
-        raw = path.read_bytes()
-        # GzipFile 写法兼容到 Python 3.7（gzip.compress 的 mtime 参数 3.8 才有）
-        buffer = io.BytesIO()
-        with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as gz:
-            gz.write(raw)
-        packed = buffer.getvalue()
-        if len(packed) >= size:  # 压不动就别压
-            return raw
-        while len(self._gzip_cache) >= GZIP_CACHE_MAX_ENTRIES:
-            oldest = next(iter(self._gzip_cache))
-            self._gzip_bytes -= len(self._gzip_cache.pop(oldest))
-        self._gzip_cache[key] = packed
-        self._gzip_bytes += len(packed)
-        return packed
+        with self._gzip_lock:
+            cached = self._gzip_cache.get(key)
+            if cached is not None:
+                self._gzip_cache.move_to_end(key)
+                return cached
+            build_lock = self._gzip_build_locks.setdefault(str(path), threading.Lock())
+        # 同一文件并发冷请求只压缩一次，其余等待结果，避免重复占用 CPU/内存。
+        with build_lock:
+            with self._gzip_lock:
+                cached = self._gzip_cache.get(key)
+                if cached is not None:
+                    return cached
+            raw = path.read_bytes()
+            # GzipFile 写法兼容到 Python 3.7（gzip.compress 的 mtime 参数 3.8 才有）
+            buffer = io.BytesIO()
+            with gzip.GzipFile(fileobj=buffer, mode="wb", compresslevel=6, mtime=0) as gz:
+                gz.write(raw)
+            packed = buffer.getvalue()
+            if len(packed) >= size:  # 压不动就别压
+                return raw
+            with self._gzip_lock:
+                old = self._gzip_cache.pop(key, None)
+                if old is not None:
+                    self._gzip_bytes -= len(old)
+                self._gzip_cache[key] = packed
+                self._gzip_bytes += len(packed)
+                while (
+                    len(self._gzip_cache) > 1
+                    and (
+                        len(self._gzip_cache) > GZIP_CACHE_MAX_ENTRIES
+                        or self._gzip_bytes > GZIP_CACHE_MAX_BYTES
+                    )
+                ):
+                    _, evicted = self._gzip_cache.popitem(last=False)
+                    self._gzip_bytes -= len(evicted)
+            return packed
 
     # ---------- 主入口 ----------
 
@@ -186,6 +213,7 @@ class StaticSite:
         body: bytes | None = None
         status = 200
         extra: dict[str, str] = {}
+        range_span: tuple[int, int] | None = None
 
         range_header = handler.headers.get("Range")
         if range_header and size > 0:
@@ -198,16 +226,26 @@ class StaticSite:
                 return True
             if isinstance(parsed, tuple):
                 start, end = parsed
-                with open(target, "rb") as fh:
-                    fh.seek(start)
-                    body = fh.read(end - start + 1)
                 status = 206
                 extra["Content-Range"] = f"bytes {start}-{end}/{size}"
+                range_span = (start, end)
+                # 地图瓦片分片通常很小，直接读入内存一次写出；超大区间走流式。
+                if end - start + 1 <= RANGE_MEMORY_LIMIT:
+                    with open(target, "rb") as fh:
+                        fh.seek(start)
+                        body = fh.read(end - start + 1)
 
-        if body is None and gzip_ok:
+        if body is None and range_span is None and gzip_ok:
             body = self._gzip_payload(target, mtime, size)
             if len(body) < size:
                 extra["Content-Encoding"] = "gzip"
+
+        if body is not None:
+            content_length = len(body)
+        elif range_span is not None:
+            content_length = range_span[1] - range_span[0] + 1
+        else:
+            content_length = size
 
         handler.send_response(status)
         handler.send_header("Content-Type", mime)
@@ -217,15 +255,26 @@ class StaticSite:
         handler.send_header("Last-Modified", handler.date_time_string(mtime))
         for key, value in extra.items():
             handler.send_header(key, value)
-        handler.send_header(
-            "Content-Length", str(len(body) if body is not None else size)
-        )
+        handler.send_header("Content-Length", str(content_length))
         handler.end_headers()
 
         if head_only:
             return True
         if body is not None:
             handler.wfile.write(body)
+            return True
+        if range_span is not None:
+            # 大 Range 分片：边读边写，不把整段读进内存
+            start, end = range_span
+            with open(target, "rb") as fh:
+                fh.seek(start)
+                remaining = end - start + 1
+                while remaining > 0:
+                    chunk = fh.read(min(CHUNK, remaining))
+                    if not chunk:
+                        break
+                    handler.wfile.write(chunk)
+                    remaining -= len(chunk)
             return True
 
         # 大文件（地图瓦片包）分块写出，避免一次性读进内存

@@ -649,6 +649,48 @@ class OffChainRelationsTest(unittest.TestCase):
         self.assertEqual(result["total"], 2)
 
 
+class OffchainPersistenceTest(unittest.TestCase):
+    """链外关系索引随数据包落库：选中企业只查一行，不再常驻大内存索引。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = AtlasStore(Path(self.tmp.name) / "atlas.db")
+
+    def tearDown(self):
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_replace_group_persists_rows_and_delete_clears_them(self):
+        payload = {
+            "data": {
+                "schemaVersion": 3,
+                "industry": "算力产业",
+                "companies": [{"id": "cp-1", "name": "甲公司"}, {"id": "cp-2", "name": "乙公司"}],
+                "relations": [
+                    {"id": "r1", "from": "甲公司", "to": "丙公司", "relationType": "客户"},
+                    {"id": "r2", "from": "甲公司", "to": "乙公司", "relationType": "客户"},
+                ],
+            },
+            "details": {},
+        }
+        self.store.replace_group("compute", "包.zip", "产业图谱数据包", b"PK..", payload=payload)
+        with self.store._lock:
+            rows = self.store._conn.execute(
+                "SELECT anchor, relations_json FROM atlas_offchain"
+                " WHERE industry_group='compute' AND anchor<>''"
+            ).fetchall()
+        self.assertEqual([row["anchor"] for row in rows], ["甲公司"])
+        result = self.store.offchain_relations("compute", "甲公司")
+        self.assertEqual([item["id"] for item in result["relations"]], ["r1"])
+        self.assertEqual(result["relations"][0]["peer"], "丙公司")
+        self.store.delete_group("compute")
+        with self.store._lock:
+            count = self.store._conn.execute(
+                "SELECT COUNT(*) FROM atlas_offchain WHERE industry_group='compute'"
+            ).fetchone()[0]
+        self.assertEqual(count, 0)
+
+
 class DeletionTest(unittest.TestCase):
     """删除语义：永久删除，没有回收站。
 

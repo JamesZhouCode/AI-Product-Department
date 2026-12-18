@@ -35,12 +35,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import OrderedDict
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -54,9 +56,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from atlas_store import (  # noqa: E402
     AtlasStore,
+    HEAVY_MEMORY_LOCK,
+    build_offchain_rows,
     normalize_group,
+    payload_summary_from_dict,
     utc_now,
 )
+from atlas_zip_parser import parse_atlas_zip, payload_summary  # noqa: E402
 from compat import safe_unlink  # noqa: E402
 from finreport_review import ReviewConflict, ReviewRequired  # noqa: E402
 from finreport_store import FinReportStore, normalize_chain_code, security_code, zip_company_name, zip_stock_code  # noqa: E402
@@ -120,13 +126,19 @@ _REPORT_ID_RE = re.compile(r"^/api/reports/([A-Za-z0-9_-]+)(/pdf)?$")
 MAX_REPORT_PARSED_BYTES = 32 * 1024 * 1024
 MAX_REPORT_PDF_BYTES = 100 * 1024 * 1024
 
-# /api/atlas/data 的「序列化结果」缓存：合并数据本身有缓存，但每次请求仍要
-# json.dumps 整包（储能 33 MB）再 gzip（约 2 秒 CPU），文件没变时结果逐字节相同。
-# 这里把序列化后的字节按 (产业组, trim, ETag) 存下来，配合 ETag / 304：
-# 命中缓存直接回写字节（毫秒级），浏览器再次进入页面时只剩一次 304 协商。
-_DATA_BODY_CACHE: dict = {}
+# /api/atlas/data 的响应字节缓存：合并数据对象不再常驻内存（储能单个 trim 包
+# 反序列化后可达数百 MB，多人并发时每个产业组各留一份会挤爆 2GB 内存）。
+# 这里只缓存「gzip 压缩后的序列化字节」（储能约 5 MB）：命中后直接回写，
+# 再次进入页面只剩一次 304 协商。键为 (产业组, trim, ETag)；写入/删除后由
+# store 的 invalidator 回调清理。
+_DATA_BODY_CACHE: "OrderedDict[tuple, dict]" = OrderedDict()
 _DATA_BODY_CACHE_LOCK = threading.Lock()
-_DATA_BODY_CACHE_MAX = 6
+_DATA_BODY_CACHE_BYTES = 0
+_DATA_BODY_CACHE_MAX_BYTES = int(os.environ.get("ATLAS_DATA_CACHE_MB") or "64") * 1024 * 1024
+# 重型任务串行锁（与 atlas_store 共享）：数据包冷构建（反序列化上百 MB +
+# 合并 + 压缩）、链外索引补建、上传解析落库共用，避免并发内存峰值叠加把
+# 2GB 机器 OOM。命中字节缓存的普通数据请求不拿这把锁，不受影响。
+_HEAVY_WORK_LOCK = HEAVY_MEMORY_LOCK
 # 进程启动标识：重启后 ETag 一定变化，浏览器不会拿旧副本跟我们协商 304。
 _PROCESS_EPOCH = os.urandom(4).hex()
 
@@ -155,44 +167,219 @@ def data_etag(merged: dict, revision: int = 0) -> str:
     return '"%s"' % digest[:32]
 
 
-def data_body_entry(key, merged):
-    """取（或生成）某份合并数据的已序列化字节 [原始, gzip]。
+def _data_body_get(key):
+    with _DATA_BODY_CACHE_LOCK:
+        entry = _DATA_BODY_CACHE.get(key)
+        if entry is not None:
+            _DATA_BODY_CACHE.move_to_end(key)
+        return entry
 
-    储能整包 33 MB，json.dumps + gzip 约 4~5 秒；生成一次后所有请求直接复用。
-    """
+
+def _data_body_put(key, gz: bytes, raw_len: int) -> None:
+    global _DATA_BODY_CACHE_BYTES
     with _DATA_BODY_CACHE_LOCK:
-        cached = _DATA_BODY_CACHE.get(key)
-    if cached is not None:
-        return cached
-    raw = json.dumps(merged, ensure_ascii=False).encode("utf-8")
-    entry = [raw, gzip.compress(raw, 6)]
+        old = _DATA_BODY_CACHE.pop(key, None)
+        if old is not None:
+            _DATA_BODY_CACHE_BYTES -= len(old["gz"])
+        _DATA_BODY_CACHE[key] = {"gz": gz, "raw_len": raw_len}
+        _DATA_BODY_CACHE_BYTES += len(gz)
+        # 超出预算时按 LRU 淘汰旧条目；至少保留最新一条（单组数据仍可服务）。
+        while len(_DATA_BODY_CACHE) > 1 and _DATA_BODY_CACHE_BYTES > _DATA_BODY_CACHE_MAX_BYTES:
+            _, evicted = _DATA_BODY_CACHE.popitem(last=False)
+            _DATA_BODY_CACHE_BYTES -= len(evicted["gz"])
+
+
+def clear_atlas_data_cache(group=None) -> None:
+    """写操作后清理已序列化字节缓存；group 为空表示全部清理。"""
+    global _DATA_BODY_CACHE_BYTES
+    normalized = normalize_group(group) if group else None
     with _DATA_BODY_CACHE_LOCK:
-        if len(_DATA_BODY_CACHE) >= _DATA_BODY_CACHE_MAX:
+        if normalized is None:
             _DATA_BODY_CACHE.clear()
-        _DATA_BODY_CACHE[key] = entry
-    return entry
+            _DATA_BODY_CACHE_BYTES = 0
+            return
+        for key in [item for item in _DATA_BODY_CACHE if item[0] == normalized]:
+            evicted = _DATA_BODY_CACHE.pop(key)
+            _DATA_BODY_CACHE_BYTES -= len(evicted["gz"])
+
+
+# JSON 响应字节缓存（序列化 + gzip 结果）：/api/finreport/index 这类响应原始 JSON
+# 可达数百 KB，每个请求都重新 json.dumps + gzip 在 2 核机器上是可观的 CPU 开销。
+# 只缓存调用方显式传入 cache_key 的产物，key 里带数据版本号，写操作后自动失效。
+_JSON_BODY_CACHE: "OrderedDict[tuple, tuple[bytes, bool]]" = OrderedDict()
+_JSON_BODY_CACHE_LOCK = threading.Lock()
+_JSON_BODY_CACHE_BYTES = 0
+_JSON_BODY_CACHE_MAX_BYTES = int(os.environ.get("ATLAS_JSON_CACHE_MB") or "24") * 1024 * 1024
+_JSON_BODY_CACHE_MAX_ENTRIES = 64
+
+
+def _json_body_get(key):
+    with _JSON_BODY_CACHE_LOCK:
+        entry = _JSON_BODY_CACHE.get(key)
+        if entry is not None:
+            _JSON_BODY_CACHE.move_to_end(key)
+        return entry
+
+
+def _json_body_put(key, body: bytes, compressed: bool) -> None:
+    global _JSON_BODY_CACHE_BYTES
+    with _JSON_BODY_CACHE_LOCK:
+        old = _JSON_BODY_CACHE.pop(key, None)
+        if old is not None:
+            _JSON_BODY_CACHE_BYTES -= len(old[0])
+        _JSON_BODY_CACHE[key] = (body, compressed)
+        _JSON_BODY_CACHE_BYTES += len(body)
+        while len(_JSON_BODY_CACHE) > 1 and (
+            len(_JSON_BODY_CACHE) > _JSON_BODY_CACHE_MAX_ENTRIES
+            or _JSON_BODY_CACHE_BYTES > _JSON_BODY_CACHE_MAX_BYTES
+        ):
+            _, evicted = _JSON_BODY_CACHE.popitem(last=False)
+            _JSON_BODY_CACHE_BYTES -= len(evicted[0])
+
+
+# 冷构建子进程脚本：把「读 payload + 合并 + json.dumps + gzip」放到独立进程，
+# 主进程在这几秒里不占 GIL，其它用户的静态资源 / health / 已缓存数据照常响应。
+_ATLAS_BUILDER_SCRIPT = Path(__file__).resolve().with_name("atlas_cache_builder.py")
+_SUBPROCESS_BUILD_BROKEN = False
+_BUILD_TIMEOUT_SECONDS = 300
+
+
+def _build_in_subprocess(store, group, trim):
+    """在子进程里构建某产业组的数据体；无数据返回 None，失败抛异常。"""
+    db_path = str(getattr(store, "_path", "") or "")
+    if not db_path or not Path(db_path).is_file() or not _ATLAS_BUILDER_SCRIPT.is_file():
+        raise RuntimeError("缺少数据库路径或子进程构建脚本")
+    completed = subprocess.run(
+        [sys.executable, str(_ATLAS_BUILDER_SCRIPT), db_path, group, "1" if trim else "0"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=_BUILD_TIMEOUT_SECONDS,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError(detail[-400:] or f"子进程退出码 {completed.returncode}")
+    raw = completed.stdout
+    split = raw.find(b"\n")
+    if split <= 0:
+        raise RuntimeError("子进程输出格式异常")
+    try:
+        raw_len = int(raw[:split].decode("ascii"))
+    except ValueError as failure:
+        raise RuntimeError("子进程输出格式异常") from failure
+    if raw_len <= 0:
+        return None
+    return {"gz": raw[split + 1 :], "raw_len": raw_len}
+
+
+def _build_atlas_body(store, group, trim):
+    """构建某份合并数据的 gzip 字节：{"gz", "raw_len"}，无数据返回 None。
+
+    优先在独立子进程做（不阻塞主进程里的其它请求）；子进程不可用时退回进程内构建。
+    """
+    global _SUBPROCESS_BUILD_BROKEN
+    if not _SUBPROCESS_BUILD_BROKEN:
+        try:
+            return _build_in_subprocess(store, group, trim)
+        except Exception as failure:  # noqa: BLE001 —— 退回进程内构建，保证功能可用
+            _SUBPROCESS_BUILD_BROKEN = True
+            print(f"[atlas] 子进程构建失败，回退进程内构建：{failure}", flush=True)
+    merged = store.read_merged(group, trim=trim)
+    if not merged:
+        return None
+    raw = json.dumps(merged, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    del merged
+    gz = gzip.compress(raw, 6)
+    raw_len = len(raw)
+    del raw
+    return {"gz": gz, "raw_len": raw_len}
+
+
+def get_atlas_data_body(store, group, trim, etag):
+    """取（或单飞构建）某份合并数据的 gzip 字节：{"gz", "raw_len"}。
+
+    构建期间全局只允许一个线程（_HEAVY_WORK_LOCK）：并发冷请求会排队等待，
+    而不是各自把上百 MB 的 payload 解析一遍。真正的解析/压缩在子进程里做，
+    等待期间主进程释放 GIL，其它用户的普通请求不受影响。
+    """
+    key = (group, trim, etag)
+    entry = _data_body_get(key)
+    if entry is not None:
+        return entry
+    with _HEAVY_WORK_LOCK:
+        entry = _data_body_get(key)
+        if entry is not None:
+            return entry
+        built = _build_atlas_body(store, group, trim)
+        if built is None:
+            return None
+        _data_body_put(key, built["gz"], built["raw_len"])
+        return {"gz": built["gz"], "raw_len": built["raw_len"]}
 
 
 def warm_atlas_data_cache(store):
-    """启动后台预热：把各产业 trim 包先算好，首个用户请求不用等 8 秒。
+    """启动后台预热：把各产业 trim 包先压成 gzip 字节缓存，首个用户不用等数秒。
 
     预热失败不影响服务（用户请求会走原来的即时计算路径）。
     """
     for group in ("storage", "compute", "integrated-circuit"):
         try:
-            merged = store.read_merged(group, trim=True)
-            if not merged:
+            meta = store.group_meta(group)
+            if not meta:
                 continue
-            etag = data_etag(merged, getattr(store, "revision", 0))
-            data_body_entry((group, True, etag), merged)
+            etag = data_etag(meta, getattr(store, "revision", 0))
+            get_atlas_data_body(store, group, True, etag)
         except Exception:  # noqa: BLE001 —— 预热是尽力而为
             continue
 
+
+class AtlasHTTPServer(ThreadingHTTPServer):
+    """带连接上限与更大监听队列的多线程 HTTP 服务器。
+
+    - request_queue_size 默认只有 5，几十人同时打开页面会被内核排队/丢连接；
+    - 每个连接一个线程（HTTP/1.1 keep-alive），空连接靠 handler.timeout 回收；
+    - 连接数超过上限时直接回 503，避免线程与内存被打满。
+    """
+
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, server_address, RequestHandlerClass, max_connections=None):
+        raw = max_connections or os.environ.get("ATLAS_MAX_CONNECTIONS") or 512
+        self.max_connections = max(16, int(raw))
+        self._connection_slots = threading.BoundedSemaphore(self.max_connections)
+        super().__init__(server_address, RequestHandlerClass)
+
+    def process_request(self, request, client_address):
+        if not self._connection_slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Type: text/plain; charset=utf-8\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._connection_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._connection_slots.release()
 
 
 class AtlasServiceHandler(BaseHTTPRequestHandler):
     server_version = "AtlasDataService/1.0"
     protocol_version = "HTTP/1.1"
+    # 空闲 keep-alive 连接 60 秒后关闭，释放线程；同时作为大响应写超时上限。
+    timeout = 60
+    disable_nagle_algorithm = True
     store: AtlasStore = None  # 由 serve() 注入
     finreport_store: FinReportStore | None = None  # 由 serve() 注入
     finreport_importer: FinReportZipImportManager = FinReportZipImportManager()
@@ -242,11 +429,32 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
-    def _send_json(self, status, payload):
+    def _send_json(self, status, payload, cache_key=None):
+        accepts_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        if cache_key is not None and status == 200 and accepts_gzip:
+            entry = _json_body_get(cache_key)
+            if entry is None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                if len(raw) >= 4096:
+                    packed = gzip.compress(raw, 6)
+                    entry = (packed, True) if len(packed) < len(raw) else (raw, False)
+                else:
+                    entry = (raw, False)
+                _json_body_put(cache_key, entry[0], entry[1])
+            body, compressed = entry
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            if compressed:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         # 合并数据源含数万条关系，未压缩可达上百 MB；浏览器自带解压，
         # 压缩后通常只剩 1/5 ~ 1/10，首屏拉取时间大幅下降。
-        accepts_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
         compressed = accepts_gzip and len(body) >= 4096
         if compressed:
             body = gzip.compress(body, 6)
@@ -555,13 +763,13 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": "payload 需包含 data 对象"})
         if not self.store.write_payload(file_id, payload):
             return self._send_json(404, {"error": f"文件 {file_id} 不存在，请先上传原件"})
-        merged = self.store.read_merged_by_file_id(file_id)
+        group = self.store.file_group(file_id)
         return self._send_json(
             200,
             {
                 "fileId": file_id,
                 "saved": True,
-                "industryId": merged["industryId"] if merged else None,
+                "industryId": group,
                 "message": "解析数据已落库（整包覆盖）",
             },
         )
@@ -572,20 +780,14 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": "缺少 industry 参数"})
         # trim=1：按展示口径裁剪（关系只留链内、详情不随包），首屏专用。
         trim = str(params.get("trim") or "").lower() in ("1", "true", "yes")
-        merged = self.store.read_merged(industry, trim=trim)
-        if not merged:
+        group = normalize_group(industry)
+        # 轻量元数据算 ETag：不再为了判断「变没变」把上百 MB 的 payload 加载一遍。
+        meta = self.store.group_meta(group)
+        if meta is None:
             return self._send_json(
-                200, {"version": 3, "industryId": normalize_group(industry), "data": None}
+                200, {"version": 3, "industryId": group, "data": None}
             )
-        return self._send_atlas_data(merged, normalize_group(industry), trim)
-
-    def _send_atlas_data(self, merged, group, trim):
-        """回写合并数据：序列化字节缓存 + ETag/304，避免每次整包重算。
-
-        首次请求仍需 json.dumps + gzip（储能约 5~6 秒）；之后同一份文件指纹
-        命中缓存后是毫秒级，浏览器重进页面走 If-None-Match 只剩一次 304。
-        """
-        etag = data_etag(merged, getattr(self.store, "revision", 0))
+        etag = data_etag(meta, getattr(self.store, "revision", 0))
         if (self.headers.get("If-None-Match") or "").strip() == etag:
             self.send_response(304)
             self.send_header("ETag", etag)
@@ -593,15 +795,21 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return None
-        key = (group, trim, etag)
-        raw, gz = data_body_entry(key, merged)
-        compressed = "gzip" in (self.headers.get("Accept-Encoding") or "").lower() and len(raw) >= 4096
-        body = gz if compressed else raw
+        entry = get_atlas_data_body(self.store, group, trim, etag)
+        if entry is None:
+            # 极端竞态：查完元数据后数据恰好被删除/回退，按未上传处理。
+            return self._send_json(
+                200, {"version": 3, "industryId": group, "data": None}
+            )
+        accepts_gzip = "gzip" in (self.headers.get("Accept-Encoding") or "").lower()
+        compressed = accepts_gzip and entry["raw_len"] >= 4096
+        # 缓存只存 gzip 字节；极少数不支持 gzip 的客户端现场解压回原文。
+        body = entry["gz"] if compressed else gzip.decompress(entry["gz"])
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         if compressed:
             self.send_header("Content-Encoding", "gzip")
-            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("ETag", etag)
         # no-cache：允许浏览器存副本但每次必须回源校验；文件没变就 304，
@@ -654,9 +862,10 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         removed = self.store.delete_file(file_id) if group else None
         if not removed:
             return self._send_json(404, {"error": f"文件 {file_id} 不存在"})
-        merged = self.store.read_merged(group)
-        files = (merged or {}).get("files") or []
-        companies = ((merged or {}).get("data") or {}).get("companies") or []
+        # 计数直接走轻量元数据，不再为了两个数字把整包 payload 合并解析一遍。
+        files = self.store.list_files(group)
+        cleared = self.store.cleared_state(group) is not None
+        company_count = sum(int(item.get("companyCount") or 0) for item in files)
         return self._send_json(
             200,
             {
@@ -665,8 +874,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 "fileName": removed["fileName"],
                 "industryId": group,
                 "remainingFiles": len(files),
-                "companyCount": len(companies),
-                "cleared": bool((merged or {}).get("cleared")),
+                "companyCount": company_count,
+                "cleared": cleared,
                 "restorable": False,
                 "message": "已永久删除，不可恢复",
             },
@@ -701,11 +910,10 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         )
 
     def _handle_zip_replace(self, params):
-        """上传产业图谱数据包（10 张表的 ZIP），整包替换该产业组的旧数据。
+        """上传产业图谱数据包（11 张表的 ZIP），由后端校验表名、解析并整包替换旧数据。
 
-        表名校验由前端在解析前完成（不合格的包根本不会上传）；服务端这里只做
-        结构校验：必须是 ZIP、至少含一份 .xlsx —— 防止手工调用接口把非压缩包
-        写进库，导致后续解析出空数据。
+        解析在落库之前完成：表名不对、解析失败都直接返回 400，原数据保持不变。
+        浏览器只负责上传压缩包，不再解析 Excel，也不再写 localStorage。
         """
         if not self._check_token():
             return None
@@ -729,8 +937,34 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             return self._send_json(400, {"error": f"压缩包已损坏：{failure}"})
         if not members:
             return self._send_json(400, {"error": "压缩包里没有任何 Excel 表（.xlsx / .xls）"})
-        replaced = self.store.replace_group(industry, name, kind, body, payload=None)
-        self._record_upload(KIND_ATLAS)
+        # 解析与落库都吃内存（储能峰值数百 MB）：与数据包冷构建共用一把串行锁，
+        # 避免两个上传或「上传 + 冷构建」同时进行把 2GB 内存打满。
+        with _HEAVY_WORK_LOCK:
+            try:
+                payload = parse_atlas_zip(body, industry)
+            except ValueError as failure:
+                return self._send_json(400, {"error": f"数据包解析失败：{failure}"})
+            except Exception as failure:  # noqa: BLE001 —— 解析异常不暴露堆栈给前端
+                traceback.print_exc()
+                return self._send_json(500, {"error": f"数据包解析失败：{failure}"})
+            # 趁 payload 还在内存里一次算好摘要、链外关系索引和 JSON 字符串，
+            # 随后释放 payload 对象，避免落库时多份大对象叠加。
+            summary = payload_summary(payload)
+            store_summary = payload_summary_from_dict(payload)
+            offchain_rows = build_offchain_rows(payload)
+            payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            del payload
+            replaced = self.store.replace_group(
+                industry,
+                name,
+                kind,
+                body,
+                payload_json=payload_json,
+                summary=store_summary,
+                offchain_rows=offchain_rows,
+            )
+            del payload_json, offchain_rows
+            self._record_upload(KIND_ATLAS)
         return self._send_json(
             200,
             {
@@ -740,7 +974,8 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 "memberCount": len(members),
                 "tables": int(tables) if str(tables).isdigit() else len(members),
                 "replacedFiles": replaced["replaced"],
-                "message": "数据包已落库，旧数据已整包替换",
+                "summary": summary,
+                "message": "数据包已由后端解析并落库，旧数据已整包替换",
             },
         )
 
@@ -1114,7 +1349,12 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         if not self._require_finreport():
             return None
         year = self._parse_year_param(params, 2025)
-        return self._send_json(200, self.finreport_store.read_chains_meta(year=year))
+        payload = self.finreport_store.read_chains_meta(year=year)
+        return self._send_json(
+            200,
+            payload,
+            cache_key=("finreport-chains", self.finreport_store.version, year),
+        )
 
     def _handle_finreport_companies(self, params):
         if not self._require_finreport():
@@ -1145,7 +1385,23 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 ids=ids,
                 year=year,
             )
-            return self._send_json(200, payload)
+            cache_key = None
+            if ids is None:
+                cache_key = (
+                    "finreport-companies",
+                    self.finreport_store.version,
+                    year,
+                    normalize_chain_code(chain_key) if chain_key else "",
+                    segment,
+                    sub_segment,
+                    include_cross,
+                    query,
+                    sort,
+                    page,
+                    page_size,
+                    cursor or "",
+                )
+            return self._send_json(200, payload, cache_key=cache_key)
         except ValueError as exc:
             return self._send_json(400, {"error": str(exc)})
 
@@ -1169,7 +1425,13 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
             return None
         year = self._parse_year_param(params, 2025)
         chain_key = unquote(params.get("chain") or "").strip() or None
-        return self._send_json(200, self.finreport_store.read_catalog(year=year, chain_code=chain_key))
+        payload = self.finreport_store.read_catalog(year=year, chain_code=chain_key)
+        normalized = normalize_chain_code(chain_key) if chain_key else ""
+        return self._send_json(
+            200,
+            payload,
+            cache_key=("finreport-catalog", self.finreport_store.version, year, normalized),
+        )
 
     def _handle_finreport_admin_summary(self, params):
         if not self._check_token() or not self._require_finreport():
@@ -1533,6 +1795,8 @@ def _runtime_banner() -> str:
 
 def serve():
     store = AtlasStore(DB_PATH)
+    # 上传 / 删除后自动清掉对应产业的序列化字节缓存，避免旧数据常驻内存。
+    store.add_invalidator(clear_atlas_data_cache)
     fr_store = FinReportStore(FINREPORT_DB_PATH)
     cleanup_stale_temp_zips(fr_store)
     policy_store = PolicyStore(POLICY_DB_PATH)
@@ -1543,10 +1807,9 @@ def serve():
     AtlasServiceHandler.policy_store = policy_store
     AtlasServiceHandler.report_store = report_store
     AtlasServiceHandler.upload_history = upload_history
-    server = ThreadingHTTPServer((HOST, PORT), AtlasServiceHandler)
-    server.daemon_threads = True
-    # 后台预热序列化缓存：首个用户打开产业链页面时直接命中字节缓存（毫秒级），
-    # 而不是现算 json.dumps + gzip（储能约 8 秒，正是首屏偶发空白的来源）。
+    server = AtlasHTTPServer((HOST, PORT), AtlasServiceHandler)
+    # 后台预热 gzip 字节缓存：首个用户打开产业链页面时直接命中（毫秒级），
+    # 而不是现算 json.loads + 合并 + 压缩（储能约 8 秒）。
     threading.Thread(target=warm_atlas_data_cache, args=(store,), daemon=True).start()
     print(
         f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"

@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import gzip
 import io
 import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 import service as service_module
 from atlas_store import AtlasStore
+from openpyxl import Workbook
 from upload_history import UploadHistoryStore
 
 
@@ -26,6 +31,83 @@ def make_payload(company_id, name="甲公司"):
         },
         "details": {company_id: {"companyProfile": "简介"}},
     }
+
+
+def xlsx_bytes(rows, sheet_title="Sheet1"):
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_title
+    for row in rows:
+        sheet.append(row)
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return buffer.getvalue()
+
+
+def build_atlas_zip():
+    """构造一个最小但合法的 11 表产业图谱数据包（用于后端解析测试）。"""
+    buffer = io.BytesIO()
+    archive = zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED)
+    archive.writestr(
+        "包/产业链骨架_20261217.xlsx",
+        xlsx_bytes(
+            [
+                ["行业", "序号", "一级环节", "二级环节"],
+                ["算力", 1, "算力设备与网络", "服务器"],
+            ],
+            "产业链骨架",
+        ),
+    )
+    archive.writestr(
+        "包/企业信息表_20261217.xlsx",
+        xlsx_bytes(
+            [
+                ["企业名称", "统一社会信用代码", "一级环节", "二级环节", "省", "市", "上市标识", "经纬度", "分层"],
+                ["甲公司", "91310000000000001A", "算力设备与网络", "服务器", "上海市", "上海市", "是", "121.47,31.23", "头部"],
+                ["乙公司", "91310000000000002B", "算力设备与网络", "服务器", "上海市", "上海市", "否", "121.48,31.24", "腰部"],
+            ],
+            "企业信息表",
+        ),
+    )
+    relations_book = Workbook()
+    customers = relations_book.active
+    customers.title = "客户"
+    for row in [
+        ["企业名称", "客户名称", "合作金额(万元)"],
+        ["甲公司", "乙公司", "100"],
+    ]:
+        customers.append(row)
+    shareholders = relations_book.create_sheet("股权_股东")
+    for row in [
+        ["企业名称", "股东名称", "占比(%)"],
+        ["甲公司", "张三", "60"],
+    ]:
+        shareholders.append(row)
+    rel_buffer = io.BytesIO()
+    relations_book.save(rel_buffer)
+    archive.writestr("包/企业关系_20261217.xlsx", rel_buffer.getvalue())
+    archive.writestr(
+        "包/企业营销信息表_20261217.xlsx",
+        xlsx_bytes(
+            [
+                ["企业名称", "已营销", "已开户", "已存款", "已贷款"],
+                ["甲公司", "是", "是", "否", "否"],
+            ],
+            "企业营销信息表",
+        ),
+    )
+    for name in (
+        "招投标信息表_20261217.xlsx",
+        "债券信息表_20261217.xlsx",
+        "科技型企业评级_20261217.xlsx",
+        "普惠授信额度_20261217.xlsx",
+        "展会信息_20261217.xlsx",
+        "项目信息表_20261217.xlsx",
+        "资本市场波动_20261217.xlsx",
+    ):
+        archive.writestr(f"包/{name}", xlsx_bytes([["说明"], ["空表"]], "Sheet1"))
+    archive.close()
+    return buffer.getvalue()
 
 
 class AtlasServiceTest(unittest.TestCase):
@@ -73,6 +155,53 @@ class AtlasServiceTest(unittest.TestCase):
         return status, json.loads(raw.decode("utf-8"))
 
     # ---- 用例 -------------------------------------------------------------
+
+    def test_atlas_data_gzip_single_flight_and_304(self):
+        payload = make_payload("gzip-1", "并发测试公司")
+        # 补足体积，让响应达到 gzip 压缩阈值（>= 4096 字节）。
+        payload["data"]["companies"][0]["note"] = "x" * 5000
+        self.addCleanup(
+            self.request, "DELETE", "/api/atlas/group?industry=power&revert=1"
+        )
+        status, raw = self.request(
+            "PUT",
+            "/api/atlas/file?industry=power&name=gzip.xlsx&kind=%E4%BC%81%E4%B8%9A%E4%BF%A1%E6%81%AF%E8%A1%A8",
+            b"XLSX-BYTES",
+        )
+        self.assertEqual(status, 200)
+        file_id = json.loads(raw.decode("utf-8"))["fileId"]
+        status, _ = self.json_request("POST", f"/api/atlas/file/{file_id}/data", payload)
+        self.assertEqual(status, 200)
+        service_module.clear_atlas_data_cache("power")
+        headers = {"Accept-Encoding": "gzip"}
+        with mock.patch.object(
+            service_module, "_build_atlas_body", wraps=service_module._build_atlas_body
+        ) as spy:
+            def fetch(_):
+                request = urllib.request.Request(
+                    self.base + "/api/atlas/data?industry=power&trim=1", headers=headers
+                )
+                with urllib.request.urlopen(request, timeout=15) as response:
+                    return response.status, response.headers, response.read()
+
+            # 8 个并发冷请求：只允许一个线程构建合并数据（单飞），其余复用结果。
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                results = list(pool.map(fetch, range(8)))
+            self.assertEqual(spy.call_count, 1, "并发冷请求只应构建一次合并数据")
+            for status, response_headers, body in results:
+                self.assertEqual(status, 200)
+                self.assertEqual(response_headers.get("Content-Encoding"), "gzip")
+                decoded = json.loads(gzip.decompress(body).decode("utf-8"))
+                self.assertEqual(decoded["data"]["companies"][0]["name"], "并发测试公司")
+            etag = results[0][1]["ETag"]
+            request = urllib.request.Request(
+                self.base + "/api/atlas/data?industry=power&trim=1",
+                headers={**headers, "If-None-Match": etag},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(request, timeout=15)
+            self.assertEqual(caught.exception.code, 304)
+            self.assertEqual(spy.call_count, 1, "304 不应重新构建数据")
 
     def test_health_lists_industries(self):
         status, payload = self.json_request("GET", "/api/health")
@@ -212,37 +341,61 @@ class AtlasServiceTest(unittest.TestCase):
         self.assertEqual(status, 404)
 
     def test_zip_replace_via_http(self):
-        """整包替换：旧文件全部清掉，新包落库后可写入解析结果。"""
+        """整包替换：后端解析 ZIP 并落库，旧文件全部清掉，无需前端再 POST payload。"""
         first = self.json_request(
             "PUT", "/api/atlas/file?industry=compute&name=old1.xlsx", None, {"Content-Type": "application/octet-stream"}
         )[1]
         self.json_request("PUT", "/api/atlas/file?industry=compute&name=old2.xlsx", None, {"Content-Type": "application/octet-stream"})
-        buffer = io.BytesIO()
-        archive = zipfile.ZipFile(buffer, "w")
-        archive.writestr("包/企业信息表.xlsx", b"x")
-        archive.writestr("包/企业关系.xlsx", b"y")
-        archive.close()
-        body = buffer.getvalue()
+        body = build_atlas_zip()
         status, raw = self.request(
             "PUT",
-            "/api/atlas/zip?industry=compute&name=%E7%AE%97%E5%8A%9B_%E5%BB%BA%E9%93%BE.zip&tables=10",
+            "/api/atlas/zip?industry=compute&name=%E7%AE%97%E5%8A%9B_%E5%BB%BA%E9%93%BE.zip&tables=11",
             body,
             {"Content-Type": "application/octet-stream"},
         )
         payload = json.loads(raw.decode("utf-8"))
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 200, payload)
         self.assertGreaterEqual(payload["replacedFiles"], 2, "旧包文件应被整包清掉")
-        self.assertEqual(payload["memberCount"], 2)
+        self.assertEqual(payload["memberCount"], 11)
         self.assertNotEqual(payload["fileId"], first["fileId"])
-        self.json_request("POST", f"/api/atlas/file/{payload['fileId']}/data", make_payload("cp-9", "新企业"))
+        self.assertEqual(payload["summary"]["companyCount"], 2)
+        self.assertEqual(payload["summary"]["relationCount"], 2)
+        self.assertEqual(payload["summary"]["marketingCount"], 1)
         _, merged = self.json_request("GET", "/api/atlas/data?industry=compute")
-        self.assertEqual([c["id"] for c in merged["data"]["companies"]], ["cp-9"])
+        companies = merged["data"]["companies"]
+        self.assertEqual({c["name"] for c in companies}, {"甲公司", "乙公司"})
+        jia = next(c for c in companies if c["name"] == "甲公司")
+        self.assertEqual(jia["marketing"]["status"], "account")
+        self.assertEqual(len(jia["topShareholders"]), 1)
+        self.assertEqual(jia["topShareholders"][0]["name"], "张三")
+        self.assertEqual([x["label"] for x in merged["data"]["levels"]], ["算力设备与网络"])
         _, files = self.json_request("GET", "/api/atlas/files?industry=compute")
         self.assertEqual([f["fileName"] for f in files["files"]], ["算力_建链.zip"])
         _, history = self.json_request("GET", "/api/upload-history")
         self.assertTrue(
             any(item["type"] == "产业图谱数据" and item["uploadedAt"] for item in history["items"])
         )
+
+    def test_zip_replace_rejects_bad_tables_and_keeps_old_data(self):
+        """表名不合格/缺表时返回 400，原数据保持不变。"""
+        self.json_request(
+            "PUT", "/api/atlas/file?industry=biomed&name=keep.xlsx", None, {"Content-Type": "application/octet-stream"}
+        )
+        buffer = io.BytesIO()
+        archive = zipfile.ZipFile(buffer, "w")
+        archive.writestr("包/企业信息表.xlsx", xlsx_bytes([["企业名称", "一级环节"], ["丙公司", "某环节"]]))
+        archive.close()
+        status, raw = self.request(
+            "PUT",
+            "/api/atlas/zip?industry=biomed&name=bad.zip",
+            buffer.getvalue(),
+            {"Content-Type": "application/octet-stream"},
+        )
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(status, 400)
+        self.assertIn("缺少", payload["error"])
+        _, files = self.json_request("GET", "/api/atlas/files?industry=biomed")
+        self.assertIn("keep.xlsx", [f["fileName"] for f in files["files"]])
 
     def test_upload_history_lists_recorded_types(self):
         self.upload_history.record("政策库", "2026-12-17T04:00:00+00:00")

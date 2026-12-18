@@ -18,10 +18,8 @@
 
 from __future__ import annotations
 
-import mimetypes
 import os
 import sys
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -30,11 +28,13 @@ PROJECT_ROOT = BASE_DIR.parent
 sys.path.insert(0, str(BASE_DIR))
 
 from service import (  # noqa: E402
+    AtlasHTTPServer,
     AtlasServiceHandler,
     AtlasStore,
     DB_PATH,
     POLICY_DB_PATH,
     PolicyStore,
+    StaticSite,
     TOKEN,
 )
 
@@ -50,38 +50,29 @@ WEB_ROOT = Path(os.environ.get("WEB_ROOT") or str(PROJECT_ROOT / "frontend" / "d
 POLICY_DB = os.environ.get("POLICY_DB") or POLICY_DB_PATH
 HOST = os.environ.get("POLICY_HOST") or "0.0.0.0"
 PORT = int(os.environ.get("POLICY_PORT") or "8080")
+STATIC_SITE = StaticSite(WEB_ROOT) if (WEB_ROOT / "index.html").is_file() else None
 
 
 class StandaloneHandler(AtlasServiceHandler):
-    """在 API 服务基础上托管前端静态站点。"""
+    """在 API 服务基础上托管前端静态站点（复用 StaticSite：gzip/Range/304）。"""
 
     def do_GET(self):
-        parsed = urlparse(self.path)
-        path = unquote(parsed.path)
+        path = unquote(urlparse(self.path).path)
         if path.startswith("/api/") or path == "/api":
             return super().do_GET()
-        return self._serve_static(path)
+        if STATIC_SITE is not None and STATIC_SITE.serve(self, path):
+            return None
+        return self._send_json(404, {"error": f"前端文件缺失：{path}"})
 
-    def _serve_static(self, path):
-        # 归一化路径，防目录穿越
-        rel = path.lstrip("/") or "index.html"
-        target = (WEB_ROOT / rel).resolve()
-        root = WEB_ROOT.resolve()
-        if root not in target.parents and target != root:
-            return self._send_json(403, {"error": "禁止访问"})
-        if not target.is_file():
-            # SPA 回退：未知路径一律给 index.html
-            target = root / "index.html"
-        if not target.is_file():
-            return self._send_json(404, {"error": f"前端文件缺失：{target}"})
-        data = target.read_bytes()
-        ctype = mimetypes.guess_type(str(target))[0] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", f"{ctype}; charset=utf-8" if ctype.startswith("text/") or "javascript" in ctype or "json" in ctype else ctype)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-cache")
+    def do_HEAD(self):
+        path = unquote(urlparse(self.path).path)
+        if path.startswith("/api/") or path == "/api":
+            return super().do_HEAD()
+        if STATIC_SITE is not None and STATIC_SITE.serve(self, path):
+            return None
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
         self.end_headers()
-        self.wfile.write(data)
 
 
 def serve():
@@ -96,8 +87,7 @@ def serve():
     StandaloneHandler.store = store
     StandaloneHandler.finreport_store = fr_store
     StandaloneHandler.policy_store = policy_store
-    server = ThreadingHTTPServer((HOST, PORT), StandaloneHandler)
-    server.daemon_threads = True
+    server = AtlasHTTPServer((HOST, PORT), StandaloneHandler)
     print(
         f"政策库服务已启动：http://{HOST}:{PORT}\n"
         f"  web root   : {WEB_ROOT}\n"

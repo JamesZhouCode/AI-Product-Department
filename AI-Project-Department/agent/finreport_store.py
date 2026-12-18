@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import contextlib
+import copy
 import functools
 import hashlib
 import json
@@ -45,6 +47,9 @@ MAX_RETAINED_BATCHES = 100
 SLOW_MS_POINT = 30.0
 SLOW_MS_LIST = 150.0
 SLOW_MS_AGG = 500.0
+
+# 企业列表分页结果缓存条数上限（每条约几十 KB；改动数据时按版本号整体失效）。
+PAGE_CACHE_MAX_ENTRIES = 48
 
 logger = logging.getLogger("finreport.sql")
 
@@ -679,8 +684,20 @@ class FinReportStore:
         self._cache_lock = threading.Lock()
         self._meta_cache: dict[int, tuple[int, dict[str, Any]]] = {}
         self._catalog_cache: dict[tuple[int, str], tuple[int, dict[str, Any]]] = {}
+        self._stats_cache: tuple[int, dict[str, Any]] | None = None
+        # 企业列表分页结果缓存：多人同时看同一链首页/翻同一页时直接命中，
+        # 避免每次请求都跑 SQL + 回表组装（并发下 SQLite 读开销会被放大）。
+        self._page_cache: OrderedDict[tuple, tuple[int, dict[str, Any]]] = OrderedDict()
+        # 目录单飞锁：冷缓存时多个并发请求只让一个线程重算，其余等结果。
+        self._meta_build_lock = threading.Lock()
+        self._catalog_build_lock = threading.Lock()
         self._version = 0
         self._init_and_migrate()
+
+    @property
+    def version(self) -> int:
+        """数据版本号：任何写入提交后递增，供外部做响应字节缓存失效判断。"""
+        return self._version
 
     @property
     def db_path(self) -> Path:
@@ -791,6 +808,8 @@ class FinReportStore:
             self._version += 1
             self._meta_cache.clear()
             self._catalog_cache.clear()
+            self._stats_cache = None
+            self._page_cache.clear()
 
     def _log_slow(self, label: str, elapsed_ms: float, threshold_ms: float, row_count: int) -> None:
         if elapsed_ms > threshold_ms:
@@ -2479,6 +2498,13 @@ class FinReportStore:
 
     @_pooled_read
     def stats(self) -> dict[str, Any]:
+        # /api/health 每进一次助手页都要取一次统计；勾稽表可达数十万行，
+        # GROUP BY status 即使有索引也要扫一大截。按数据版本号缓存，写入后自动失效。
+        version = self._version
+        with self._cache_lock:
+            cached = self._stats_cache
+        if cached is not None and cached[0] == version:
+            return copy.deepcopy(cached[1])
         conn = self._conn()
         chains = conn.execute(
             """
@@ -2502,7 +2528,7 @@ class FinReportStore:
         check_rows = conn.execute(
             "SELECT status, COUNT(*) AS cnt FROM fr_reconciliation_check GROUP BY status"
         ).fetchall()
-        return {
+        result = {
             "dbPath": str(self._path),
             "schemaVersion": self.schema_version(),
             "companies": total_companies,
@@ -2521,6 +2547,10 @@ class FinReportStore:
             ],
             "reconciliation": {r["status"]: r["cnt"] for r in check_rows},
         }
+        with self._cache_lock:
+            if self._version == version:
+                self._stats_cache = (version, result)
+        return copy.deepcopy(result)
 
     def _build_chain_segments(
         self,
@@ -2639,15 +2669,32 @@ class FinReportStore:
             )
         return segs_by_chain
 
-    @_pooled_read
     def read_chains_meta(self, year: int = 2025) -> dict[str, Any]:
-        """轻量产业链目录 + 一二级环节骨架 + Schema（与产业链主页 *-chain.json 同源）。"""
+        """轻量产业链目录 + 一二级环节骨架 + Schema（与产业链主页 *-chain.json 同源）。
+
+        缓存未命中时单飞：多个并发冷请求只让一个线程重算，其余等缓存结果，
+        避免重复跑多条聚合 SQL。
+        """
+        cached = self._cached_meta(year)
+        if cached is not None:
+            return cached
+        with self._meta_build_lock:
+            cached = self._cached_meta(year)
+            if cached is not None:
+                return cached
+            return self._build_chains_meta(year)
+
+    def _cached_meta(self, year: int) -> dict[str, Any] | None:
+        with self._cache_lock:
+            cached = self._meta_cache.get(year)
+            if cached and cached[0] == self._version:
+                return cached[1]
+        return None
+
+    @_pooled_read
+    def _build_chains_meta(self, year: int = 2025) -> dict[str, Any]:
         with self._cache_lock:
             snap_ver = self._version
-            cached = self._meta_cache.get(year)
-            if cached and cached[0] == snap_ver:
-                return cached[1]
-
         t0 = time.perf_counter()
         conn = self._conn()
         chain_rows = conn.execute(
@@ -2898,8 +2945,70 @@ class FinReportStore:
             "segments": segments_live,
         }
 
-    @_pooled_read
     def query_companies_page(
+        self,
+        *,
+        chain_key: str = "",
+        segment: str = "",
+        sub_segment: str = "",
+        include_cross: bool = False,
+        query: str = "",
+        sort: str = "rev25_desc",
+        page: int = 1,
+        page_size: int = DEFAULT_PAGE_SIZE,
+        cursor: str | None = None,
+        ids: list[str] | None = None,
+        year: int = 2025,
+    ) -> dict[str, Any]:
+        """企业列表分页查询入口：按参数 + 数据版本号缓存结果。
+
+        多人同时打开同一条链的首页、或反复翻同一页时直接命中缓存，
+        避免每次请求都跑 SQL 并回表组装（并发 SQLite 读在资源受限机器上开销明显）。
+        """
+        version = self._version
+        cache_key = None
+        if ids is None:
+            cache_key = (
+                year,
+                normalize_chain_code(chain_key) if chain_key else "",
+                str(segment or "").strip(),
+                str(sub_segment or "").strip(),
+                bool(include_cross),
+                str(query or "").strip(),
+                str(sort or ""),
+                int(page),
+                int(page_size),
+                str(cursor or ""),
+            )
+            with self._cache_lock:
+                cached = self._page_cache.get(cache_key)
+                if cached is not None and cached[0] == version:
+                    self._page_cache.move_to_end(cache_key)
+                    return cached[1]
+        result = self._query_companies_page_uncached(
+            chain_key=chain_key,
+            segment=segment,
+            sub_segment=sub_segment,
+            include_cross=include_cross,
+            query=query,
+            sort=sort,
+            page=page,
+            page_size=page_size,
+            cursor=cursor,
+            ids=ids,
+            year=year,
+        )
+        if cache_key is not None:
+            with self._cache_lock:
+                if self._version == version:
+                    self._page_cache[cache_key] = (version, result)
+                    self._page_cache.move_to_end(cache_key)
+                    while len(self._page_cache) > PAGE_CACHE_MAX_ENTRIES:
+                        self._page_cache.popitem(last=False)
+        return result
+
+    @_pooled_read
+    def _query_companies_page_uncached(
         self,
         *,
         chain_key: str = "",
@@ -3145,16 +3254,33 @@ class FinReportStore:
         self._log_slow("search_companies", (time.perf_counter() - t0) * 1000.0, SLOW_MS_LIST, len(items))
         return {"items": items, "total": total, "limit": limit, "query": q_clean}
 
-    @_pooled_read
     def read_catalog(self, year: int = 2025, *, chain_code: str | None = None) -> dict[str, Any]:
-        """兼容接口：返回目录（可选按 chain_code 严格过滤归属企业，带写版本号缓存）。"""
+        """兼容接口：返回目录（可选按 chain_code 严格过滤归属企业，带写版本号缓存）。
+
+        缓存未命中时单飞：冷缓存下的并发请求只让一个线程组装目录，其余等待复用。
+        """
         norm_chain = normalize_chain_code(chain_code) if chain_code else ""
         cache_key = (year, norm_chain)
+        cached = self._cached_catalog(cache_key)
+        if cached is not None:
+            return cached
+        with self._catalog_build_lock:
+            cached = self._cached_catalog(cache_key)
+            if cached is not None:
+                return cached
+            return self._build_catalog(year, norm_chain, cache_key)
+
+    def _cached_catalog(self, cache_key: tuple[int, str]) -> dict[str, Any] | None:
+        with self._cache_lock:
+            cached = self._catalog_cache.get(cache_key)
+            if cached and cached[0] == self._version:
+                return cached[1]
+        return None
+
+    @_pooled_read
+    def _build_catalog(self, year: int, norm_chain: str, cache_key: tuple[int, str]) -> dict[str, Any]:
         with self._cache_lock:
             snap_ver = self._version
-            cached = self._catalog_cache.get(cache_key)
-            if cached and cached[0] == snap_ver:
-                return cached[1]
 
         t0 = time.perf_counter()
         meta = self.read_chains_meta(year=year)
