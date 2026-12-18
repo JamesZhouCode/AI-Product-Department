@@ -13,12 +13,9 @@ import {
   TechnologySection,
   TrendSection,
 } from './analysisSections';
-import {
-  buildReportMarkdown,
-  downloadMarkdown,
-} from './analysisExport';
+import { buildReportMarkdown, downloadMarkdown } from './analysisExport';
 import { AI_INSIGHT_STEPS, buildAiInsights } from './analysisInsights';
-import { analysisDataFileFor, useAnalysisData } from './useAnalysisData';
+import { analysisDataFileFor, hasAnalysisData, useAnalysisData } from './useAnalysisData';
 import { useIndustryReport } from './useIndustryReport';
 import { industryReportPdfUrl } from '../admin/reportBackend';
 import { reportStats } from './reportModel';
@@ -28,9 +25,6 @@ import '../credit/credit.css';
 import './analysis.css';
 
 const DEFAULT_INDUSTRY = '储能产业';
-// 已完成「分析」页建设的行业。结构化研报不再写死在前端：由管理员数据中心
-// 「行业报告」导入 PDF 后解析生成，未导入的行业只保留数据驱动的环节深度分析。
-const ANALYSIS_INDUSTRIES = ['储能产业', '算力产业'];
 
 // 报告视图预设：导入的 PDF 解析出 multiple parts 时按篇生成视图（第一篇 / 第二篇…），
 // 最后一个视图恒为数据驱动的环节深度分析。预设只为 part1 / part2 提供文案。
@@ -94,6 +88,9 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
   } = useIndustryReport(industry);
   const report = reportRecord?.parsed || null;
   const hasStructuredReport = Boolean(report?.parts?.length);
+  // 环节深度分析依赖各产业链自己的演示数据；没有数据的产业链（如集成电路）
+  // 只展示导入的结构化研报正文，不提供「环节深度分析」入口。
+  const segmentAvailable = hasAnalysisData(industry);
   const credit = useCreditData(industry);
   // 报告视图：导入报告的各篇（如 part1 / part2）+ 数据驱动的环节分析（segment）。
   const [view, setView] = useState('segment');
@@ -134,8 +131,11 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
       label: '环节深度分析',
       hint: '按一级 / 二级环节查看数据驱动的 8 节分析报告',
     };
-    return [...partViews, segmentView];
-  }, [report]);
+    return segmentAvailable ? [...partViews, segmentView] : partViews;
+  }, [report, segmentAvailable]);
+  const effectiveView = reportViews.some((item) => item.key === view)
+    ? view
+    : reportViews[0]?.key || 'segment';
   const activeLevel1 = useMemo(
     () => level1List.find((item) => item.label === level1Label) || level1List[0] || null,
     [level1List, level1Label],
@@ -278,7 +278,7 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
   // 正文滚动时目录自动高亮。
   useEffect(() => {
     const container = scrollRef.current;
-    if (!container || !activeSegment || view !== 'segment') return undefined;
+    if (!container || !activeSegment || effectiveView !== 'segment') return undefined;
     const onScroll = () => {
       const top = container.getBoundingClientRect().top + 96;
       let current = toc[0].id;
@@ -292,7 +292,7 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
     onScroll();
     container.addEventListener('scroll', onScroll, { passive: true });
     return () => container.removeEventListener('scroll', onScroll);
-  }, [activeSegment, toc, view]);
+  }, [activeSegment, toc, effectiveView]);
 
   const scrollToSection = (id) => {
     const container = scrollRef.current;
@@ -355,19 +355,6 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
     scrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   };
 
-  if (selectedIndustry && !ANALYSIS_INDUSTRIES.includes(selectedIndustry)) {
-    return (
-      <main className="ana-page">
-        <div className="ana-empty-state">
-          <h2>产业链行业分析</h2>
-          <p>
-            本页当前已完成{ANALYSIS_INDUSTRIES.join('、')}
-            的环节深度分析建设，请通过右上角产业链切换后查看。
-          </p>
-        </div>
-      </main>
-    );
-  }
   // 未导入行业研究报告时整页不展示任何研报 / 环节分析内容（储能、算力一视同仁），
   // 只给出空态提示；管理员在「管理 → 行业报告」导入 PDF 后才展示解析正文。
   if (reportStatus === 'loading') {
@@ -397,7 +384,7 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
       </main>
     );
   }
-  const isSegmentView = view === 'segment';
+  const isSegmentView = effectiveView === 'segment';
   if (isSegmentView && status === 'loading') {
     return (
       <main className="ana-page">
@@ -426,7 +413,7 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
     );
   }
 
-  const activePart = (report?.parts || []).find((part) => part.key === view) || null;
+  const activePart = (report?.parts || []).find((part) => part.key === effectiveView) || null;
   const stats = report ? reportStats(report) : null;
   const switchView = (key) => {
     setView(key);
@@ -518,8 +505,8 @@ export default function AnalysisPage({ selectedIndustry, onViewAtlas }) {
             <button
               key={item.key}
               type="button"
-              className={`ana-view-card ${view === item.key ? 'active' : ''}`}
-              aria-selected={view === item.key}
+              className={`ana-view-card ${effectiveView === item.key ? 'active' : ''}`}
+              aria-selected={effectiveView === item.key}
               onClick={() => switchView(item.key)}
             >
               <span>{item.eyebrow}</span>
@@ -797,7 +784,9 @@ function AnalysisRulesModal({ segment, onClose }) {
           <p>{segment.mockNote}</p>
           <p>
             本页每个指标的来源均已在对应位置标注：带「清单数据」的来自《上市企业入链表》《全量客户清单》入库结果，
-            带「AI估算」「AI计算」的为 AI 推算的演示数据；导出的报告附录亦包含字段级来源对照，以及每项 AI 估算数据替换为准确数据所需对接的数据源。
+            带「AI估算」「AI计算」的为 AI
+            推算的演示数据；导出的报告附录亦包含字段级来源对照，以及每项 AI
+            估算数据替换为准确数据所需对接的数据源。
           </p>
           <h4>四、行业授信评级</h4>
           <p>{segment.credit.ratingNote}</p>

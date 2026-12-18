@@ -194,8 +194,25 @@ test('分析数据切到算力口径：4 个一级环节 / 19 个二级环节', 
   );
   const pageSource = readText('src/features/analysis/AnalysisPage.jsx');
   assert.ok(
-    pageSource.includes("const ANALYSIS_INDUSTRIES = ['储能产业', '算力产业']"),
-    '分析页行业白名单未包含算力产业',
+    !pageSource.includes('ANALYSIS_INDUSTRIES'),
+    '分析页不应按行业白名单拦截行研报告展示（集成电路导入报告后需正常显示）',
+  );
+  assert.ok(
+    pageSource.includes('hasAnalysisData(industry)'),
+    '环节分析视图应按产业链数据可用性裁剪',
+  );
+  const dataSource = readText('src/features/analysis/useAnalysisData.js');
+  assert.ok(
+    dataSource.includes('export function hasAnalysisData(industry)'),
+    '分析数据钩子缺少数据可用性判断',
+  );
+  assert.ok(
+    !/FILE_BY_INDUSTRY\[industry\] \|\| FILE_BY_INDUSTRY\[DEFAULT_INDUSTRY\]/.test(dataSource),
+    '无环节分析数据的产业链不应回落到其它产业链的数据',
+  );
+  assert.ok(
+    dataSource.includes('return FILE_BY_INDUSTRY[industry] || null;'),
+    '没有环节分析数据的产业链应返回 null，而不是回落到储能数据',
   );
 });
 
@@ -309,7 +326,10 @@ test('算力示例政策成套提供，覆盖国家 / 省 / 地市 / 园区四�
 test('页面源码：分析 / 行业 / 政策都已按产业链切换数据源', () => {
   const analysisPage = readText('src/features/analysis/AnalysisPage.jsx');
   assert.ok(analysisPage.includes('useAnalysisData(industry)'));
-  assert.ok(analysisPage.includes('useIndustryReport(industry)'), '分析页应按行业读取导入的行研报告');
+  assert.ok(
+    analysisPage.includes('useIndustryReport(industry)'),
+    '分析页应按行业读取导入的行研报告',
+  );
   assert.ok(
     analysisPage.includes('hasStructuredReport = Boolean(report?.parts?.length)'),
     '分析页应按是否导入报告决定是否展示结构化研报',

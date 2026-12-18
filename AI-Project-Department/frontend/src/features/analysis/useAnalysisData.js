@@ -27,12 +27,23 @@ function buildModel(raw) {
 }
 
 export function analysisDataFileFor(industry) {
-  return FILE_BY_INDUSTRY[industry] || FILE_BY_INDUSTRY[DEFAULT_INDUSTRY];
+  return FILE_BY_INDUSTRY[industry] || null;
+}
+
+export function hasAnalysisData(industry) {
+  return Boolean(analysisDataFileFor(industry));
 }
 
 // force = true 时绕过缓存重新拉取（「刷新分析」按钮），并加时间戳避免浏览器命中 HTTP 缓存。
 function loadAnalysisData(industry, force = false) {
   const file = analysisDataFileFor(industry);
+  if (!file) {
+    return Promise.reject(
+      new Error(
+        `当前产业链暂无环节分析数据（已支持：${Object.keys(FILE_BY_INDUSTRY).join('、')}）`,
+      ),
+    );
+  }
   const cache = caches.get(file);
   if (cache && !force) return Promise.resolve(cache);
   if (!pendings.has(file) || force) {
@@ -58,16 +69,24 @@ function loadAnalysisData(industry, force = false) {
 
 export function useAnalysisData(industry = DEFAULT_INDUSTRY) {
   const file = analysisDataFileFor(industry);
-  const cached = caches.get(file);
-  const [state, setState] = useState(() =>
-    cached
+  const cached = file ? caches.get(file) : null;
+  const [state, setState] = useState(() => {
+    if (!file) return { status: 'unavailable', data: null, error: null };
+    return cached
       ? { status: 'ready', data: cached, error: null }
-      : { status: 'loading', data: null, error: null },
-  );
+      : { status: 'loading', data: null, error: null };
+  });
   const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
+    if (!file) {
+      // 该产业链没有环节分析数据（如集成电路）：不拉取其它产业链的演示数据兜底。
+      setState({ status: 'unavailable', data: null, error: null });
+      return () => {
+        cancelled = true;
+      };
+    }
     const hit = caches.get(file);
     if (hit) {
       setState({ status: 'ready', data: hit, error: null });
