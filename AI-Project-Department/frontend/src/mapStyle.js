@@ -522,10 +522,6 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
         type: 'geojson',
         data: `${publicRoot}data/china-provinces.geojson`,
       },
-      [MAP_SOURCE_IDS.shanghaiDistricts]: {
-        type: 'geojson',
-        data: `${publicRoot}data/shanghai-districts.geojson`,
-      },
       // Keep overview clusters only below the street-detail threshold. At z10+
       // every mapped company feature is rendered individually.
       [MAP_SOURCE_IDS.companies]: companiesSourceDef(clusterCompanies),
@@ -738,25 +734,6 @@ export function buildMapStyle({ clusterCompanies = true } = {}) {
         source: MAP_SOURCE_IDS.provinces,
         filter: ['==', ['get', 'name'], '__none__'],
         paint: { 'fill-color': '#1769e0', 'fill-opacity': 0.12 },
-      },
-      {
-        id: MAP_LAYER_IDS.shanghaiDistrictFill,
-        type: 'fill',
-        source: MAP_SOURCE_IDS.shanghaiDistricts,
-        minzoom: 7,
-        filter: ['==', ['get', 'name'], '__none__'],
-        paint: { 'fill-color': '#1769e0', 'fill-opacity': 0.09 },
-      },
-      {
-        id: MAP_LAYER_IDS.shanghaiDistrictLine,
-        type: 'line',
-        source: MAP_SOURCE_IDS.shanghaiDistricts,
-        minzoom: 7,
-        paint: {
-          'line-color': '#3589d8',
-          'line-width': ['interpolate', ['linear'], ['zoom'], 7, 0.75, 13, 1.7],
-          'line-opacity': 0.6,
-        },
       },
       // 省级行政区名称标注（34 个，含台湾/港澳）：全国视图起即完整出现，
       // allow-overlap 保证不被城市名/企业标注挤掉；排在城市名之前（省名更大、层级更高）。

@@ -39,6 +39,10 @@ function App() {
   const [atlasDataVersion, setAtlasDataVersion] = useState(0);
   // 管理员批量替换财报后递增，驱动财报页清除缓存并重拉当前产业链数据。
   const [finReportVersion, setFinReportVersion] = useState(0);
+  // 完整数据包（含企业简介 / 股东 / 招投标明细与全部关系）只在确实需要的页签懒加载；
+  // 地图 / 产业图谱首屏只拉轻量点位，放大或选中企业时再按地图详情接口补全。
+  const needsFullData =
+    ['credit', 'finreport', 'flow'].includes(activeTab) || workspace === 'assistant';
   // 图谱 → 分析 的入口已下线；仅保留分析 → 图谱的联动定位。
   const [atlasFocusLevel2, setAtlasFocusLevel2] = useState('');
   // 企业关注名单：图谱卡 / 授信卡 / 生态经营版面共用同一份状态（App 级单实例）。
@@ -51,29 +55,31 @@ function App() {
     dataSettled,
     dataWarning,
     detailsSettled,
+    ensureCompanyDetail,
     geoSettled,
     industryOptions,
+    loadMapDetails,
     loading,
     marketingRecords,
     provinceRegions,
     reloadData,
     setBankRelationOverrides,
     setMarketingRecords,
-    shanghaiDistricts,
     updateCompanyTags,
-  } = useAppData(activeIndustry, atlasDataVersion);
+  } = useAppData(activeIndustry, atlasDataVersion, { needsFullData });
   const mapWorkspace = useMapWorkspace({
     activeTab,
     activeIndustry,
     loading,
     bankRelationOverrides,
     data,
+    ensureCompanyDetail,
+    loadMapDetails,
     marketingRecords,
     onIndustryChange: setActiveIndustry,
     provinceRegions,
     setBankRelationOverrides,
     setMarketingRecords,
-    shanghaiDistricts,
     updateCompanyTags,
   });
 
@@ -252,6 +258,7 @@ function App() {
               companyDetailPropsFor={mapWorkspace.companyDetailPropsFor}
               focusLevel2={atlasFocusLevel2}
               followed={followed}
+              onEnsureCompanyDetail={ensureCompanyDetail}
               regionScope={regionScope}
             />
           )}

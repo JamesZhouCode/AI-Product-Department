@@ -36,8 +36,6 @@ const PROVINCE_BY_ALIAS = new Map(
 );
 // 长名优先，避免「海南」先命中「海南藏族自治州」这类地址片段。
 const PROVINCE_ALIASES = Array.from(PROVINCE_BY_ALIAS.keys()).sort((a, b) => b.length - a.length);
-const NON_ADMINISTRATIVE_DISTRICT_PATTERN =
-  /工业区|开发区|产业园|工业园|科技园|科技城|经济技术开发区|高新技术产业开发区|化学工业区|保税区|功能区/;
 
 // 地址里的省份（全称或惯用短名）。企业信息表可能不含地址，解析失败返回空串。
 function provinceFromAddress(address) {
@@ -57,21 +55,6 @@ const provinceKey = (value) =>
 function sameProvince(a, b) {
   const left = provinceKey(a);
   return Boolean(left) && left === provinceKey(b);
-}
-
-function administrativeDistrictFor(value, province, shanghaiDistrictNames) {
-  if (!value) return '';
-  if (province === '上海市') {
-    const names = Array.from(shanghaiDistrictNames).sort((a, b) => b.length - a.length);
-    const directMatch = names.find((name) => value === name || value.includes(name));
-    if (directMatch) return directMatch;
-    return names.find((name) => value.includes(name.replace(/区$/, ''))) || '';
-  }
-  if (NON_ADMINISTRATIVE_DISTRICT_PATTERN.test(value)) {
-    const prefix = value.slice(0, value.search(NON_ADMINISTRATIVE_DISTRICT_PATTERN));
-    return prefix.match(/([\u4e00-\u9fa5]+(?:区|县|旗))$/)?.[1] || '';
-  }
-  return /(?:区|县|旗)$/.test(value) ? value : '';
 }
 
 function sortRegionOptions(values) {
@@ -104,7 +87,7 @@ function regionFromText(value) {
 }
 
 // 导出供单测覆盖「省列与地址冲突」的归属判定。
-export function regionForCompany(company, demo, shanghaiDistrictNames) {
+export function regionForCompany(company, demo) {
   const fromName = regionFromText(company.name);
   const fromAddress = regionFromText(company.address);
   const explicit = company.region || {};
@@ -112,7 +95,7 @@ export function regionForCompany(company, demo, shanghaiDistrictNames) {
   const addressProvince = provinceFromAddress(company.address);
   // 上传表里的「省 / 市」有时是营销归属而不是企业所在地：甘肃省的企业被填成
   // 「江苏省 / 南通市」时，筛选南通会把坐标在甘肃的点也带出来。地址能解析出省份
-  // 且与省列冲突时以地址为准（坐标通常与地址一致），并清空城市/区县避免误入他市。
+  // 且与省列冲突时以地址为准（坐标通常与地址一致），并清空城市避免误入他市。
   const provinceConflict = Boolean(
     explicitProvince && addressProvince && !sameProvince(explicitProvince, addressProvince),
   );
@@ -131,34 +114,17 @@ export function regionForCompany(company, demo, shanghaiDistrictNames) {
       demo?.province ||
       CITY_PROVINCE_MAP.get(city) ||
       '';
-  const district =
-    (provinceConflict ? '' : explicit.district) ||
-    fromName?.district ||
-    fromAddress?.district ||
-    demo?.district ||
-    '';
   return {
     name: normalize(company.name),
     province,
     city,
-    district: administrativeDistrictFor(district, province, shanghaiDistrictNames),
   };
 }
 
-export function useMapFilterData({
-  activeIndustry,
-  data,
-  filters,
-  marketingStatusListById,
-  shanghaiDistricts,
-}) {
+export function useMapFilterData({ activeIndustry, data, filters, marketingStatusListById }) {
   const demoByName = useMemo(
     () => new Map(demoPoints.map((point) => [normalize(point.name), point])),
     [],
-  );
-  const shanghaiDistrictNames = useMemo(
-    () => new Set(shanghaiDistricts.map((feature) => feature.properties?.name).filter(Boolean)),
-    [shanghaiDistricts],
   );
   const regionRecords = useMemo(
     () =>
@@ -166,10 +132,9 @@ export function useMapFilterData({
         regionForCompany(
           company,
           demoByName.get(company.normalizedName || normalize(company.name)),
-          shanghaiDistrictNames,
         ),
       ),
-    [data.companies, demoByName, shanghaiDistrictNames],
+    [data.companies, demoByName],
   );
   const provinceOptions = useMemo(() => {
     const values = regionRecords.map((region) => region.province);
@@ -187,28 +152,7 @@ export function useMapFilterData({
       ),
     [regionRecords, filters.province],
   );
-  const districtOptions = useMemo(() => {
-    if (!filters.province) return [];
-    const isDirectMunicipality = DIRECT_MUNICIPALITIES.has(filters.province);
-    if (!isDirectMunicipality && !filters.city) return [];
-    const values = regionRecords
-      .filter(
-        (region) =>
-          region.province === filters.province &&
-          (isDirectMunicipality || region.city === filters.city),
-      )
-      .map((region) => region.district);
-    if (filters.province === '上海市') values.push(...shanghaiDistrictNames);
-    return sortRegionOptions(values);
-  }, [regionRecords, filters.province, filters.city, shanghaiDistrictNames]);
-  const regionFilterActive = Boolean(filters.province || filters.city || filters.district);
-  const isShanghaiScope =
-    filters.province === '上海市' ||
-    filters.city === '上海市' ||
-    Boolean(
-      filters.district &&
-      shanghaiDistricts.some((feature) => feature.properties?.name === filters.district),
-    );
+  const regionFilterActive = Boolean(filters.province || filters.city);
   const cityFilter = DIRECT_MUNICIPALITIES.has(filters.province) ? '' : filters.city;
   const regionByName = useMemo(
     () => new Map(regionRecords.map((region) => [region.name, region])),
@@ -259,10 +203,8 @@ export function useMapFilterData({
 
   return {
     cityOptions,
-    districtOptions,
     isDirectMunicipality,
     isNationalScope: !regionFilterActive,
-    isShanghaiScope,
     provinceOptions,
     regionCompanyNames,
     regionFilterActive,

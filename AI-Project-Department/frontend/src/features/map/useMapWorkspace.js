@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMapController } from './useMapController';
 import { useMapFeatureData } from './useMapFeatureData';
 import { useMapSelectionData } from './useMapSelectionData';
@@ -32,6 +32,23 @@ const MARKETING_FILTER_EXCLUDED = new Set(['none', 'fee']);
 
 // 一张图上最多画多少家链外供销商：再多同心圆会铺满屏幕，优先显示关系最多的。
 const OFF_CHAIN_MAX_PEERS = 60;
+// 地图放大到该层级后，按当前视野向地图详情接口查询企业完整资料与完整关系。
+// 首屏（全国视野）始终显示全部精简点位，不请求详情。
+const MAP_DETAIL_MIN_ZOOM = 7;
+// 视野外扩比例：边缘半屏内平移时不用每次 moveend 都重新拉一遍详情。
+const MAP_DETAIL_BBOX_PADDING = 0.12;
+
+function detailBboxOf(bounds) {
+  if (!Array.isArray(bounds) || bounds.length !== 2) return null;
+  const [[west, south], [east, north]] = bounds;
+  if (![west, south, east, north].every(Number.isFinite)) return null;
+  const padLng = Math.max(0.02, (east - west) * MAP_DETAIL_BBOX_PADDING);
+  const padLat = Math.max(0.02, (north - south) * MAP_DETAIL_BBOX_PADDING);
+  return [
+    [Number((west - padLng).toFixed(4)), Number((south - padLat).toFixed(4))],
+    [Number((east + padLng).toFixed(4)), Number((north + padLat).toFixed(4))],
+  ];
+}
 // 图例里把链外点位勾掉时用的空数组：保持引用稳定，避免每次渲染都触发关系重绘。
 const NO_OFF_CHAIN_PEERS = [];
 
@@ -41,12 +58,13 @@ export function useMapWorkspace({
   activeIndustry,
   bankRelationOverrides,
   data,
+  ensureCompanyDetail,
+  loadMapDetails,
   marketingRecords,
   onIndustryChange,
   provinceRegions,
   setBankRelationOverrides,
   setMarketingRecords,
-  shanghaiDistricts,
   updateCompanyTags,
 }) {
   const [importNotice, setImportNotice] = useState('');
@@ -66,6 +84,29 @@ export function useMapWorkspace({
       })),
     [],
   );
+  // 当前地图视野（缩放 + 经纬范围）：由地图 moveend/load 上报。
+  // 首屏始终显示全部点位，放大后按当前视野向地图详情接口查询企业详情。
+  const [viewport, setViewport] = useState({
+    zoom: 3.1,
+    bounds: [
+      [73, 18],
+      [135, 54],
+    ],
+  });
+  const handleViewportChange = useCallback((next) => {
+    setViewport((previous) => {
+      if (
+        previous.zoom === next.zoom &&
+        previous.bounds?.[0]?.[0] === next.bounds?.[0]?.[0] &&
+        previous.bounds?.[0]?.[1] === next.bounds?.[0]?.[1] &&
+        previous.bounds?.[1]?.[0] === next.bounds?.[1]?.[0] &&
+        previous.bounds?.[1]?.[1] === next.bounds?.[1]?.[1]
+      ) {
+        return previous;
+      }
+      return next;
+    });
+  }, []);
   const selection = useWorkspaceSelection();
   const clearSelection = selection.clearSelection;
   const fullscreen = useWorkspaceFullscreen(clearSelection);
@@ -82,7 +123,6 @@ export function useMapWorkspace({
     data,
     marketingStatusListById: marketing.marketingStatusListById,
     onClearSelection: clearSelection,
-    shanghaiDistricts,
   });
   const setRegion = filters.setRegion;
   const resetChainFilters = filters.resetChainFilters;
@@ -107,6 +147,34 @@ export function useMapWorkspace({
   // 链外供销商：对端不在链、没有经纬度，选中企业时按需拉取，地图上环绕排布。
   // 对端可能上百家（泰豪 270 家），全画会糊成一团：按关系条数取前 N 家上地图，
   // 其余在图例里用「共 X 家」提示。
+  // 地图放大后按视野查询详情：首屏只加载精简点位，放大到 MAP_DETAIL_MIN_ZOOM
+  // 以上（并做防抖）才向 /api/map/details 请求视野内企业的完整资料与关系。
+  const lastDetailKeyRef = useRef('');
+  useEffect(() => {
+    lastDetailKeyRef.current = '';
+  }, [activeIndustry]);
+  useEffect(() => {
+    if (activeTab !== 'map') return undefined;
+    if (!loadMapDetails) return undefined;
+    if (!Number.isFinite(viewport.zoom) || viewport.zoom < MAP_DETAIL_MIN_ZOOM) return undefined;
+    const bbox = detailBboxOf(viewport.bounds);
+    if (!bbox) return undefined;
+    const key = `${activeIndustry}|${viewport.zoom.toFixed(2)}|${bbox[0].join(',')}|${bbox[1].join(',')}`;
+    if (lastDetailKeyRef.current === key) return undefined;
+    const timer = window.setTimeout(() => {
+      lastDetailKeyRef.current = key;
+      loadMapDetails({ bbox, zoom: viewport.zoom });
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [activeIndustry, activeTab, loadMapDetails, viewport]);
+  // 选中企业（点击 / 搜索 / 关联企业 / 同坐标列表）：立刻补全该企业的完整详情与关系，
+  // 详情卡与关系线不再依赖首屏完整数据包。
+  const selectedMapCompany = selectionData.selectedEntity;
+  useEffect(() => {
+    if (activeTab !== 'map' || !selectedMapCompany) return;
+    ensureCompanyDetail?.(selectedMapCompany);
+  }, [activeTab, ensureCompanyDetail, selectedMapCompany]);
+
   const offChain = useOffChainRelations({
     industryId: industryGroupFor(activeIndustry),
     companyName: selectionData.selectedEntity?.name || '',
@@ -194,10 +262,8 @@ export function useMapWorkspace({
   const mapController = useMapController({
     activeTab,
     isMapFullscreen: fullscreen.isMapFullscreen,
-    districtName: filters.filters.district,
     provinceName: filters.filters.province,
     provinceRegions,
-    shanghaiDistricts,
     data,
     visibleFeatures: featureData.visibleFeatures,
     overlapFeatures: featureData.overlapFeatures,
@@ -216,6 +282,7 @@ export function useMapWorkspace({
     setSelectedName: selection.setSelectedName,
     setActiveRelation: selection.setActiveRelation,
     setActiveOverlap: selection.setActiveOverlap,
+    onViewportChange: handleViewportChange,
   });
 
   const companyActions = useWorkspaceCompanyActions({
@@ -237,7 +304,7 @@ export function useMapWorkspace({
   });
 
   const focusChina = useCallback(() => {
-    setRegion({ province: '', city: '', district: '' });
+    setRegion({ province: '', city: '' });
     mapController.mapRef.current?.fitBounds(
       [
         [73, 18],
@@ -257,7 +324,7 @@ export function useMapWorkspace({
       }
       // 直辖市省=市同值，与左栏省下拉的口径一致（onProvinceChange）。
       const city = DIRECT_REGION_MUNICIPALITIES.has(provinceName) ? provinceName : '';
-      setRegion({ province: provinceName, city, district: '' });
+      setRegion({ province: provinceName, city });
       clearSelection();
       mapController.focusProvince(provinceName);
     },

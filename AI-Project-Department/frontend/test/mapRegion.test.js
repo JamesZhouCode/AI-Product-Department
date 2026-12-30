@@ -4,8 +4,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { regionForCompany } from '../src/features/map/useMapFilterData.js';
 
-const shanghaiDistricts = new Set(['浦东新区', '黄浦区']);
-
 test('区域归属：省列与地址省份冲突时以地址为准', () => {
   const region = regionForCompany(
     {
@@ -14,12 +12,10 @@ test('区域归属：省列与地址省份冲突时以地址为准', () => {
       region: { province: '江苏省', city: '南通' },
     },
     null,
-    shanghaiDistricts,
   );
 
   assert.equal(region.province, '甘肃省');
   assert.equal(region.city, '');
-  assert.equal(region.district, '');
 });
 
 test('区域归属：省列与地址一致时保留原省市', () => {
@@ -30,7 +26,6 @@ test('区域归属：省列与地址一致时保留原省市', () => {
       region: { province: '江苏省', city: '南通市' },
     },
     null,
-    shanghaiDistricts,
   );
 
   assert.equal(region.province, '江苏省');
@@ -45,7 +40,6 @@ test('区域归属：地址无法解析时沿用省列', () => {
       region: { province: '江苏省', city: '苏州市' },
     },
     null,
-    shanghaiDistricts,
   );
 
   assert.equal(region.province, '江苏省');
@@ -60,7 +54,6 @@ test('区域归属：直辖市按地址归一', () => {
       region: { province: '境外/无中国登记主体', city: '' },
     },
     null,
-    shanghaiDistricts,
   );
 
   assert.equal(region.province, '北京市');

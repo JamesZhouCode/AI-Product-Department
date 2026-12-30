@@ -1,20 +1,11 @@
 // 地图工作台的「企业是否可见」判定：把原来内联在 useMapFilterData 里的过滤链
 // 抽成纯函数，便于单测覆盖「标签 + 区域 + 搜索」叠加口径，也避免 hook 里越堆越长。
+// 区域筛选只到省 / 市，不做到区县。
 import { industryForCompany, industryGroupFor } from '../../chainPalette.js';
 import { normalize } from '../../shared/text.js';
 import { isListedCompany, mapTagMatches } from './mapTags.js';
 
 export const DIRECT_MUNICIPALITIES = new Set(['北京市', '上海市', '天津市', '重庆市']);
-
-export function districtMatches(district, filter) {
-  if (!filter) return true;
-  return (
-    district === filter ||
-    (filter.endsWith('区') &&
-      district &&
-      (district.startsWith(filter) || filter.startsWith(district)))
-  );
-}
 
 export function regionMatches(region, filters, cityFilter) {
   if (filters.province) {
@@ -25,7 +16,7 @@ export function regionMatches(region, filters, cityFilter) {
     if (!matchesProvince && !matchesMunicipalityCity) return false;
   }
   if (cityFilter && region.city !== cityFilter) return false;
-  return districtMatches(region.district, filters.district);
+  return true;
 }
 
 /**

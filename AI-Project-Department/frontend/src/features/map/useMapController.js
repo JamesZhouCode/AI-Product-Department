@@ -342,10 +342,8 @@ function rebuildCompanyLayers(map, clusterCompanies) {
 export function useMapController({
   activeTab,
   isMapFullscreen,
-  districtName,
   provinceName,
   provinceRegions,
-  shanghaiDistricts,
   data,
   visibleFeatures,
   overlapFeatures,
@@ -361,6 +359,7 @@ export function useMapController({
   setSelectedName,
   setActiveRelation,
   setActiveOverlap,
+  onViewportChange,
 }) {
   const [mapReady, setMapReady] = useState(false);
   const mapRef = useRef(null);
@@ -375,6 +374,8 @@ export function useMapController({
   const clusterCompaniesRef = useRef(clusterCompanies);
   const visibleFeaturesRef = useRef(visibleFeatures);
   const overlapFeaturesRef = useRef(overlapFeatures);
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   useEffect(() => {
     if (activeTab !== 'map' || !mapRef.current) return undefined;
@@ -424,11 +425,25 @@ export function useMapController({
       )
         registerBankMarkerImages(map);
     });
+    // 视野变化（移动 / 缩放结束）上报给工作台：放大地图后按当前视野查询企业详情，
+    // 首屏只渲染精简点位，不把详情数据一次性全量加载。
+    const reportViewport = () => {
+      const bounds = map.getBounds();
+      onViewportChangeRef.current?.({
+        zoom: Number(map.getZoom().toFixed(2)),
+        bounds: [
+          [Number(bounds.getWest().toFixed(4)), Number(bounds.getSouth().toFixed(4))],
+          [Number(bounds.getEast().toFixed(4)), Number(bounds.getNorth().toFixed(4))],
+        ],
+      });
+    };
     map.on('load', () => {
       registerBankMarkerImages(map);
       raiseOpportunityMark(map);
+      reportViewport();
       setMapReady(true);
     });
+    map.on('moveend', reportViewport);
     map.on('click', (event) => {
       const hits = map.queryRenderedFeatures(event.point, {
         layers: INTERACTIVE_MAP_LAYERS,
@@ -516,15 +531,6 @@ export function useMapController({
       }
     };
   }, [mapContainerNode, setActiveOverlap, setActiveRelation, setSelectedName]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !mapReady || !map.getLayer(MAP_LAYER_IDS.shanghaiDistrictFill)) return;
-    map.setFilter(
-      MAP_LAYER_IDS.shanghaiDistrictFill,
-      districtName ? ['==', ['get', 'name'], districtName] : ['==', ['get', 'name'], '__none__'],
-    );
-  }, [districtName, mapReady]);
 
   // 顶栏区域切换：选中省后按底图短名过滤高亮图层（provinces.geojson 的 properties.name）。
   useEffect(() => {
@@ -766,28 +772,5 @@ export function useMapController({
     );
   };
 
-  const focusDistrict = (name) => {
-    const feature = shanghaiDistricts.find((item) => item.properties?.name === name);
-    if (!feature || !mapRef.current) return;
-    const coordinates = [];
-    const collect = (value) => {
-      if (!Array.isArray(value)) return;
-      if (value.length >= 2 && typeof value[0] === 'number' && typeof value[1] === 'number')
-        coordinates.push(value);
-      else value.forEach(collect);
-    };
-    collect(feature.geometry?.coordinates);
-    if (!coordinates.length) return;
-    const lngs = coordinates.map(([lng]) => lng);
-    const lats = coordinates.map(([, lat]) => lat);
-    mapRef.current.fitBounds(
-      [
-        [Math.min(...lngs), Math.min(...lats)],
-        [Math.max(...lngs), Math.max(...lats)],
-      ],
-      { padding: 100, duration: 650, maxZoom: 12.5 },
-    );
-  };
-
-  return { mapContainerRef, mapReady, mapRef, focusDistrict, focusProvince };
+  return { mapContainerRef, mapReady, mapRef, focusProvince };
 }

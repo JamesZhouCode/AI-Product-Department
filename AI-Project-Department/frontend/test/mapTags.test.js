@@ -6,6 +6,7 @@ import {
   MAP_FILTER_GROUPS,
   MAP_FILTER_TAGS,
   MAP_TAG_BY_ID,
+  companyHasBidding,
   companyTier,
   hasCapitalEventType,
   hasMarketingOpportunity,
@@ -324,18 +325,17 @@ test('上市公司：仍按企业信息表「上市」字段判断（左栏模�
   );
 });
 
-test('分层标签与区域、区县、搜索词同时生效', () => {
+test('分层标签与区域、搜索词同时生效', () => {
   const company = {
     ...CORE,
     name: '深圳储能科技',
     sector: '电池与核心部件',
-    region: { province: '广东省', city: '深圳市', district: '南山区' },
+    region: { province: '广东省', city: '深圳市' },
   };
   const base = {
     tag: ['tag-tier-core'],
     province: '广东省',
     city: '深圳市',
-    district: '南山区',
     mode: 'all',
   };
   const ctx = (overrides) => ({
@@ -352,7 +352,10 @@ test('分层标签与区域、区县、搜索词同时生效', () => {
   assert.equal(companyMatchesFilters(company, ctx({ query: '储能' })), true);
   assert.equal(companyMatchesFilters(company, ctx({ query: '光伏' })), false);
   assert.equal(
-    companyMatchesFilters(company, ctx({ filters: { ...base, district: '宝安区' } })),
+    companyMatchesFilters(
+      company,
+      ctx({ cityFilter: '广州市', filters: { ...base, city: '广州市' } }),
+    ),
     false,
   );
 });
@@ -409,4 +412,13 @@ test('营销契机：发行债券（债券信息表）单独成项，并计入�
     ]),
     true,
   );
+});
+
+test('首屏精简点位：biddingCount 与 biddingEvents 同口径命中招投标与营销契机', () => {
+  const slim = { biddingEvents: [], biddingCount: 3 };
+  assert.equal(companyHasBidding(slim), true);
+  assert.equal(mapTagMatches(slim, ['tag-opportunity-bidding']), true);
+  assert.equal(hasMarketingOpportunity(slim), true);
+  assert.equal(companyHasBidding({ biddingCount: 0 }), false);
+  assert.equal(mapTagMatches({ biddingCount: 0 }, ['tag-opportunity-bidding']), false);
 });

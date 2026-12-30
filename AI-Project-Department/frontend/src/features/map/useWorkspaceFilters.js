@@ -7,7 +7,6 @@ const INITIAL_FILTERS = {
   tag: [],
   province: '',
   city: '',
-  district: '',
   mode: 'all',
   // 营销状态多选（客户营销点亮）：空数组 = 全部状态。
   marketing: [],
@@ -18,7 +17,6 @@ export function useWorkspaceFilters({
   data,
   marketingStatusListById,
   onClearSelection,
-  shanghaiDistricts,
 }) {
   const [filters, setFilters] = useState(INITIAL_FILTERS);
   const filterData = useMapFilterData({
@@ -26,7 +24,6 @@ export function useWorkspaceFilters({
     data,
     filters,
     marketingStatusListById,
-    shanghaiDistricts,
   });
 
   // 搜索防抖：每敲一个字都会触发 2416 家企业全量过滤 + 全部地图 feature 重建 + setData，
@@ -76,14 +73,10 @@ export function useWorkspaceFilters({
       ...current,
       province,
       city: DIRECT_MUNICIPALITIES.has(province) ? province : '',
-      district: '',
     }));
   }, []);
   const onCityChange = useCallback((city) => {
-    setFilters((current) => ({ ...current, city, district: '' }));
-  }, []);
-  const onDistrictChange = useCallback((district) => {
-    setFilters((current) => ({ ...current, district }));
+    setFilters((current) => ({ ...current, city }));
   }, []);
   const setRegion = useCallback((region) => {
     setFilters((current) => ({ ...current, ...region }));
@@ -95,7 +88,6 @@ export function useWorkspaceFilters({
       tag: [],
       province: '',
       city: '',
-      district: '',
       marketing: [],
     }));
   }, []);
@@ -106,7 +98,7 @@ export function useWorkspaceFilters({
   }, []);
 
   const activeFilterCount =
-    [filters.search, filters.province, filters.city, filters.district].filter(Boolean).length +
+    [filters.search, filters.province, filters.city].filter(Boolean).length +
     filters.tag.length +
     filters.marketing.length;
 
@@ -116,7 +108,6 @@ export function useWorkspaceFilters({
     clearFilters,
     filters,
     onCityChange,
-    onDistrictChange,
     onMarketingChange,
     onMarketingReset,
     onModeChange,

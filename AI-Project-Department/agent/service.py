@@ -6,6 +6,9 @@
   PUT    /api/atlas/file?industry=&name=&kind=   上传单个文件原件（raw body），同名覆盖
   POST   /api/atlas/file/<id>/data        写入解析结果 {"data": {...}, "details": {...}}
   GET    /api/atlas/data?industry=        合并后的数据源（后上传者覆盖先上传者）
+  GET    /api/map/points?industry=        地图首屏精简点位 + 精简关系（轻量，不带动图细节）
+  GET    /api/map/details?industry=&bbox=&zoom=  地图放大后按视野查询企业详情与关系
+  GET    /api/map/company?industry=&id=&name=    选中单家企业时补全详情与关系
   GET    /api/atlas/files?industry=       文件清单
   GET    /api/atlas/file/<id>/content     下载数据包 / Excel 原件
   DELETE /api/atlas/file/<id>             永久删除单个文件（不回收站，不可恢复）
@@ -63,6 +66,7 @@ from atlas_store import (  # noqa: E402
     utc_now,
 )
 from atlas_zip_parser import parse_atlas_zip, payload_summary  # noqa: E402
+from map_store import MapStore, get_map_store, warm_map_index  # noqa: E402
 from compat import safe_unlink  # noqa: E402
 from finreport_review import ReviewConflict, ReviewRequired  # noqa: E402
 from finreport_store import FinReportStore, normalize_chain_code, security_code, zip_company_name, zip_stock_code  # noqa: E402
@@ -89,6 +93,7 @@ from upload_history import (  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = os.environ.get("ATLAS_DB") or str(BASE_DIR / "data" / "atlas.db")
+MAP_DB_PATH = os.environ.get("MAP_DB") or str(Path(DB_PATH).with_name("map.db"))
 FINREPORT_DB_PATH = os.environ.get("FINREPORT_DB") or str(BASE_DIR / "data" / "finreport.db")
 POLICY_DB_PATH = os.environ.get("POLICY_DB") or str(BASE_DIR / "data" / "policy.db")
 REPORT_DB_PATH = os.environ.get("REPORT_DB") or str(BASE_DIR / "data" / "report.db")
@@ -381,6 +386,7 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
     timeout = 60
     disable_nagle_algorithm = True
     store: AtlasStore = None  # 由 serve() 注入
+    map_store: MapStore | None = None  # 地图点位 / 详情索引（未注入时按需懒创建）
     finreport_store: FinReportStore | None = None  # 由 serve() 注入
     finreport_importer: FinReportZipImportManager = FinReportZipImportManager()
     policy_store: PolicyStore | None = None  # 由 serve() 注入
@@ -550,6 +556,12 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
                 return self._handle_policy_import_job(policy_job.group(1))
             if path == "/api/atlas/data":
                 return self._handle_data(params)
+            if path == "/api/map/points":
+                return self._handle_map_points(params)
+            if path == "/api/map/details":
+                return self._handle_map_details(params)
+            if path == "/api/map/company":
+                return self._handle_map_company(params)
             if path == "/api/atlas/files":
                 return self._handle_files(params)
             if path == "/api/atlas/offchain-relations":
@@ -818,6 +830,86 @@ class AtlasServiceHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
         return None
+
+    def _map_store(self) -> MapStore:
+        if self.map_store is not None:
+            return self.map_store
+        # standalone_server.py 等未显式注入时，按 atlas 库路径复用同一个索引实例。
+        return get_map_store(self.store, MAP_DB_PATH)
+
+    def _handle_map_points(self, params):
+        """地图首屏：全量精简点位（不含简介 / 股东 / 招投标明细等大字段）。"""
+        industry = params.get("industry") or ""
+        if not industry:
+            return self._send_json(400, {"error": "缺少 industry 参数"})
+        group = normalize_group(industry)
+        try:
+            payload, signature = self._map_store().points(group)
+        except Exception as failure:  # noqa: BLE001 —— 索引构建失败返回可读错误
+            traceback.print_exc()
+            return self._send_json(500, {"error": f"地图点位索引构建失败：{failure}"})
+        if payload is None:
+            return self._send_json(200, {"version": 3, "industryId": group, "data": None})
+        # 缓存键带索引签名：上传 / 删除后签名变化自动生成新条目，不会读到旧点位。
+        return self._send_json(200, payload, cache_key=("map-points", group, signature))
+
+    def _handle_map_details(self, params):
+        """地图放大后：按视野 bbox 返回视野内企业的完整详情与关系。"""
+        industry = params.get("industry") or ""
+        raw_bbox = params.get("bbox") or ""
+        if not industry or not raw_bbox:
+            return self._send_json(400, {"error": "缺少 industry 或 bbox 参数"})
+        parts = [part.strip() for part in raw_bbox.split(",")]
+        if len(parts) != 4:
+            return self._send_json(400, {"error": "bbox 需为 west,south,east,north"})
+        try:
+            west, south, east, north = (float(part) for part in parts)
+        except ValueError:
+            return self._send_json(400, {"error": "bbox 坐标不是数字"})
+        if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+            return self._send_json(400, {"error": "bbox 范围不合法"})
+        raw_zoom = params.get("zoom")
+        try:
+            zoom = float(raw_zoom) if raw_zoom not in (None, "") else None
+        except (TypeError, ValueError):
+            zoom = None
+        group = normalize_group(industry)
+        try:
+            result = self._map_store().details(
+                group, (west, south, east, north), zoom=zoom
+            )
+        except Exception as failure:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json(500, {"error": f"地图详情索引查询失败：{failure}"})
+        if result is None:
+            result = {
+                "industryId": group,
+                "zoom": zoom,
+                "bbox": [west, south, east, north],
+                "companies": [],
+                "relations": [],
+                "truncated": False,
+                "companyCount": 0,
+                "relationCount": 0,
+            }
+        return self._send_json(200, result)
+
+    def _handle_map_company(self, params):
+        """选中单家企业：返回完整详情与关系，地图 / 图谱详情卡不再缺字段。"""
+        industry = params.get("industry") or ""
+        company_id = params.get("id") or ""
+        name = params.get("name") or ""
+        if not industry or (not company_id and not name):
+            return self._send_json(400, {"error": "缺少 industry 或企业 id / name"})
+        group = normalize_group(industry)
+        try:
+            result = self._map_store().company_detail(group, company_id=company_id, name=name)
+        except Exception as failure:  # noqa: BLE001
+            traceback.print_exc()
+            return self._send_json(500, {"error": f"企业详情索引查询失败：{failure}"})
+        if result is None:
+            result = {"industryId": group, "company": None, "relations": []}
+        return self._send_json(200, result)
 
     def _handle_files(self, params):
         industry = params.get("industry") or ""
@@ -1803,6 +1895,8 @@ def serve():
     report_store = ReportStore(REPORT_DB_PATH)
     upload_history = UploadHistoryStore(UPLOAD_HISTORY_DB_PATH)
     AtlasServiceHandler.store = store
+    map_store = get_map_store(store, MAP_DB_PATH)
+    AtlasServiceHandler.map_store = map_store
     AtlasServiceHandler.finreport_store = fr_store
     AtlasServiceHandler.policy_store = policy_store
     AtlasServiceHandler.report_store = report_store
@@ -1810,10 +1904,16 @@ def serve():
     server = AtlasHTTPServer((HOST, PORT), AtlasServiceHandler)
     # 后台预热 gzip 字节缓存：首个用户打开产业链页面时直接命中（毫秒级），
     # 而不是现算 json.loads + 合并 + 压缩（储能约 8 秒）。
-    threading.Thread(target=warm_atlas_data_cache, args=(store,), daemon=True).start()
+    def _warm_background():
+        # 首屏走轻量地图点位接口：先建地图索引，再预热完整数据包的 gzip 缓存。
+        warm_map_index(map_store)
+        warm_atlas_data_cache(store)
+
+    threading.Thread(target=_warm_background, daemon=True).start()
     print(
         f"atlas-data 服务已启动：http://{HOST}:{PORT}\n"
         f"  atlas db     : {DB_PATH}\n"
+        f"  map db       : {MAP_DB_PATH}\n"
         f"  finreport db : {FINREPORT_DB_PATH}\n"
         f"  policy db    : {POLICY_DB_PATH}\n"
         f"  report db    : {REPORT_DB_PATH}\n"

@@ -85,6 +85,14 @@ export function hasBondIssue(company) {
   return Array.isArray(company?.bondEvents) && company.bondEvents.length > 0;
 }
 
+// 招投标：首屏地图点位接口只下发 biddingCount（招投标明细走按视野详情接口），
+// 完整数据包里保留 biddingEvents 数组；两种口径统一在这里判断。
+export function companyHasBidding(company) {
+  if (!company) return false;
+  if (Array.isArray(company.biddingEvents) && company.biddingEvents.length > 0) return true;
+  return Number(company.biddingCount) > 0;
+}
+
 // 「营销契机」：资本市场波动表（交易所受理的 IPO / 再融资 / 并购重组）按事件类型细分，
 // 常见写法（首发、定向增发、重大资产重组…）一并兼容。
 const CAPITAL_TYPE_ALIASES = {
@@ -113,7 +121,7 @@ export const OPPORTUNITY_CAPITAL_KINDS = ['ipo', 'merger', 'refinance'];
 export function hasMarketingOpportunity(company) {
   if (!company) return false;
   if (hasMajorProject(company)) return true;
-  if ((company?.biddingEvents || []).length > 0) return true;
+  if (companyHasBidding(company)) return true;
   if (hasBondIssue(company)) return true;
   return OPPORTUNITY_CAPITAL_KINDS.some((key) => hasCapitalEventType(company, key));
 }
@@ -152,7 +160,7 @@ const OPPORTUNITY_TAG_OPTIONS = [
     id: 'tag-opportunity-bidding',
     label: '招投标',
     hint: '按招投标信息表筛选参与招标 / 中标的企业',
-    matcher: (company) => (company?.biddingEvents || []).length > 0,
+    matcher: (company) => companyHasBidding(company),
   },
   {
     id: 'tag-opportunity-bond',

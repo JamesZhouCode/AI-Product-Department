@@ -167,14 +167,10 @@ const industrySwitcherCount = await page.locator('.industry-switcher').count();
 const singleIndustrySwitcher = industrySwitcherCount === 1;
 const noLocalIndustryFilter = !filterFieldLabels.some((label) => label === '产业链');
 const noSecondaryChainFilter = !filterFieldLabels.some((label) => label.includes('二级'));
-const regionSelectCount = filterFieldLabels.filter((label) =>
-  ['省', '市', '区'].includes(label),
-).length;
+const regionSelectCount = filterFieldLabels.filter((label) => ['省', '市'].includes(label)).length;
 const provinceSelect = page.locator('select[aria-label="省"]');
 const citySelect = page.locator('select[aria-label="市"]');
-const districtSelect = page.locator('select[aria-label="区"]');
 const cityInitiallyDisabled = await citySelect.isDisabled();
-const districtInitiallyDisabled = await districtSelect.isDisabled();
 const ordinaryProvinceValue = await provinceSelect.locator('option').evaluateAll((options) => {
   const directMunicipalities = new Set(['北京市', '上海市', '天津市', '重庆市']);
   return (
@@ -182,8 +178,6 @@ const ordinaryProvinceValue = await provinceSelect.locator('option').evaluateAll
   );
 });
 let ordinaryProvinceCityEnabled = false;
-let ordinaryProvinceDistrictDisabled = false;
-let ordinaryCityDistrictEnabled = false;
 const mapTagLabels = await page.locator('.map-tag-pill').allTextContents();
 const mapTagCount = mapTagLabels.length;
 const mapTagAvailableCount = await page.locator('.map-tag-pill.available').count();
@@ -219,14 +213,12 @@ if (ordinaryProvinceValue) {
   await provinceSelect.selectOption({ value: ordinaryProvinceValue });
   await page.waitForTimeout(50);
   ordinaryProvinceCityEnabled = !(await citySelect.isDisabled());
-  ordinaryProvinceDistrictDisabled = await districtSelect.isDisabled();
   const ordinaryCityValue = await citySelect
     .locator('option')
     .evaluateAll((options) => options.find((option) => option.value)?.value || '');
   if (ordinaryCityValue) {
     await citySelect.selectOption({ value: ordinaryCityValue });
     await page.waitForTimeout(50);
-    ordinaryCityDistrictEnabled = !(await districtSelect.isDisabled());
   }
 }
 await page.locator('.top-actions button', { hasText: '全国' }).click();
@@ -247,10 +239,6 @@ if (
   await citySelect.selectOption({ label: '上海市' });
   await page.waitForTimeout(50);
 }
-const districtOptionCount = await districtSelect.locator('option').count();
-const districtEnabled = !(await districtSelect.isDisabled());
-const hasPudongOption =
-  (await districtSelect.locator('option', { hasText: '浦东新区' }).count()) > 0;
 const hasAdvancedToggle = await page.locator('.advanced-toggle').count();
 const globalLocationReviewCardHidden = (await page.locator('.pending-review-card').count()) === 0;
 const globalLocationReviewPanelHidden = (await page.locator('.pending-panel').count()) === 0;
@@ -499,8 +487,7 @@ await page.locator('.top-actions button', { hasText: '全国' }).click();
 await page.waitForTimeout(80);
 const topChinaSynced =
   (await provinceSelect.inputValue()) === '' &&
-  ((await citySelect.count()) === 0 || (await citySelect.inputValue()) === '') &&
-  (await districtSelect.inputValue()) === '';
+  ((await citySelect.count()) === 0 || (await citySelect.inputValue()) === '');
 await page.locator('.tab-button', { hasText: '图谱' }).click();
 await page.waitForTimeout(100);
 const fishboneTabActive =
@@ -670,14 +657,8 @@ console.log(
       mapTagNoneActive,
       mapTagIndustryLeaderActive,
       mapTagNoneRestored,
-      districtOptionCount,
-      districtEnabled,
       cityInitiallyDisabled,
-      districtInitiallyDisabled,
       ordinaryProvinceCityEnabled,
-      ordinaryProvinceDistrictDisabled,
-      ordinaryCityDistrictEnabled,
-      hasPudongOption,
       hasAdvancedToggle,
       topShanghaiSynced,
       topChinaSynced,

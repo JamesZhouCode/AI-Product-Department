@@ -8,7 +8,12 @@
 // - 「资本市场」= IPO + 并购重组 + 再融资 三类事件的家数之和（与营销契机下拉里的
 //   三个选项一一对应，所以这一格等于下拉里那三项相加；一家企业同时有两类事件会
 //   分别计入两类，因此它可能略大于「命中任一资本事件的企业数」opportunity）。
-import { hasCapitalEventType, hasMajorProject, OPPORTUNITY_CAPITAL_KINDS } from './mapTags.js';
+import {
+  companyHasBidding,
+  hasCapitalEventType,
+  hasMajorProject,
+  OPPORTUNITY_CAPITAL_KINDS,
+} from './mapTags.js';
 
 export const EMPTY_MAP_STATS = {
   total: 0,
@@ -51,10 +56,10 @@ export function mapStatsSummary(companies = [], statusListById = new Map()) {
     if (statuses.includes('account')) stats.account += 1;
     if (statuses.includes('deposit')) stats.deposit += 1;
     if (statuses.includes('loan')) stats.loan += 1;
-    // 招投标：企业带 biddingEvents 时才计数，接入后自动累加。
+    // 招投标：完整数据包看 biddingEvents，首屏精简点位看 biddingCount。
     const hasProject = hasMajorProject(company);
     const hasOpportunity = hasCapitalOpportunity(company);
-    const hasBid = (company.biddingEvents || []).length > 0;
+    const hasBid = companyHasBidding(company);
     const hasBond = (company.bondEvents || []).length > 0;
     if (hasProject) stats.project += 1;
     if (hasOpportunity) stats.opportunity += 1;

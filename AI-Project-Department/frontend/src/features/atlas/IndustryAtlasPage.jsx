@@ -222,6 +222,7 @@ export default function IndustryAtlasPage({
   companyDetailPropsFor,
   focusLevel2,
   followed,
+  onEnsureCompanyDetail,
   regionScope,
 }) {
   const model = useMemo(
@@ -290,7 +291,11 @@ export default function IndustryAtlasPage({
   const toggleAllNodes = () => {
     setCollapsedNodeIds(allExpanded ? new Set(model.tertiary.map((node) => node.id)) : new Set());
   };
-  const openCompany = (company) => setSelectedCompany(company);
+  const openCompany = (company) => {
+    setSelectedCompany(company);
+    // 首屏点位只有精简字段：点开企业时按需补全完整详情与关系，详情卡不再缺字段。
+    onEnsureCompanyDetail?.(company);
+  };
   const closeCompany = () => setSelectedCompany(null);
 
   // 切产业时数据还在路上：此时 data 是空对象，直接渲染会先显示「0 家企业 / 0 个环节」，
