@@ -35,14 +35,13 @@ const SORT_FIELDS = [
 
 const PAGE_SIZE_OPTIONS = [20, 50, 100];
 
-const TIER_ORDER = ['head', 'waist', 'tail', 'veto'];
+const TIER_ORDER = ['head', 'waist', 'tail'];
 const TIER_RANK = { head: 0, waist: 1, tail: 2 };
 // 每一个档位对应的表内「分层」口径，用于页面上的对齐说明。
 const TIER_SOURCE_TEXT = {
   head: '表内龙头',
   waist: '表内骨干',
   tail: '表内长尾',
-  veto: '含在尾部',
 };
 
 function dimScoreOf(evaluation, key) {
@@ -271,12 +270,6 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
               sub={`表内长尾 ${stats.positionCounts.tail.toLocaleString()} 家 · 观察名单`}
               tone="red"
             />
-            <KpiCard
-              label="其中 · 一票否决"
-              value={stats.vetoCount.toLocaleString()}
-              sub="已含在尾部 · 保留表内分数 · 标注禁入"
-              tone="red"
-            />
           </div>
 
           <div className="credit-panels tier-panels">
@@ -290,10 +283,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                 {TIER_ORDER.map((key) => {
                   const meta = TIER_META[key];
                   const active = filters.tier === key;
-                  const count =
-                    key === 'veto'
-                      ? distributionStats.vetoCount
-                      : distributionStats.tierCounts[key];
+                  const count = distributionStats.tierCounts[key];
                   return (
                     <button
                       key={key}
@@ -317,8 +307,7 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
                 {distributionStats.positionCounts.unknown
                   ? ` · 未标注 ${distributionStats.positionCounts.unknown.toLocaleString()}`
                   : ''}
-                ；其中 {distributionStats.vetoCount.toLocaleString()}{' '}
-                家命中一票否决，仍计入尾部并标「禁入」；分数仍按上传表格原样展示，不做调整。
+                。分数仍按上传表格原样展示，不做调整。
               </p>
             </section>
           </div>
@@ -393,7 +382,6 @@ function TieringBoard({ companies, selectedIndustry, followed }) {
               <option value="head">头部（表内龙头）</option>
               <option value="waist">腰部（表内骨干）</option>
               <option value="tail">尾部（表内长尾）</option>
-              <option value="veto">尾部（禁入 · 一票否决）</option>
             </select>
           </div>
           <div className="credit-sort-row">

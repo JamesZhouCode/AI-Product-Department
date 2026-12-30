@@ -2842,9 +2842,9 @@
 
 /* ===== 分层分类（通用分层分类模型 20261201） ===== */
 
-/* 三档 + 否决：KPI 五列，全部随客户清单筛选联动 */
+/* 三档分层：KPI 四列，全部随客户清单筛选联动 */
 .credit-kpis.tier-kpis {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .tier-panels {
@@ -3155,7 +3155,7 @@
 
 @media (max-width: 1280px) {
   .credit-kpis.tier-kpis {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .tier-panels {
     grid-template-columns: minmax(0, 1fr);
