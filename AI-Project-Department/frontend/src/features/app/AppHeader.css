@@ -5,18 +5,20 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 16px;
   padding: 0 24px;
   background: rgba(255, 255, 255, 0.97);
   border-bottom: 1px solid var(--line);
   box-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
   z-index: 5;
 }
+/* 顶栏三段（品牌 / 一级导航 / 右侧控件）同排流式布局：品牌按内容取宽，
+   导航占据中间剩余空间并在其中居中，空间不足时由导航收缩滚动，不再互相压盖。 */
 .brand-area {
   min-width: 0;
   display: flex;
   align-items: center;
-  flex: 1 1 0;
+  flex: 0 0 auto;
   gap: 10px;
 }
 .brand-block {
@@ -48,12 +50,16 @@
 }
 .brand-copy {
   min-width: 0;
+  overflow: hidden;
 }
 .brand-title {
+  overflow: hidden;
   color: var(--ink);
   font-size: 17px;
   font-weight: 800;
   letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .brand-title span {
   margin-left: 7px;
@@ -80,7 +86,7 @@
   align-items: center;
   justify-content: flex-end;
   flex: 0 0 auto;
-  gap: 9px;
+  gap: 8px;
 }
 .ghost-button,
 .primary-button {
@@ -228,27 +234,39 @@
   }
 }
 
+/* 顶栏变窄时先隐藏「储能链」文字：右侧下拉已写明当前产业链，避免与导航抢宽度 */
+@media (max-width: 1400px) {
+  .chain-name {
+    display: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .brand-area {
     gap: 14px;
   }
 }
 
-@media (max-width: 940px) {
+@media (max-width: 1120px) {
   .topbar {
-    padding-right: 14px;
-    padding-left: 14px;
-  }
-  .brand-area {
-    flex-basis: auto;
-  }
-  .top-actions {
-    flex-basis: auto;
+    gap: 10px;
+    padding: 0 14px;
   }
 }
 
-@media (max-width: 860px) {
-  .chain-name {
+@media (max-width: 940px) {
+  .topbar {
+    gap: 10px;
+    padding-right: 14px;
+    padding-left: 14px;
+  }
+  .top-actions {
+    gap: 7px;
+  }
+}
+
+@media (max-width: 800px) {
+  .brand-copy {
     display: none;
   }
 }

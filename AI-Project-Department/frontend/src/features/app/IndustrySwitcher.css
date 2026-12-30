@@ -36,7 +36,7 @@
   box-shadow: 0 0 0 3px rgba(23, 105, 224, 0.1);
 }
 
-@media (max-width: 1040px) {
+@media (max-width: 1240px) {
   .industry-switcher > span {
     display: none;
   }

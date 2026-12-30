@@ -1,31 +1,43 @@
-/* ---------- 顶栏一级分组：只放三个一级标题，绝对定位水平居中 ---------- */
+/* ---------- 顶栏一级分组：排在品牌区与右侧控件之间，占满剩余宽度 ----------
+   不再绝对定位居中，避免窗口收窄时压到「当前产业链」下拉和右侧按钮；
+   宽度不足时内部横向滚动（隐藏滚动条），两侧内容始终完整可见。 */
 .tabbar {
-  position: absolute;
-  top: 50%;
-  left: 50%;
+  position: relative;
   z-index: 1;
+  /* 宽度 = 顶栏剩余空间：基准 0、按剩余伸缩，绝不挤压品牌区或右侧控件 */
+  flex: 1 1 0;
+  min-width: 0;
   display: flex;
   align-items: center;
+  justify-content: center;
+  justify-content: safe center;
   gap: 0;
-  /* 绝对定位默认按 left:50% 之后的剩余空间收缩，内容一宽就会被挤；
-     显式按内容取宽，彻底避开这个坑。 */
-  width: max-content;
-  transform: translate(-50%, -50%);
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.tabbar::-webkit-scrollbar {
+  display: none;
 }
 .nav-group {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
 }
 .nav-group-divider {
+  flex: 0 0 auto;
   width: 1px;
-  height: 24px;
-  margin: 0 26px;
+  height: 22px;
+  margin: 0 18px;
   background: #d5e0e8;
 }
 /* 一级标题：主视觉——大号加粗深色；当前组亮蓝并带指示线。 */
 .nav-group-label {
   position: relative;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 6px;
   height: 34px;
@@ -36,6 +48,7 @@
   font-size: 15px;
   font-weight: 800;
   letter-spacing: 0.05em;
+  white-space: nowrap;
   cursor: pointer;
   transition: color 0.18s ease;
 }
@@ -196,21 +209,52 @@
   content: none;
 }
 
-@media (max-width: 1180px) {
+@media (max-width: 1360px) {
   .nav-group-divider {
-    margin: 0 18px;
+    margin: 0 14px;
+  }
+}
+
+@media (max-width: 1280px) {
+  .nav-group-label {
+    gap: 5px;
+    font-size: 14px;
+    letter-spacing: 0.03em;
+  }
+}
+
+@media (max-width: 1240px) {
+  .nav-group-divider {
+    margin: 0 12px;
   }
   .subbar {
     margin: 8px 16px 0;
   }
 }
 
-@media (max-width: 940px) {
+/* 更窄时先收起「开发中」徽标（分组仍置灰并保留悬浮提示），给标题让出宽度 */
+@media (max-width: 1200px) {
+  .nav-group-coming {
+    display: none;
+  }
+}
+
+@media (max-width: 1120px) {
   .nav-group-divider {
-    margin: 0 12px;
+    margin: 0 7px;
   }
   .nav-group-label {
-    font-size: 14px;
+    gap: 4px;
+    font-size: 13px;
+  }
+}
+
+@media (max-width: 940px) {
+  .nav-group-divider {
+    margin: 0 6px;
+  }
+  .nav-group-label {
+    font-size: 12.5px;
   }
 }
 
@@ -219,10 +263,10 @@
     gap: 2px;
   }
   .nav-group-divider {
-    margin: 0 8px;
+    margin: 0 6px;
   }
   .nav-group-label {
-    font-size: 13px;
+    font-size: 12.5px;
   }
   .subbar {
     margin: 6px 10px 0;
