@@ -79,3 +79,8 @@ frontend/.t.log
 frontend/_tmp_*
 
 frontend/scripts/*.tmp.mjs
+
+# ---- 2026-12-30 本地临时目录与旧构建残留，勿提交 ----
+.tmp-*
+.slidep/
+frontend/.dist-old/

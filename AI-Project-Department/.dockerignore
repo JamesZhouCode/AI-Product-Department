@@ -3,6 +3,8 @@
 .gitignore
 **/node_modules
 frontend/dist-*
+frontend/.dist-*
+frontend/.tmp-*
 frontend/public
 frontend/src
 frontend/scripts
@@ -23,3 +25,8 @@ dist-docker
 *.zip
 *.tar.gz
 *.tar
+
+# 本地临时目录
+.tmp-*
+.slidep
+*.log
